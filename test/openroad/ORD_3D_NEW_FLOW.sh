@@ -21,7 +21,8 @@ Optional environment variables:
   OUTER_ITERATIONS=N      Number of staged preCTS outer-loop iterations (default: 1)
   NUM_CORES=N             Exported before sourcing the flow environment
   PIN3D_ALLOW_NET_FLOW    on/off, default on
-  PIN3D_SPLIT_NET_FLOW    on/off, default on
+  PIN3D_SPLIT_NET_FLOW    Only applies if the commented split stage is restored.
+                          This launcher skips splitting regardless of its value.
 EOF
   exit 1
 fi
@@ -181,7 +182,7 @@ echo "[run] design_config_3d=${DESIGN_CONFIG_3D}"
 echo "[run] design_config_2d=${DESIGN_CONFIG_2D}"
 echo "[run] outer_iterations=${OUTER_ITERATIONS}"
 echo "[run] PIN3D_ALLOW_NET_FLOW=${PIN3D_ALLOW_NET_FLOW:-on}"
-echo "[run] PIN3D_SPLIT_NET_FLOW=${PIN3D_SPLIT_NET_FLOW:-on}"
+echo "[run] ord-3d-split-net is skipped (stage call commented out)"
 echo "[run] REUSE_2DPART_FROM_VARIANT=${REUSE_2DPART_FROM_VARIANT:-}"
 echo "[run] START_FROM=${START_FROM:-}"
 
@@ -207,9 +208,10 @@ fi
 if should_run_stage ord-3d-io; then
   run_make ord-3d-io
 fi
-if should_run_stage ord-3d-split-net; then
-  run_make ord-3d-split-net
-fi
+# Use the unsplit IO-placement output; retain this block for explicit split runs.
+# if should_run_stage ord-3d-split-net; then
+#   run_make ord-3d-split-net
+# fi
 if should_run_stage ord-place-macro-upper; then
   run_make ord-place-macro-upper
 fi

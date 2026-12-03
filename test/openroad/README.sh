@@ -49,7 +49,7 @@ echo "[run] direct OpenROAD flow for ${ENABLEMENT}/${DESIGN_NICKNAME}"
 echo "[run] flow_variant=${FLOW_VARIANT}"
 echo "[run] outer_iterations=${OUTER_ITERATIONS}"
 echo "[run] PIN3D_ALLOW_NET_FLOW=${PIN3D_ALLOW_NET_FLOW:-on}"
-echo "[run] PIN3D_SPLIT_NET_FLOW=${PIN3D_SPLIT_NET_FLOW:-on}"
+echo "[run] ord-3d-split-net is skipped (stage call commented out)"
 
 if [[ "${SKIP_2D_PART:-0}" != "1" ]]; then
   # input: RTL + SDC in designs/asap7_3D/gcd/
@@ -74,8 +74,9 @@ run_make ord-3d-io
 
 # input: 2_4_floorplan_io.def/.v + 1_synth.sdc
 # output: updated 2_4_floorplan_io.def/.v in place
-# note: PIN3D_SPLIT_NET_FLOW=off keeps this stage as pass-through
-run_make ord-3d-split-net
+# Skipped by default: macro placement reads the unsplit IO-placement output.
+# PIN3D_SPLIT_NET_FLOW only applies if this call is restored.
+# run_make ord-3d-split-net
 
 # input: 2_4_floorplan_io.def/.v + 1_synth.sdc
 # output: 2_5_place_macro_upper.def/.v

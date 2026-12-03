@@ -47,7 +47,9 @@ report_cross_tier_snapshot $before_report -label "place_bottom before"
 report_mixed_fanout_snapshot $mixed_before_report -label "place_bottom before"
 report_split_structure_snapshot $split_before_report -label "place_bottom before"
 
-set global_placement_args "-routability_driven -timing_driven"
+# Disable GPL timing-driven optimization to avoid rebuilding the imported 2D buffer trees.
+# set global_placement_args "-routability_driven -timing_driven"
+set global_placement_args "-routability_driven"
 log_cmd global_placement -density $place_density \
     -pad_left $::env(CELL_PAD_IN_SITES_GLOBAL_PLACEMENT) \
     -pad_right $::env(CELL_PAD_IN_SITES_GLOBAL_PLACEMENT) \
