@@ -71,7 +71,8 @@ make_args=(
   "LIB_FILES=${partition_libs}"
 )
 
-make "${make_args[@]}" ord-preplace
+make "${make_args[@]}" ord-floorplan
+make "${make_args[@]}" ord-io
 make "${make_args[@]}" ord-tier-partition
 
 for output in \

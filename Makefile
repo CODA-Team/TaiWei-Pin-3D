@@ -311,12 +311,21 @@ ord-io:
 	@$(call _mkstdirs)
 	$(call _or,$(OPENROAD_SCRIPTS_DIR)/io_placement_random.tcl,$(LOG_DIR)/2_2_floorplan_io.log)
 
-# ----- 2Dpre: synth + floorplan + IO + tier partition + copy to *_3D -----
+.PHONY: ord-2d-opt
+ord-2d-opt:
+	@echo "[ORD] Technology-dependent 2D optimization"
+	@$(call _mkstdirs)
+	@mkdir -p "$(LOG_DIR)/2_2_floorplan_io_opt"
+	$(call _run_with_tmp_log,$(LOG_DIR)/2_2_floorplan_io_opt/1_synthesis_input.log,TECH_OPT_MODE=baseline $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/technology_dependent_optimization.tcl)
+	$(call _run_with_tmp_log,$(LOG_DIR)/2_2_floorplan_io_opt/2_optimize.log,TECH_OPT_MODE=optimize $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/technology_dependent_optimization.tcl)
+
+# ----- 2Dpre: floorplan + IO + technology-dependent optimization -----
 .PHONY: ord-preplace
 ord-preplace:
 	@echo "[ORD] Pre-place wrapper"
 	@$(MAKE) --no-print-directory ord-floorplan
 	@$(MAKE) --no-print-directory ord-io
+	@$(MAKE) --no-print-directory ord-2d-opt
 
 .PHONY: ord-tier-partition
 ord-tier-partition:
