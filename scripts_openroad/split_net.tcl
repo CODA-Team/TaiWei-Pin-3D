@@ -1,20 +1,10 @@
 # ============================================================
 # OpenROAD Tcl
 # File: split_net.tcl
-# Dual-boundary-buffer split pass for mixed-fanout cross-tier signal nets.
-#
-# Each crossing net is normalized into three independent segments:
-#   driver -> original_net -> same-tier sinks + source buffer input
-#   source buffer -> bridge_net -> destination buffer
-#   destination buffer -> branch_net -> opposite-tier sinks
-#
-# Pure crossing nets, whose sinks are all on the opposite die, are left
-# untouched by default to avoid adding two buffer stages without isolating any
-# same-tier load.  The middle bridge net is the only cross-tier segment for
-# nets selected by this pass.  Both boundary cells use ordinary 1-input/1-output
-# buffers and are protected from later topology rewriting; ordinary upper/bottom
-# repair passes remain free to build their own local buffer trees on original_net
-# and branch_net.
+# One destination-tier buffer per crossing signal net.
+# Mixed and pure-crossing nets share the same topology. The original net
+# retains source-tier loads and drives the destination buffer input; the new
+# branch net contains only destination-tier loads.
 # ============================================================
 
 if {![llength [info commands _or_bterm_tier]]} {
@@ -38,7 +28,7 @@ namespace eval ::tier_split_or2 {
     manifest_file            {}
     dump_cell_tier           0
     dump_pin_tier            0
-    log_skip_details         0
+    log_skip_details         1
 
     upper_inst_re            {}
     lower_inst_re            {}
@@ -57,7 +47,7 @@ namespace eval ::tier_split_or2 {
     bridge_net_suffix        __BRIDGE
     branch_net_suffix        __BRANCH
 
-    require_both_sink_tiers  1
+    require_both_sink_tiers  0
     skip_port_driven_nets    1
     skip_clock_nets          1
     util_safe                0.60
@@ -81,3 +71,4 @@ namespace eval ::tier_split_or2 {
 if {![llength [info commands ::tier_split_or2::run]]} {
   source $::env(OPENROAD_SCRIPTS_DIR)/split_net_impl.tcl
 }
+source $::env(OPENROAD_SCRIPTS_DIR)/single_destination_split_impl.tcl

@@ -1,16 +1,15 @@
 # ============================================================
 # tier_local_tree.tcl
-# Build physically clustered, tier-pure buffer trees on both local domains of
-# every dual-boundary split net.
+# Build physically clustered, tier-pure buffer trees on the source and
+# destination domains recorded in the split manifest.  A single-destination
+# split has one protected destination-tier buffer: its input is on the source
+# root and its output drives the destination root.  Legacy dual-boundary
+# records retain their two protected boundary buffers and bridge.
 #
-# The immutable cross-tier interface remains:
-#   source boundary buffer -> point-to-point bridge -> destination boundary
-#
-# Local trees are ordinary buffers, intentionally left mutable so the resizer
-# can size, clone, or refine them during the active-tier optimization pass.
-# For a high-fanout BTerm driver, the source tree is forced to one local root;
-# consequently the original port net directly drives only that root and the
-# source boundary buffer.
+# Local trees move only same-tier ordinary input ITerms.  They leave the
+# protected split-buffer input/output connections in place, while their own
+# buffers remain mutable for subsequent active-tier resizer optimization.
+# For a high-fanout BTerm driver, the source tree is forced to one local root.
 # ============================================================
 
 if {![llength [info commands pin3d_read_split_manifest]]} {
@@ -432,7 +431,17 @@ proc pin3d_build_local_trees_for_tier {tier args} {
   set cone_tree_count 0
   set cone_buffer_count 0
   foreach record $records {
-    if {![dict exists $record record_type] || [dict get $record record_type] ne "dual_boundary"} {
+    if {![dict exists $record record_type]} {
+      continue
+    }
+    set record_type [dict get $record record_type]
+    if {$record_type eq "single_destination"} {
+      if {![dict exists $record split_inst]} {
+        error "Single-destination split manifest is missing split_inst"
+      }
+      dict set record split_src_inst [dict get $record split_inst]
+      dict set record split_dst_inst [dict get $record split_inst]
+    } elseif {$record_type ne "dual_boundary"} {
       continue
     }
     set missing_key ""
@@ -449,9 +458,25 @@ proc pin3d_build_local_trees_for_tier {tier args} {
 
     set source_tier [dict get $record source_tier]
     set destination_tier [dict get $record destination_tier]
+    if {$record_type eq "single_destination"} {
+      set split_inst [_pin3d_find_inst_by_name [dict get $record split_inst]]
+      if {$split_inst eq "" || $split_inst eq "NULL"} {
+        error "Single-destination split buffer is missing: [dict get $record split_inst]"
+      }
+      set split_info [_pin3d_buffer_inst_io $split_inst 1]
+      if {$split_info eq ""} {
+        error "Single-destination split buffer has invalid pins: [dict get $record split_inst]"
+      }
+      set single_source_root [_pin3d_iterm_net [dict get $split_info input]]
+      set single_dest_root [_pin3d_iterm_net [dict get $split_info output]]
+    }
     if {$tier eq $source_tier} {
       incr domain_count
-      set root_net [_pin3d_find_net_by_name [dict get $record original_net]]
+      if {$record_type eq "single_destination"} {
+        set root_net $single_source_root
+      } else {
+        set root_net [_pin3d_find_net_by_name [dict get $record original_net]]
+      }
       if {$root_net eq "" || $root_net eq "NULL"} {
         puts $report_fh "DOMAIN label=[dict get $record original_net]:source action=skip_missing_root_net"
       } else {
@@ -459,7 +484,7 @@ proc pin3d_build_local_trees_for_tier {tier args} {
           $root_net $tier [list [dict get $record split_src_inst]]]
         set is_port [expr {[dict get $record driver_kind] eq "bterm"}]
         if {$is_port} {
-          lappend port_tree_nets [dict get $record original_net]
+          lappend port_tree_nets [$root_net getName]
         }
         set threshold [expr {$is_port ? $port_min_fanout : $min_fanout}]
         set stats [::pin3d_local_tree::build_domain_tree $block $root_net $loads $tier \
@@ -478,7 +503,11 @@ proc pin3d_build_local_trees_for_tier {tier args} {
 
     if {$tier eq $destination_tier} {
       incr domain_count
-      set root_net [_pin3d_find_net_by_name [dict get $record branch_net]]
+      if {$record_type eq "single_destination"} {
+        set root_net $single_dest_root
+      } else {
+        set root_net [_pin3d_find_net_by_name [dict get $record branch_net]]
+      }
       if {$root_net eq "" || $root_net eq "NULL"} {
         puts $report_fh "DOMAIN label=[dict get $record branch_net]:destination action=skip_missing_root_net"
       } else {
@@ -499,8 +528,8 @@ proc pin3d_build_local_trees_for_tier {tier args} {
     }
   }
 
-  # Build trees for high-fanout top-level input ports that are not in the
-  # dual-boundary split manifest (for example Ibex rst_ni).
+  # Build trees for high-fanout top-level input ports not already claimed as
+  # a port-driven split source (for example Ibex rst_ni).
   if {[::pin3d_local_tree::env_flag PIN3D_PORT_TREE_ENABLE 1]} {
     foreach bterm [$block getBTerms] {
       set net [$bterm getNet]

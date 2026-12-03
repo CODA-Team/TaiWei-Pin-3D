@@ -2063,3 +2063,4 @@ proc pin3d_repair_timing_helper {args} {
 if {![llength [info commands apply_tier_policy]]} {
   source $::env(OPENROAD_SCRIPTS_DIR)/placement_tier_metrics_policy.tcl
 }
+source $::env(OPENROAD_SCRIPTS_DIR)/single_destination_validator.tcl

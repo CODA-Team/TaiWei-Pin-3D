@@ -1268,7 +1268,7 @@ proc ::tier_split_or2::run {} {
   set fp [open $CFG(report_file) w]
 
   puts $fp "# tier_split_or2"
-  puts $fp "# mode=dual_boundary_buffer_split"
+  puts $fp "# mode=single_destination_buffer_split"
   puts $fp "# dry_run=$CFG(dry_run)"
   puts $fp "# split_y_um=$CFG(split_y_um)"
   puts $fp "# tier_utilization method=[dict get $tier_util method] core_area=[dict get $tier_util core_area] util_upper=[dict get $tier_util upper] util_bottom=[dict get $tier_util bottom] area_upper=[dict get $tier_util upper_area] area_bottom=[dict get $tier_util bottom_area] total_cell_area=[dict get $tier_util total_cell_area]"
@@ -1400,7 +1400,7 @@ proc ::tier_split_or2::run {} {
     }
     incr candidate_nets
 
-    lassign [::tier_split_or2::split_net_with_dual_buffers $block $net $driver_info $sinks_by_tier $fp] split_ok split_reason split_record
+    lassign [::tier_split_or2::split_net_single_destination $block $net $driver_info $sinks_by_tier $fp] split_ok split_reason split_record
     if {$split_ok} {
       incr split_cnt
       if {$split_record ne ""} {
@@ -1421,6 +1421,51 @@ proc ::tier_split_or2::run {} {
     pin3d_write_split_manifest $manifest_records $CFG(manifest_file)
   }
 
+  # Revisit every original net after insertion.  Manifest entries are checked
+  # separately against their protected boundary buffers; all other ordinary
+  # nets must have no direct load on the opposite tier.
+  set handled_nets {}
+  foreach record $manifest_records {
+    dict set handled_nets [dict get $record original_net] 1
+  }
+  set remaining_crossing_nets {}
+  foreach net_name $original_net_names {
+    if {[dict exists $handled_nets $net_name] ||
+        [info exists clock_net_lookup($net_name)] ||
+        [_split_branch_name_match $net_name]} {
+      continue
+    }
+    set net [_pin3d_find_net_by_name $net_name]
+    if {$net eq "" || $net eq "NULL" || [_net_touches_split_buffer_inst $net]} {
+      continue
+    }
+    set sinks [::tier_split_or2::collect_sinks_by_tier $net]
+    set upper_total [expr {[llength [dict get $sinks upper_inst]] +
+                           [llength [dict get $sinks upper_term]]}]
+    set bottom_total [expr {[llength [dict get $sinks bottom_inst]] +
+                            [llength [dict get $sinks bottom_term]]}]
+    if {$upper_total == 0 && $bottom_total == 0} {
+      continue
+    }
+    lassign [::tier_split_or2::get_net_driver $net] audit_driver audit_reason
+    if {$audit_driver eq ""} {
+      if {$upper_total && $bottom_total} {
+        lappend remaining_crossing_nets "$net_name:$audit_reason"
+      }
+      continue
+    }
+    lassign $audit_driver audit_kind audit_obj
+    set source_tier [::tier_split_or2::driver_tier $audit_kind $audit_obj]
+    if {($source_tier eq "upper" && $bottom_total) ||
+        ($source_tier eq "bottom" && $upper_total) ||
+        ($source_tier ni {upper bottom} && $upper_total && $bottom_total)} {
+      lappend remaining_crossing_nets "$net_name:driver_tier=$source_tier"
+    }
+  }
+  foreach residual $remaining_crossing_nets {
+    puts $fp "RESIDUAL_CROSSING $residual"
+  }
+
   puts $fp ""
   puts $fp "# split_count=$split_cnt"
   puts $fp "# skip_count=$skip_cnt"
@@ -1430,6 +1475,7 @@ proc ::tier_split_or2::run {} {
   puts $fp "# pure_crossing_nets=$pure_crossing_nets"
   puts $fp "# candidate_nets=$candidate_nets"
   puts $fp "# processed_residual=[expr {$candidate_nets - $split_cnt}]"
+  puts $fp "# remaining_crossing_nets=[llength $remaining_crossing_nets]"
   puts $fp "# util_upper=[dict get $tier_util upper]"
   puts $fp "# util_bottom=[dict get $tier_util bottom]"
   puts $fp "# util_method=[dict get $tier_util method]"
@@ -1453,6 +1499,7 @@ proc ::tier_split_or2::run {} {
     pure_crossing_nets $pure_crossing_nets \
     candidate_nets $candidate_nets \
     processed_residual [expr {$candidate_nets - $split_cnt}] \
+    remaining_crossing_nets $remaining_crossing_nets \
     manifest_records $manifest_records \
     manifest_file $CFG(manifest_file) \
     dry_run $CFG(dry_run) \

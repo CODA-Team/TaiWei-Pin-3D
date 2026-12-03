@@ -24,7 +24,7 @@ handoff_bind_stage_io $stage_paths
 proc _write_split_summary {path mode stats_dict} {
   set fh [open $path w]
   puts $fh "mode $mode"
-  foreach key {candidate_nets crossing_nets pure_crossing_nets mixed_tier_nets mixed_fanout_nets split_nets processed_residual} {
+  foreach key {candidate_nets crossing_nets pure_crossing_nets mixed_tier_nets mixed_fanout_nets split_nets processed_residual remaining_crossing_nets} {
     if {[dict exists $stats_dict $key]} {
       puts $fh "$key [dict get $stats_dict $key]"
     }
@@ -73,7 +73,7 @@ if {[pin3d_split_net_flow_enabled]} {
   set ::tier_split_or2::CFG(dry_run) 0
   set ::tier_split_or2::CFG(report_file) $action_report
   set ::tier_split_or2::CFG(manifest_file) $split_manifest_path
-  set split_port_driven 0
+  set split_port_driven 1
   if {[info exists ::env(PIN3D_SPLIT_PORT_DRIVEN_NETS)] && $::env(PIN3D_SPLIT_PORT_DRIVEN_NETS) ne ""} {
     set port_mode [string tolower [string trim $::env(PIN3D_SPLIT_PORT_DRIVEN_NETS)]]
     set split_port_driven [expr {$port_mode ni {0 false off no}}]
@@ -84,7 +84,7 @@ if {[pin3d_split_net_flow_enabled]} {
   set topology_status [pin3d_validate_and_repair_split_topology \
     split_net_insert $LOG_DIR $RESULTS_DIR 0]
   if {[dict get $topology_status violated] > 0} {
-    error "Dual-boundary split insertion produced [dict get $topology_status violated] invalid topology record(s); see split_net_insert.split_topology.summary.rpt"
+    error "Single-destination split insertion produced [dict get $topology_status violated] invalid topology record(s); see split_net_insert.split_topology.summary.rpt"
   }
   _write_split_summary $SUMMARY_OUT $split_mode [dict create \
     candidate_nets [dict get $split_stats candidate_nets] \
@@ -94,7 +94,14 @@ if {[pin3d_split_net_flow_enabled]} {
     mixed_fanout_nets [dict get $split_stats mixed_fanout_nets] \
     split_nets [dict get $split_stats split_count] \
     processed_residual [dict get $split_stats processed_residual] \
+    remaining_crossing_nets [llength [dict get $split_stats remaining_crossing_nets]] \
     skip_reason_counts [dict get $split_stats skip_reason_counts]]
+  if {[dict get $split_stats processed_residual] != 0} {
+    error "Single-destination split left [dict get $split_stats processed_residual] candidate crossing net(s) unprocessed; see split_net.actions.rpt"
+  }
+  if {[llength [dict get $split_stats remaining_crossing_nets]]} {
+    error "Single-destination split left unsplit crossing net(s): [dict get $split_stats remaining_crossing_nets]"
+  }
 } else {
   set split_mode "disabled_pass_through"
   set action_fh [open $action_report w]
