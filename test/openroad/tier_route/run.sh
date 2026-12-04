@@ -17,3 +17,5 @@ for platform in asap7_3D nangate45_3D; do
     PLATFORM="$platform" "$openroad_bin" -no_init -exit "$fixture_dir/check_sram.tcl"
 done
 python3 "$fixture_dir/check_reports.py"
+
+python3 "$fixture_dir/check_mage_auto.py"
