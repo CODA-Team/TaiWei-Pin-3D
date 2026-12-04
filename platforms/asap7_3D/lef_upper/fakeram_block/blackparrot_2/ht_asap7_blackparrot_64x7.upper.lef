@@ -10,7 +10,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M3_m ;
+      LAYER M4_m ;
       RECT 0.000 0.276 0.072 0.300 ;
     END
   END rw0_wmask_in[0]
@@ -19,7 +19,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M3_m ;
+      LAYER M4_m ;
       RECT 0.000 1.092 0.072 1.116 ;
     END
   END rw0_wmask_in[1]
@@ -28,7 +28,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M3_m ;
+      LAYER M4_m ;
       RECT 6.429 0.276 6.501 0.300 ;
     END
   END rw0_wmask_in[2]
@@ -37,7 +37,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M3_m ;
+      LAYER M4_m ;
       RECT 6.429 1.092 6.501 1.116 ;
     END
   END rw0_wmask_in[3]
@@ -46,7 +46,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M2_m ;
+      LAYER M3_m ;
       RECT 0.207 6.447 0.225 6.501 ;
     END
   END rw0_wmask_in[4]
@@ -55,7 +55,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M2_m ;
+      LAYER M3_m ;
       RECT 0.747 6.447 0.765 6.501 ;
     END
   END rw0_wmask_in[5]
@@ -64,7 +64,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M2_m ;
+      LAYER M3_m ;
       RECT 1.287 6.447 1.305 6.501 ;
     END
   END rw0_wmask_in[6]
@@ -73,7 +73,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M3_m ;
+      LAYER M4_m ;
       RECT 0.000 1.908 0.072 1.932 ;
     END
   END rw0_wd_in[0]
@@ -82,7 +82,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M3_m ;
+      LAYER M4_m ;
       RECT 0.000 2.724 0.072 2.748 ;
     END
   END rw0_wd_in[1]
@@ -91,7 +91,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M3_m ;
+      LAYER M4_m ;
       RECT 6.429 1.908 6.501 1.932 ;
     END
   END rw0_wd_in[2]
@@ -100,7 +100,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M3_m ;
+      LAYER M4_m ;
       RECT 6.429 2.724 6.501 2.748 ;
     END
   END rw0_wd_in[3]
@@ -109,7 +109,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M2_m ;
+      LAYER M3_m ;
       RECT 0.207 0.000 0.225 0.054 ;
     END
   END rw0_wd_in[4]
@@ -118,7 +118,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M2_m ;
+      LAYER M3_m ;
       RECT 0.927 0.000 0.945 0.054 ;
     END
   END rw0_wd_in[5]
@@ -127,7 +127,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M2_m ;
+      LAYER M3_m ;
       RECT 1.647 0.000 1.665 0.054 ;
     END
   END rw0_wd_in[6]
@@ -136,7 +136,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M2_m ;
+      LAYER M3_m ;
       RECT 2.367 0.000 2.385 0.054 ;
     END
   END rw0_rd_out[0]
@@ -145,7 +145,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M2_m ;
+      LAYER M3_m ;
       RECT 3.087 0.000 3.105 0.054 ;
     END
   END rw0_rd_out[1]
@@ -154,7 +154,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M2_m ;
+      LAYER M3_m ;
       RECT 3.807 0.000 3.825 0.054 ;
     END
   END rw0_rd_out[2]
@@ -163,7 +163,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M2_m ;
+      LAYER M3_m ;
       RECT 4.527 0.000 4.545 0.054 ;
     END
   END rw0_rd_out[3]
@@ -172,7 +172,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M2_m ;
+      LAYER M3_m ;
       RECT 1.827 6.447 1.845 6.501 ;
     END
   END rw0_rd_out[4]
@@ -181,7 +181,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M2_m ;
+      LAYER M3_m ;
       RECT 2.367 6.447 2.385 6.501 ;
     END
   END rw0_rd_out[5]
@@ -190,7 +190,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M2_m ;
+      LAYER M3_m ;
       RECT 2.907 6.447 2.925 6.501 ;
     END
   END rw0_rd_out[6]
@@ -199,7 +199,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M3_m ;
+      LAYER M4_m ;
       RECT 0.000 3.540 0.072 3.564 ;
     END
   END rw0_addr_in[0]
@@ -208,7 +208,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M3_m ;
+      LAYER M4_m ;
       RECT 0.000 4.356 0.072 4.380 ;
     END
   END rw0_addr_in[1]
@@ -217,7 +217,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M3_m ;
+      LAYER M4_m ;
       RECT 0.000 5.172 0.072 5.196 ;
     END
   END rw0_addr_in[2]
@@ -226,7 +226,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M3_m ;
+      LAYER M4_m ;
       RECT 6.429 3.540 6.501 3.564 ;
     END
   END rw0_addr_in[3]
@@ -235,7 +235,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M3_m ;
+      LAYER M4_m ;
       RECT 6.429 4.356 6.501 4.380 ;
     END
   END rw0_addr_in[4]
@@ -244,7 +244,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M3_m ;
+      LAYER M4_m ;
       RECT 6.429 5.172 6.501 5.196 ;
     END
   END rw0_addr_in[5]
@@ -253,7 +253,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M2_m ;
+      LAYER M3_m ;
       RECT 3.447 6.447 3.465 6.501 ;
     END
   END rw0_we_in
@@ -262,7 +262,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M2_m ;
+      LAYER M3_m ;
       RECT 3.987 6.447 4.005 6.501 ;
     END
   END rw0_ce_in
@@ -271,7 +271,7 @@ MACRO ht_asap7_blackparrot_64x7_upper
     USE SIGNAL ;
     SHAPE ABUTMENT ;
     PORT
-      LAYER M2_m ;
+      LAYER M3_m ;
       RECT 4.527 6.447 4.545 6.501 ;
     END
   END rw0_clk
