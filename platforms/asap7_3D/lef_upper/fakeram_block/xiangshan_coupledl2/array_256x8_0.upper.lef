@@ -24,7 +24,7 @@ MACRO array_256x8_0_upper
     SHAPE ABUTMENT ;
     PORT
       LAYER M4_m ;
-      RECT 0 0.672 0.024 0.696 ;
+      RECT 6.477000 0.672000 6.501000 0.696000 ;
     END
   END RW0_wmask[1]
   PIN RW0_wmask[2]
@@ -42,7 +42,7 @@ MACRO array_256x8_0_upper
     SHAPE ABUTMENT ;
     PORT
       LAYER M4_m ;
-      RECT 0 1.92 0.024 1.944 ;
+      RECT 6.477000 1.920000 6.501000 1.944000 ;
     END
   END RW0_wmask[3]
   PIN RW0_wmask[4]
@@ -60,7 +60,7 @@ MACRO array_256x8_0_upper
     SHAPE ABUTMENT ;
     PORT
       LAYER M4_m ;
-      RECT 0 3.168 0.024 3.192 ;
+      RECT 6.477000 3.168000 6.501000 3.192000 ;
     END
   END RW0_wmask[5]
   PIN RW0_wmask[6]
@@ -78,7 +78,7 @@ MACRO array_256x8_0_upper
     SHAPE ABUTMENT ;
     PORT
       LAYER M4_m ;
-      RECT 0 4.416 0.024 4.44 ;
+      RECT 6.477000 4.416000 6.501000 4.440000 ;
     END
   END RW0_wmask[7]
   PIN RW0_wdata[0]
@@ -96,7 +96,7 @@ MACRO array_256x8_0_upper
     SHAPE ABUTMENT ;
     PORT
       LAYER M4_m ;
-      RECT 0 5.664 0.024 5.688 ;
+      RECT 6.477000 5.664000 6.501000 5.688000 ;
     END
   END RW0_wdata[1]
   PIN RW0_wdata[2]
@@ -114,7 +114,7 @@ MACRO array_256x8_0_upper
     SHAPE ABUTMENT ;
     PORT
       LAYER M4_m ;
-      RECT 0 6.912 0.024 6.936 ;
+      RECT 6.477000 6.912000 6.501000 6.936000 ;
     END
   END RW0_wdata[3]
   PIN RW0_wdata[4]
@@ -132,7 +132,7 @@ MACRO array_256x8_0_upper
     SHAPE ABUTMENT ;
     PORT
       LAYER M4_m ;
-      RECT 0 8.16 0.024 8.184 ;
+      RECT 6.477000 8.160000 6.501000 8.184000 ;
     END
   END RW0_wdata[5]
   PIN RW0_wdata[6]
@@ -150,7 +150,7 @@ MACRO array_256x8_0_upper
     SHAPE ABUTMENT ;
     PORT
       LAYER M4_m ;
-      RECT 0 9.408 0.024 9.432 ;
+      RECT 6.477000 9.408000 6.501000 9.432000 ;
     END
   END RW0_wdata[7]
   PIN RW0_rdata[0]
@@ -168,7 +168,7 @@ MACRO array_256x8_0_upper
     SHAPE ABUTMENT ;
     PORT
       LAYER M4_m ;
-      RECT 0 10.656 0.024 10.68 ;
+      RECT 6.477000 10.656000 6.501000 10.680000 ;
     END
   END RW0_rdata[1]
   PIN RW0_rdata[2]
@@ -186,7 +186,7 @@ MACRO array_256x8_0_upper
     SHAPE ABUTMENT ;
     PORT
       LAYER M4_m ;
-      RECT 0 11.904 0.024 11.928 ;
+      RECT 6.477000 11.904000 6.501000 11.928000 ;
     END
   END RW0_rdata[3]
   PIN RW0_rdata[4]
@@ -204,7 +204,7 @@ MACRO array_256x8_0_upper
     SHAPE ABUTMENT ;
     PORT
       LAYER M4_m ;
-      RECT 0 13.152 0.024 13.176 ;
+      RECT 6.477000 13.152000 6.501000 13.176000 ;
     END
   END RW0_rdata[5]
   PIN RW0_rdata[6]
@@ -222,7 +222,7 @@ MACRO array_256x8_0_upper
     SHAPE ABUTMENT ;
     PORT
       LAYER M4_m ;
-      RECT 0 14.4 0.024 14.424 ;
+      RECT 6.477000 14.400000 6.501000 14.424000 ;
     END
   END RW0_rdata[7]
   PIN RW0_addr[0]
@@ -240,7 +240,7 @@ MACRO array_256x8_0_upper
     SHAPE ABUTMENT ;
     PORT
       LAYER M4_m ;
-      RECT 0 15.648 0.024 15.672 ;
+      RECT 6.477000 15.648000 6.501000 15.672000 ;
     END
   END RW0_addr[1]
   PIN RW0_addr[2]
@@ -258,7 +258,7 @@ MACRO array_256x8_0_upper
     SHAPE ABUTMENT ;
     PORT
       LAYER M4_m ;
-      RECT 0 16.896 0.024 16.92 ;
+      RECT 6.477000 16.896000 6.501000 16.920000 ;
     END
   END RW0_addr[3]
   PIN RW0_addr[4]
@@ -276,7 +276,7 @@ MACRO array_256x8_0_upper
     SHAPE ABUTMENT ;
     PORT
       LAYER M4_m ;
-      RECT 0 18.144 0.024 18.168 ;
+      RECT 6.477000 18.144000 6.501000 18.168000 ;
     END
   END RW0_addr[5]
   PIN RW0_addr[6]
@@ -294,7 +294,7 @@ MACRO array_256x8_0_upper
     SHAPE ABUTMENT ;
     PORT
       LAYER M4_m ;
-      RECT 0 19.392 0.024 19.416 ;
+      RECT 6.477000 19.392000 6.501000 19.416000 ;
     END
   END RW0_addr[7]
   PIN RW0_wmode
@@ -312,7 +312,7 @@ MACRO array_256x8_0_upper
     SHAPE ABUTMENT ;
     PORT
       LAYER M4_m ;
-      RECT 0 20.64 0.024 20.664 ;
+      RECT 6.477000 20.640000 6.501000 20.664000 ;
     END
   END RW0_en
   PIN RW0_clk
