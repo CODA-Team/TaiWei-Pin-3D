@@ -114,8 +114,15 @@ json -o $::env(RESULTS_DIR)/mem.json
 # Run report and check here so as to fail early if this synthesis run is doomed.
 # 32768 bits covers the largest inferred memory in the imported case set:
 # rocket_gemmini's 512x64 TLROM.
+set synth_memory_max_bits 32768
+if {[env_var_exists_and_non_empty SYNTH_MEMORY_MAX_BITS]} {
+  set synth_memory_max_bits $::env(SYNTH_MEMORY_MAX_BITS)
+  if {![string is integer -strict $synth_memory_max_bits] || $synth_memory_max_bits <= 0} {
+    error "SYNTH_MEMORY_MAX_BITS must be a positive integer"
+  }
+}
 exec -- $::env(PYTHON_EXE) $::env(OPENROAD_SCRIPTS_DIR)/mem_dump.py \
-  --max-bits 32768 $::env(RESULTS_DIR)/mem.json
+  --max-bits $synth_memory_max_bits $::env(RESULTS_DIR)/mem.json
 
 if { [env_var_exists_and_non_empty SYNTH_RETIME_MODULES] } {
   select $::env(SYNTH_RETIME_MODULES)

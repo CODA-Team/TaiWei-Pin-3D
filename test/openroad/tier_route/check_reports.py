@@ -1,6 +1,8 @@
+import json
 import os
 import runpy
 import subprocess
+import sys
 from pathlib import Path
 
 root = Path(os.environ["SCRIPTS"]).parent
@@ -19,3 +21,14 @@ for expected, remove in [(0, count), (4, log), (1, report)]:
     assert out.stdout.strip() == str(expected), out
     remove.unlink()
 print("DRC_METRICS_PASS")
+
+memory = {"attributes": {}, "type": "$mem_v2", "parameters": {"SIZE": "1000000000000", "WIDTH": "1000"}}
+design = scratch / "synth.json"
+design.write_text(json.dumps({"modules": {"top": {"attributes": {}, "cells": {"ram0": memory}}}}))
+for limit, rc in [(32768, 0), (32767, 1)]:
+    result = subprocess.run([sys.executable, str(root / "scripts_openroad/mem_dump.py"), str(design),
+                             "--max-bits", str(limit)], text=True, capture_output=True)
+    assert result.returncode == rc and "32768" in result.stdout, result
+    if rc:
+        assert "top.ram0 has 32768 bits" in result.stderr, result
+print("RAM_SIZE_LIMIT_PASS")

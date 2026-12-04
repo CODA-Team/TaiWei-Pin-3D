@@ -56,6 +56,8 @@ def find_cells_by_type(top_modules, data, module_name, current_path=""):
     # first find top module, the module without any submodules
     names = []
     for top_module in top_modules:
+        if top_module == module_name:
+            names.append(top_module)
         names.extend(
             find_cells_by_type_in_module(
                 top_module, data, module_name, current_path, []
@@ -122,6 +124,14 @@ if __name__ == "__main__":
     formatted_table, max_ok = format_ram_table_from_json(json_data, args.max_bits)
     print(formatted_table)
     if not max_ok:
+        largest = max(
+            (int(cell["parameters"]["SIZE"], 2)
+             * int(cell["parameters"]["WIDTH"], 2), module_name, cell_name)
+            for module_name, module in json_data["modules"].items()
+            for cell_name, cell in module["cells"].items()
+            if cell["type"].startswith("$mem")
+        )
         sys.exit(
-            f"Error: Synthesized memory size {args.max_bits} exceeds SYNTH_MEMORY_MAX_BITS"
+            f"Error: Inferred memory {largest[1]}.{largest[2]} has {largest[0]} bits; "
+            f"configured SYNTH_MEMORY_MAX_BITS={args.max_bits}"
         )
