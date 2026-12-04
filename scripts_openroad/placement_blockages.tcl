@@ -8,11 +8,11 @@ proc block_channels { channel_width_in_microns tier } {
   #
   set shapes {}
   foreach inst [$block getInsts] {
-    if { [[$inst getMaster] getType] == "BLOCK" && [$inst getPlacementStatus] == "FIRM" } {
+    if { [[$inst getMaster] getType] == "BLOCK" && [$inst getPlacementStatus] in {FIRM LOCKED} } {
       set mname [[$inst getMaster] getName]
       set instname [$inst getName]
-      puts "Add halo around $instname"
-      if {[string match -nocase $tier $mname]} {
+      if {[string match -nocase "*_${tier}" $mname]} {
+        puts "Add halo around $instname"
         set box [$inst getBBox]
         lappend shapes [odb::newSetFromRect [$box xMin] [$box yMin] [$box xMax] [$box yMax]]
       }
@@ -41,6 +41,7 @@ proc block_channels { channel_width_in_microns tier } {
   # Output the blockages
   #
   set rects [odb::getRectangles $shapeSet]
+  puts "Placement halo: tier=$tier width_um=$channel_width_in_microns macros=[llength $shapes] soft_rectangles=[llength $rects]"
   foreach rect $rects {
     set b [odb::dbBlockage_create $block \
       [$rect xMin] [$rect yMin] [$rect xMax] [$rect yMax]]
