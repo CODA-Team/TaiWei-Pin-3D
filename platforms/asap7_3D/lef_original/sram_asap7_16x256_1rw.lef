@@ -155,7 +155,7 @@ MACRO sram_asap7_16x256_1rw
     SHAPE ABUTMENT ;
     PORT
       LAYER M4 ;
-      RECT 0.000 5.856 0.024 5.880 ;
+      RECT 0.000 5.952 0.024 5.976 ;
     END
   END wd_in[0]
   PIN wd_in[1]
@@ -299,7 +299,7 @@ MACRO sram_asap7_16x256_1rw
     SHAPE ABUTMENT ;
     PORT
       LAYER M4 ;
-      RECT 0.000 11.664 0.024 11.688 ;
+      RECT 0.000 11.760 0.024 11.784 ;
     END
   END addr_in[0]
   PIN addr_in[1]
@@ -371,7 +371,7 @@ MACRO sram_asap7_16x256_1rw
     SHAPE ABUTMENT ;
     PORT
       LAYER M4 ;
-      RECT 0.000 14.400 0.024 14.424 ;
+      RECT 0.000 14.496 0.024 14.520 ;
     END
   END we_in
   PIN ce_in
