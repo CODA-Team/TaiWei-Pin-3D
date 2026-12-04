@@ -52,6 +52,11 @@ proc load_design {design_file sdc_file msg} {
       error "Unrecognized input file $design_file"
     }
 
+    if {[info exists ::env(UPPER_SITE)] && [info exists ::env(BOTTOM_SITE)]} {
+      source $::env(OPENROAD_SCRIPTS_DIR)/pdn_macro_utils.tcl
+      pin3d_connect_existing_stdcell_pg
+    }
+
     # Read SDC file
     
     read_sdc $sdc_file

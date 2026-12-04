@@ -1,3 +1,5 @@
+source $::env(OPENROAD_SCRIPTS_DIR)/pdn_macro_utils.tcl
+
 ############################################################
 # pdn_nangate45_3d_two_pass_m1m4m7_openroad.tcl
 #
@@ -164,11 +166,8 @@ or_rebuild_rows_for_site $::env(PLACE_SITE) bottom
 puts "INFO: PASS-1: Setting up global connections (BOT only)..."
 clear_global_connect
 
-add_global_connection -net {BOT_VDD} -inst_pattern {.*_bottom} -pin_pattern {^VDD$}   -power
-add_global_connection -net {BOT_VDD} -inst_pattern {.*_bottom} -pin_pattern {^VDDPE$}
-add_global_connection -net {BOT_VDD} -inst_pattern {.*_bottom} -pin_pattern {^VDDCE$}
-add_global_connection -net {BOT_VSS} -inst_pattern {.*_bottom} -pin_pattern {^VSS$}   -ground
-add_global_connection -net {BOT_VSS} -inst_pattern {.*_bottom} -pin_pattern {^VSSE$}
+pin3d_connect_stdcell_pg [dict create bottom {BOT_VDD BOT_VSS}]
+pin3d_add_macro_global_connections bottom BOT_VDD BOT_VSS
 
 global_connect
 puts "INFO: PASS-1: BOT global_connect done."
@@ -242,11 +241,8 @@ or_rebuild_rows_for_site $::env(PLACE_SITE) upper
 
 puts "INFO: PASS-2: Appending global connections (TOP only)..."
 # Do NOT clear_global_connect here; keep BOT rules
-add_global_connection -net {TOP_VDD} -inst_pattern {.*_upper} -pin_pattern {^VDD$}   -power
-add_global_connection -net {TOP_VDD} -inst_pattern {.*_upper} -pin_pattern {^VDDPE$}
-add_global_connection -net {TOP_VDD} -inst_pattern {.*_upper} -pin_pattern {^VDDCE$}
-add_global_connection -net {TOP_VSS} -inst_pattern {.*_upper} -pin_pattern {^VSS$}   -ground
-add_global_connection -net {TOP_VSS} -inst_pattern {.*_upper} -pin_pattern {^VSSE$}
+pin3d_connect_stdcell_pg [dict create upper {TOP_VDD TOP_VSS}]
+pin3d_add_macro_global_connections upper TOP_VDD TOP_VSS
 
 global_connect
 puts "INFO: PASS-2: TOP global_connect done."

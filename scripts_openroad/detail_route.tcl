@@ -7,6 +7,7 @@
 source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/handoff_manager.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/pdn_macro_utils.tcl
 
 # Environment directories
 set LOG_DIR       [_get LOG_DIR]
@@ -87,10 +88,12 @@ if {
 } {
   set repair_antennas_iters 1
   if {[repair_antennas]} {
+    pin3d_connect_existing_stdcell_pg
     detailed_route {*}$all_args
   }
   while {[check_antennas] && $repair_antennas_iters < $::env(MAX_REPAIR_ANTENNAS_ITER_DRT)} {
     repair_antennas
+    pin3d_connect_existing_stdcell_pg
     detailed_route {*}$all_args
     incr repair_antennas_iters
   }

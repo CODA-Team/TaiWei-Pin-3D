@@ -71,16 +71,8 @@ set rail_pitch [get_row_height_um 1.4]
 puts "INFO: Using Nangate45 upper followpins pitch = $rail_pitch um"
 
 clear_global_connect
-add_global_connection -net {BOT_VDD} -inst_pattern {.*_bottom} -pin_pattern {^VDD$} -power
-add_global_connection -net {BOT_VDD} -inst_pattern {.*_bottom} -pin_pattern {^VDDPE$}
-add_global_connection -net {BOT_VDD} -inst_pattern {.*_bottom} -pin_pattern {^VDDCE$}
-add_global_connection -net {BOT_VSS} -inst_pattern {.*_bottom} -pin_pattern {^VSS$} -ground
-add_global_connection -net {BOT_VSS} -inst_pattern {.*_bottom} -pin_pattern {^VSSE$}
-add_global_connection -net {TOP_VDD} -inst_pattern {.*_upper} -pin_pattern {^VDD$} -power
-add_global_connection -net {TOP_VDD} -inst_pattern {.*_upper} -pin_pattern {^VDDPE$}
-add_global_connection -net {TOP_VDD} -inst_pattern {.*_upper} -pin_pattern {^VDDCE$}
-add_global_connection -net {TOP_VSS} -inst_pattern {.*_upper} -pin_pattern {^VSS$} -ground
-add_global_connection -net {TOP_VSS} -inst_pattern {.*_upper} -pin_pattern {^VSSE$}
+pin3d_connect_stdcell_pg [dict create bottom {BOT_VDD BOT_VSS}]
+pin3d_connect_stdcell_pg [dict create upper {TOP_VDD TOP_VSS}]
 pin3d_add_macro_global_connections bottom BOT_VDD BOT_VSS
 pin3d_add_macro_global_connections upper TOP_VDD TOP_VSS
 global_connect
