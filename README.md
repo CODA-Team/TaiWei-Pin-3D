@@ -41,9 +41,19 @@ This branch retains the standard-cell cases `aes`, `gcd`, `ibex`, `jpeg`,
 `picorv32`, and `tpu`, plus `swerv_wrapper` as the hard-macro case.
 ASAP7 and Nangate45 provide all seven cases; the mixed ASAP7/Nangate45
 platform provides `aes`, `gcd`, `ibex`, `jpeg`, and `swerv_wrapper`.
-Other hard-macro case configurations, dedicated RTL, and test launchers
-have been removed. Shared platform libraries and macro-handling stages
-remain available for `swerv_wrapper`.
+Additional macro cases are available with design inputs and standard OpenROAD launchers.
+ASAP7 includes `ariane133`, `blackparrot_2`, `bp_quad`, `leon3_vta_bus`,
+`mempool_tile`, `rocket_gemmini`, and `xiangshan_coupledl2`. Nangate45 includes
+`bp_quad`, `leon3_vta_bus`, `rocket_gemmini`, and `xiangshan_coupledl2`.
+
+The combined revision has focused flow tests and a real MAGE macro-stage check.
+Full RTL-to-final regression of the added cases is in progress. Run the native
+OpenROAD flow with `--run-only` when using `run_experiments.py`; the optional
+evaluation step uses the existing Cadence evaluation contract.
+
+Set `export PIN3D_MACRO_PLACER = mage` in a design config to use automatic MAGE
+generation. Tool installation and runtime settings are described in
+[util/mage/README.md](util/mage/README.md).
 
 List the available OpenROAD runs with:
 
