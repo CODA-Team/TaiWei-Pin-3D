@@ -25,6 +25,9 @@ handoff_bind_stage_io $stage_paths
 # Additional setup
 handoff_log_paths $stage_paths
 utl::set_metrics_stage "detailedroute__{}"
+if {[file exists [file rootname $ODB_IN].incomplete]} {
+  error "The latest global routing run did not complete for $ODB_IN."
+}
 load_design $ODB_IN $SDC_IN "Start detailed route"
 source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
 set before_report [file join $LOG_DIR "5_route.before.nets"]

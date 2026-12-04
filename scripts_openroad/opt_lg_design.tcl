@@ -1,5 +1,6 @@
 # start opt_lg_design.tcl
 puts "Starting opt_lg_design.tcl..."
+source $::env(OPENROAD_SCRIPTS_DIR)/detailed_placement_utils.tcl
 
 proc _opt_lg_env_flag {name default_value} {
   if {![info exists ::env($name)] || $::env($name) eq ""} {
@@ -51,15 +52,16 @@ set_placement_padding -global \
     -right $::env(CELL_PAD_IN_SITES_DETAIL_PLACEMENT)
 
 puts "detailed_placement"
-[catch { detailed_placement } ]
+pin3d_detailed_placement
 
 puts "improve_placement"
-[catch { improve_placement } ]
+log_cmd improve_placement
 
 puts "optimize_mirroring"
-[catch {optimize_mirroring} ]
+log_cmd optimize_mirroring
 
-[catch { detailed_placement } ]
+pin3d_detailed_placement
+log_cmd check_placement -verbose
 
 estimate_parasitics -placement
 

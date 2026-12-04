@@ -1747,4 +1747,5 @@ proc apply_tier_policy {tier args} {
   if {!$opt(-quiet)} {
     puts "INFO(OR): apply_tier_policy/$tier timing fixlib_ms=$fixlib_elapsed_ms netmask_ms=$netmask_elapsed_ms rebuild_rows_ms=$rebuild_elapsed_ms total_ms=[_pin3d_elapsed_ms $total_start_ms]"
   }
+  set ::pin3d_active_placement_tier $tier
 }

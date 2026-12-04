@@ -20,12 +20,16 @@ set stage_name "route-global"
 # Outputs: 5_1_grt.odb / 5_1_grt.sdc
 set stage_paths [handoff_stage_paths $stage_name $RESULTS_DIR $OBJECTS_DIR $LOG_DIR]
 handoff_bind_stage_io $stage_paths
+# A failed retry can share its directory with an older, valid routing database.
+set gr_incomplete [file rootname $ODB_OUT].incomplete
+close [open $gr_incomplete w]
 
 # Additional setup
 handoff_log_paths $stage_paths
 utl::set_metrics_stage "globalroute__{}"
 load_design $DEF_IN $SDC_IN "Start global route"
 source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/detailed_placement_utils.tcl
 apply_tier_policy [or_cts_owner_tier] -fixlib 1 -allow_net all 
 source $::env(OPENROAD_SCRIPTS_DIR)/tier_local_tree.tcl
 set ::or_route_global_stage_paths $stage_paths
@@ -46,95 +50,6 @@ proc pin3d_reapply_route_repair_masks {tier} {
   _protect_pin3d_split_buffers 0 1
   _protect_pin3d_bridge_nets 0 1
   puts "INFO(OR): Reapplied route repair masks after incremental boundary active_tier=$tier"
-}
-
-proc pin3d_route_master_tier {master} {
-  set name [$master getName]
-  if {[string match -nocase "*_upper" $name]} {
-    return upper
-  }
-  if {[string match -nocase "*_bottom" $name] ||
-      [string match -nocase "*_lower" $name]} {
-    return bottom
-  }
-  return unknown
-}
-
-# The upper and bottom placements share XY coordinates.  The existing
-# legalization stages hide the inactive die with a COVER LEF view; reproduce
-# that view in-process for route-stage DPL, then restore every master exactly.
-proc pin3d_apply_route_cover_mask {active_tier} {
-  if {$active_tier ni {upper bottom}} {
-    error "pin3d_apply_route_cover_mask: tier must be upper or bottom"
-  }
-  if {[info exists ::pin3d_route_saved_master_types]} {
-    error "pin3d_apply_route_cover_mask: previous cover mask was not released"
-  }
-  set ::pin3d_route_saved_master_types [dict create]
-  set active_restored 0
-  set inactive_covered 0
-  set failures 0
-  foreach lib [::odb::dbDatabase_getLibs [ord::get_db]] {
-    foreach master [::odb::dbLib_getMasters $lib] {
-      set tier [pin3d_route_master_tier $master]
-      if {$tier ni {upper bottom}} {
-        continue
-      }
-      set name [$master getName]
-      set original_type [$master getType]
-      dict set ::pin3d_route_saved_master_types $name $original_type
-      if {$tier eq $active_tier} {
-        set target_type $original_type
-        incr active_restored
-      } else {
-        set target_type COVER
-        incr inactive_covered
-      }
-      if {[catch {$master setType $target_type}]} {
-        incr failures
-      }
-    }
-  }
-  puts "INFO(OR): Route COVER mask active=$active_tier active_masters=$active_restored inactive_covered=$inactive_covered failures=$failures"
-  if {$failures > 0} {
-    error "Failed to apply route COVER mask for $active_tier tier"
-  }
-}
-
-proc pin3d_release_route_cover_mask {} {
-  if {![info exists ::pin3d_route_saved_master_types]} {
-    return
-  }
-  set restored 0
-  set failures 0
-  foreach lib [::odb::dbDatabase_getLibs [ord::get_db]] {
-    foreach master [::odb::dbLib_getMasters $lib] {
-      set name [$master getName]
-      if {![dict exists $::pin3d_route_saved_master_types $name]} {
-        continue
-      }
-      if {[catch {$master setType [dict get $::pin3d_route_saved_master_types $name]}]} {
-        incr failures
-      } else {
-        incr restored
-      }
-    }
-  }
-  unset ::pin3d_route_saved_master_types
-  puts "INFO(OR): Released route COVER mask restored=$restored failures=$failures"
-  if {$failures > 0} {
-    error "Failed to release route COVER mask"
-  }
-}
-
-proc pin3d_detailed_placement_for_tier {tier} {
-  pin3d_apply_route_cover_mask $tier
-  set code [catch {log_cmd detailed_placement} result options]
-  pin3d_release_route_cover_mask
-  if {$code} {
-    return -options $options $result
-  }
-  return $result
 }
 
 proc pin3d_release_route_repair_masks {} {
@@ -173,7 +88,9 @@ proc pin3d_incremental_route_after_repair {tier repair_kind} {
   # netlist masks, then use the same inactive-die COVER view as staged
   # legalization while DPL is active.
   pin3d_reapply_route_repair_masks $tier
-  pin3d_detailed_placement_for_tier $tier
+  set limits {}
+  if {$repair_kind eq "design"} {set limits [_get PIN3D_POST_DESIGN_DPL_MAX_DISPLACEMENT]}
+  pin3d_detailed_placement_for_tier $tier $limits
   log_cmd global_route -end_incremental -congestion_report_file [file join $::env(REPORTS_DIR) $report_name]
   pin3d_reapply_route_repair_masks $tier
   estimate_parasitics -global_routing
@@ -220,19 +137,19 @@ proc global_route_helper {} {
   source $::env(FASTROUTE_TCL)
   pin_access
 
-  set result [catch {do_global_route} errMsg]
+  set result [catch {do_global_route} errMsg errOptions]
   if {$result != 0} {
-    if {[env_var_exists_and_non_empty GENERATE_ARTIFACTS_ON_FAILURE] && !$::env(GENERATE_ARTIFACTS_ON_FAILURE)} {
-      write_db $::env(RESULTS_DIR)/5_1_grt-failed.odb
-      error $errMsg
+    set failed_root [file join $::env(RESULTS_DIR) 5_1_grt-failed]
+    if {[catch {write_db "${failed_root}.odb"} diagnostic_error]} {
+      puts stderr "WARNING: Could not save failed GR database: $diagnostic_error"
     }
-    handoff_write_stage_outputs $::or_route_global_stage_paths \
-      -write_db 1 \
-      -write_def 0 \
-      -write_verilog 0 \
-      -write_sdc 1 \
-      -write_manifest 1
-    return
+    if {![env_var_exists_and_non_empty GENERATE_ARTIFACTS_ON_FAILURE]
+        || $::env(GENERATE_ARTIFACTS_ON_FAILURE)} {
+      if {[catch {write_sdc "${failed_root}.sdc"} diagnostic_error]} {
+        puts stderr "WARNING: Could not save failed GR constraints: $diagnostic_error"
+      }
+    }
+    return -options $errOptions $errMsg
   }
 
   set_placement_padding -global \
@@ -269,7 +186,12 @@ proc global_route_helper {} {
     -write_sdc 1 \
     -write_manifest 1
 }
+# Honor the active physical tier when incremental routing legalizes inserted buffers.
+proc ::grt::pin3d_incremental_dpl {} {
+  pin3d_detailed_placement_for_tier $::pin3d_active_placement_tier
+}
 
 global_route_helper
+file delete -- $gr_incomplete
 
 exit

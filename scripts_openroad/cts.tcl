@@ -32,6 +32,7 @@ handoff_log_paths $stage_paths
 utl::set_metrics_stage "cts__{}"
 load_design $DEF_IN $SDC_IN "Starting CTS..."
 source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/detailed_placement_utils.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/cts_stage_common.tcl
 set before_report [file join $LOG_DIR "cts.before.nets"]
 set after_report [file join $LOG_DIR "cts.after.nets"]
@@ -87,7 +88,7 @@ if {$owner_repair_clock_nets} {
 } else {
   puts "INFO(OR): OPENROAD_CTS_OWNER_REPAIR_CLOCK_NETS=0, skipping extra owner-tree repair_clock_nets."
 }
-set result [catch {detailed_placement} msg]
+set result [catch {pin3d_detailed_placement} msg]
 if {$result != 0} {
   save_progress 4_0_cts_error
   puts "Detailed placement failed in CTS owner-tree: $msg"
@@ -109,8 +110,8 @@ if {[info exists ::env(OPENROAD_CTS_OWNER_REPAIR_TIMING)]} {
   set skip_cts_post_repair $::env(OPENROAD_CTS_OWNER_REPAIR_TIMING)
 }
 if {!$skip_cts_post_repair} {
-  pin3d_repair_timing_helper
-  set result [catch {detailed_placement} msg]
+  or_cts_repair_timing_with_error_checkpoint 4_0_cts_timing_error
+  set result [catch {pin3d_detailed_placement} msg]
   if {$result != 0} {
     save_progress 4_0_cts_error
     puts "Detailed placement failed in CTS owner-tree repair: $msg"

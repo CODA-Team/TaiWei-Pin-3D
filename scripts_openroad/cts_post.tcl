@@ -32,6 +32,7 @@ handoff_log_paths $stage_paths
 utl::set_metrics_stage "cts__{}"
 load_design $DEF_IN $SDC_IN "Starting POST CTS..."
 source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/detailed_placement_utils.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/cts_stage_common.tcl
 set before_report [file join $LOG_DIR "cts_post.before.nets"]
 set after_report [file join $LOG_DIR "cts_post.after.nets"]
@@ -69,7 +70,12 @@ set_placement_padding -global \
   -right $::env(CELL_PAD_IN_SITES_DETAIL_PLACEMENT)
 
 log_cmd repair_clock_nets
-log_cmd detailed_placement
+if {[catch {pin3d_detailed_placement} msg options]} {
+  if {[catch {save_progress 4_cts_pre_timing_dpl_error} checkpoint_error]} {
+    puts stderr "WARNING: Could not save pre-timing DPL checkpoint: $checkpoint_error"
+  }
+  return -options $options $msg
+}
 estimate_parasitics -placement
 
 # repair_clock_nets needs access to clock ITerms on both dies.  Restore the
@@ -83,8 +89,8 @@ if {[info exists ::env(SKIP_CTS_POST_REPAIR_TIMING)]} {
   set skip_cts_post_repair $::env(SKIP_CTS_REPAIR_TIMING)
 }
 if {!$skip_cts_post_repair} {
-  pin3d_repair_timing_helper
-  set result [catch {detailed_placement} msg]
+  or_cts_repair_timing_with_error_checkpoint 4_cts_post_timing_error
+  set result [catch {pin3d_detailed_placement [_get PIN3D_CTS_POST_TIMING_DPL_MAX_DISPLACEMENT]} msg]
   if {$result != 0} {
     save_progress 4_cts_error
     puts "Detailed placement failed in CTS post: $msg"

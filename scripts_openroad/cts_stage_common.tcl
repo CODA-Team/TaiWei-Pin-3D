@@ -10,6 +10,18 @@ if {![llength [info commands or_cts_owner_tier]] || ![llength [info commands app
   source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
 }
 
+# Preserve the physical state at a Tcl timing-repair error for diagnosis.
+proc or_cts_repair_timing_with_error_checkpoint {checkpoint_name} {
+  set code [catch {pin3d_repair_timing_helper} result options]
+  if {$code != 0} {
+    if {[catch {save_progress $checkpoint_name} checkpoint_error]} {
+      puts stderr "WARNING: Could not save $checkpoint_name: $checkpoint_error"
+    }
+    return -options $options $result
+  }
+  return $result
+}
+
 proc or_cts_receive_tier {} {
   return [or_cts_fix_tier]
 }
