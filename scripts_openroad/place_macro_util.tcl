@@ -1,3 +1,16 @@
+# The 2D and pre-partition flows also use the native placement code below.
+if {[info exists stage_name] && $stage_name in {macro-upper macro-bottom}
+    && [info exists ::env(PIN3D_MACRO_PLACER)]} {
+  set placer [string tolower $::env(PIN3D_MACRO_PLACER)]
+  if {$placer eq "mage"} {
+    source [file join [file dirname [info script]] mage_macro_place.tcl]
+    return
+  }
+  if {$placer ni {{} rtlmp}} {
+    error "Unknown PIN3D_MACRO_PLACER: $placer"
+  }
+}
+
 set place_density [calculate_placement_density]
 # puts "Running global placement with density: $place_density"
 # set global_placement_args ""

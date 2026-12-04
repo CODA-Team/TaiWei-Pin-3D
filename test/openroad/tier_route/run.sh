@@ -10,7 +10,7 @@ TEST_TMPDIR=$(mktemp -d)
 trap 'rm -rf -- "$TEST_TMPDIR"' EXIT
 cd "$TEST_TMPDIR"
 openroad_bin=${OPENROAD:-openroad}
-for check in halo pg tier gr; do
+for check in halo pg tier gr mage; do
     "$openroad_bin" -no_init -exit "$fixture_dir/check_${check}.tcl"
 done
 for platform in asap7_3D nangate45_3D; do
