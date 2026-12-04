@@ -5,8 +5,13 @@ switch -- $stage_name {
   default      { error "Unexpected MAGE macro placement stage: $stage_name" }
 }
 set mage_path_key "MAGE_[string toupper $mage_tier]_PLACEMENT"
+set mage_generated 0
 if {![info exists ::env($mage_path_key)] || $::env($mage_path_key) eq ""} {
-  error "MAGE requires $mage_path_key pointing to validated macro TSV"
+  source [file join [file dirname [info script]] mage_generate.tcl]
+  set mage_path [pin3d_mage_generate $mage_tier]
+  set mage_generated 1
+} else {
+  set mage_path $::env($mage_path_key)
 }
 set mage_block [ord::get_db_block]
 set mage_dbu [$mage_block getDbUnitsPerMicron]
@@ -16,7 +21,7 @@ foreach mage_inst [$mage_block getInsts] {
     dict set mage_expected [$mage_inst getName] $mage_inst
   }
 }
-set mage_fp [open $::env($mage_path_key) r]
+set mage_fp [open $mage_path r]
 try {
   if {[gets $mage_fp] ne "Name\tX\tY\tOrient"} { error "Invalid MAGE TSV header" }
   set mage_rows [dict create]
@@ -58,6 +63,10 @@ dict for {mage_name mage_pose} $mage_rows {
   }
   lappend mage_boxes [list $mage_name $mage_x $mage_y $mage_w $mage_h]
 }
+set mage_channel_dbu 0
+if {$mage_generated} {
+  set mage_channel_dbu [expr {[pin3d_mage_channel_width $mage_tier]*$mage_dbu}]
+}
 set mage_before [dict create]
 dict for {mage_name mage_inst} $mage_expected {
   dict set mage_before $mage_name [list [$mage_inst getLocation] [$mage_inst getOrient] [$mage_inst getPlacementStatus]]
@@ -96,7 +105,11 @@ try {
       }
     }
     set mage_candidates [list [list $mage_x $mage_y]]
-    for {set mage_radius 1} {$mage_radius <= [dict size $mage_rows]} {incr mage_radius} {
+    set mage_search_radius [dict size $mage_rows]
+    if {$mage_generated} {
+      set mage_search_radius [expr {max($mage_search_radius, int(ceil($mage_channel_dbu/$mage_step))+2)}]
+    }
+    for {set mage_radius 1} {$mage_radius <= $mage_search_radius} {incr mage_radius} {
       set mage_delta [expr {$mage_radius*$mage_step}]
       foreach {mage_dx mage_dy} [list 0 -$mage_delta -$mage_delta 0 $mage_delta 0 0 $mage_delta -$mage_delta -$mage_delta $mage_delta -$mage_delta -$mage_delta $mage_delta $mage_delta $mage_delta] {
         lappend mage_candidates [list [expr {$mage_x+$mage_dx}] [expr {$mage_y+$mage_dy}]]
@@ -116,7 +129,10 @@ try {
       set mage_overlaps 0
       foreach mage_other $mage_boxes {
         lassign $mage_other mage_other_name mage_ox mage_oy mage_oxmax mage_oymax
-        if {min($mage_xmax,$mage_oxmax) > max($mage_bx,$mage_ox) && min($mage_ymax,$mage_oymax) > max($mage_by,$mage_oy)} {
+        if {(min($mage_xmax,$mage_oxmax) > max($mage_bx,$mage_ox)
+             && min($mage_ymax,$mage_oymax) > max($mage_by,$mage_oy))
+            || ($mage_generated && max($mage_ox-$mage_xmax,$mage_bx-$mage_oxmax,
+                                       $mage_oy-$mage_ymax,$mage_by-$mage_oymax) < $mage_channel_dbu)} {
           set mage_overlaps 1
           break
         }
@@ -130,6 +146,17 @@ try {
     lappend mage_boxes [list $mage_name $mage_bx $mage_by $mage_xmax $mage_ymax]
     puts "INFO(MAGE): snapped tier=$mage_tier macro=$mage_name requested_dbu={$mage_x $mage_y} actual_dbu={$mage_bx $mage_by}"
   }
+  if {$mage_generated} {
+    set mage_record [open [file join [file dirname $mage_path] imported.tsv] w]
+    try {
+      puts $mage_record "Name\tX\tY\tOrient"
+      dict for {mage_name mage_inst} $mage_expected {
+        set mage_bbox [$mage_inst getBBox]
+        puts $mage_record [join [list $mage_name [expr {double([$mage_bbox xMin])/$mage_dbu}] \
+          [expr {double([$mage_bbox yMin])/$mage_dbu}] [$mage_inst getOrient]] "\t"]
+      }
+    } finally {close $mage_record}
+  }
 } on error {mage_error mage_options} {
   dict for {mage_name mage_previous} $mage_before {
     lassign $mage_previous mage_location mage_orient mage_status
@@ -141,4 +168,4 @@ try {
   }
   return -options $mage_options $mage_error
 }
-puts "INFO(MAGE): imported tier=$mage_tier macros=[dict size $mage_rows] units=microns source=$::env($mage_path_key)"
+puts "INFO(MAGE): imported tier=$mage_tier macros=[dict size $mage_rows] units=microns source=$mage_path"
