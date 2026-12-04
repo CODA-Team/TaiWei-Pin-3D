@@ -177,6 +177,26 @@ proc _count_hb_vias_from_openroad_db {} {
 }
 
 proc _count_route_drc_violations {path} {
+  set full_count [_parse_first_match "[file rootname $path]_count.txt" {^([0-9]+)$}]
+  if {$full_count ne ""} {
+    return $full_count
+  }
+  # Older runs keep the complete count in the final router iteration table.
+  if {[info exists ::env(LOG_DIR)]} {
+    set route_log [file join $::env(LOG_DIR) "5_2_route.log"]
+    if {[file exists $route_log]} {
+      set fh [open $route_log r]
+      while {[gets $fh line] >= 0} {
+        if {[regexp {^\[INFO DRT-0199\]\s+Number of violations = ([0-9]+)\.} $line _ count]} {
+          set full_count $count
+        }
+      }
+      close $fh
+      if {$full_count ne ""} {
+        return $full_count
+      }
+    }
+  }
   return [_count_matches_in_file $path {^violation type:}]
 }
 

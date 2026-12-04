@@ -143,7 +143,19 @@ def build_openroad_payload(
             extract_first_match(cross_tier_list, r"^Total Cross-Tier Nets:\s+(\d+)")
         )
 
-    drc = extract_summary_label(summary_path, "DRC Violations")
+    # Marker reports are capped per type; prefer the complete native count.
+    drc = parse_scalar(extract_first_match(report_dir / "5_route_drc_count.txt", r"^([0-9]+)$"))
+    if drc is None:
+        route_log = log_dir / "5_2_route.log"
+        if route_log.exists():
+            counts = re.findall(
+                r"^\[INFO DRT-0199\]\s+Number of violations = ([0-9]+)\.",
+                route_log.read_text(errors="replace"), re.MULTILINE,
+            )
+            if counts:
+                drc = int(counts[-1])
+    if drc is None:
+        drc = extract_summary_label(summary_path, "DRC Violations")
     if drc is None:
         drc = count_matches(drc_rpt, r"^violation type:")
 

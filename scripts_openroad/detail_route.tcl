@@ -70,7 +70,9 @@ if {![info exists ::env(DETAILED_ROUTE_END_ITERATION)]} {
 append_env_var additional_args DB_PROCESS_NODE -db_process_node 1
 append_env_var additional_args OR_K -or_k 1
 append_env_var additional_args DETAILED_ROUTE_END_ITERATION -droute_end_iter 1
-append additional_args " -verbose 1 -no_pin_access"
+# GRT repair may resize, insert or move cells after its earlier pin_access.
+# Recompute access patterns for the final placement before DRT consumes them.
+append additional_args " -verbose 1"
 
 set arguments [expr {
   [env_var_exists_and_non_empty DETAILED_ROUTE_ARGS] ? $::env(DETAILED_ROUTE_ARGS) :
@@ -105,6 +107,11 @@ if {
 }
 
 source_env_var_if_exists POST_DETAIL_ROUTE_TCL
+
+# The text marker report is capped per violation type. Preserve the full count.
+set drc_count_file [open [file join $REPORTS_DIR "5_route_drc_count.txt"] w]
+puts $drc_count_file [detailed_route_num_drvs]
+close $drc_count_file
 check_antennas -report_file $env(REPORTS_DIR)/drt_antennas.log
 
 if {![design_is_routed]} {

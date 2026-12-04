@@ -24,7 +24,12 @@ handoff_bind_stage_io $stage_paths
 # Additional setup
 handoff_log_paths $stage_paths
 utl::set_metrics_stage "finish__{}"
-load_design $DEF_IN $SDC_IN "Starting final report"
+# DEF does not preserve pin-access data or the complete routing-layer range.
+set final_input $DEF_IN
+if {[file isfile $ODB_IN]} {
+  set final_input $ODB_IN
+}
+load_design $final_input $SDC_IN "Starting final report"
 source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
 
 set_propagated_clock [all_clocks]

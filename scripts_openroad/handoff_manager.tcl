@@ -259,6 +259,7 @@ proc handoff_stage_paths {stage {results_dir ""} {objects_dir ""} {log_dir ""}} 
         def_in [file join $results_dir "5_route.def"] \
         v_in [file join $results_dir "5_route.v"] \
         sdc_in [file join $results_dir "5_route.sdc"] \
+        odb_in [file join $results_dir "5_route.odb"] \
         def_out [file join $results_dir "6_final.def"] \
         v_out [file join $results_dir "6_final.v"] \
         sdc_out [file join $results_dir "6_final.sdc"] \
