@@ -77,4 +77,14 @@ export MACRO_PLACE_HALO_BOTTOM = 1 1
 
 export NUM_CORES   ?= 32
 
+# The fresh upper legalization needs a wider search window beside SRAMs.
+ifeq ($(origin PIN3D_DPL_MAX_DISPLACEMENT),undefined)
+ord-legalize-upper: private export PIN3D_DPL_MAX_DISPLACEMENT := 50 50
+endif
+
+# Expand the bottom legalization search around the dense SRAM corner.
+ifeq ($(origin PIN3D_DPL_MAX_DISPLACEMENT),undefined)
+ord-legalize-bottom: private export PIN3D_DPL_MAX_DISPLACEMENT := 100 100
+endif
+
 include $(FLOW_HOME)/designs/asap7_3D/bp_quad/cts_placement.mk
