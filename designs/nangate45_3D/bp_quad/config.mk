@@ -76,4 +76,9 @@ export MACRO_PLACE_HALO = 5 5
 export MACRO_PLACE_HALO_UPPER = 5 5
 export MACRO_PLACE_HALO_BOTTOM = 5 5
 
+# Stage-specific legalization budgets in microns; retain explicit caller overrides.
+ifeq ($(origin PIN3D_POST_DESIGN_DPL_MAX_DISPLACEMENT),undefined)
+ord-route: private export PIN3D_POST_DESIGN_DPL_MAX_DISPLACEMENT := 350 350
+endif
+
 export NUM_CORES   ?= 32
