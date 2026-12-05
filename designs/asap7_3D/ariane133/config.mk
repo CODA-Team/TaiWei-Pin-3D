@@ -38,4 +38,9 @@ export MACRO_PLACE_HALO_BOTTOM = 1 1
 # The bottom legalization pass relocates 2D timing buffers around the SRAM banks.
 ord-legalize-bottom: export PIN3D_DPL_MAX_DISPLACEMENT ?= 27 50
 
+# CTS adds buffers in a different placement population than the initial DPL pass.
+ifeq ($(origin PIN3D_DPL_MAX_DISPLACEMENT),undefined)
+ord-cts: private export PIN3D_DPL_MAX_DISPLACEMENT := 50 50
+endif
+
 export NUM_CORES   ?= 32

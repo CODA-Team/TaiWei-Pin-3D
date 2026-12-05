@@ -46,4 +46,9 @@ export TNS_END_PERCENT = 100
 export DETAILED_ROUTE_END_ITERATION = 20
 export GLOBAL_ROUTE_ARGS = -verbose -congestion_iterations 30
 
+# Stage-specific legalization budgets in microns; retain explicit caller overrides.
+ifeq ($(origin PIN3D_DPL_MAX_DISPLACEMENT),undefined)
+ord-cts ord-cts-post: private export PIN3D_DPL_MAX_DISPLACEMENT := 40 40
+endif
+
 export NUM_CORES ?= 32
