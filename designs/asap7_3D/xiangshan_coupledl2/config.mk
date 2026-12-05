@@ -66,6 +66,10 @@ export ADDITIONAL_LIBS = \
   $(PLATFORM_DIR)/lib_upper/NLDM/fakeram/xiangshan_coupledl2/array_256x164.upper.lib \
   $(PLATFORM_DIR)/lib_upper/NLDM/fakeram/xiangshan_coupledl2/array_256x8_0.upper.lib
 
+# Microns per axis; used by the successful physical-flow regression.
+# Keep the budget with the design so normal launches do not need job overrides.
+export PIN3D_DPL_MAX_DISPLACEMENT ?= 100 100
+
 export MACRO_PLACE_HALO = 1 1
 export MACRO_PLACE_HALO_UPPER = 1 1
 export MACRO_PLACE_HALO_BOTTOM = 1 1
