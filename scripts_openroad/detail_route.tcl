@@ -40,24 +40,6 @@ apply_tier_policy [or_cts_owner_tier] -fixlib 1 -allow_net all
 report_cross_tier_snapshot $before_report -label "route before"
 report_cross_tier_snapshot $clock_before_report -label "route clock before" -clock_only 1
 
-# A routed ODB can contain short pin-access guide stubs on a terminal routing
-# layer just outside the global-routing range.  The mirrored Nangate45 stack,
-# for example, routes signals on M2-M2_m but upper-die pins live on M1_m.  GRT
-# must include that terminal layer while reconstructing edge usage from the
-# persisted guides; otherwise grt::have_routes rejects the M1_m stub as layer
-# 19 when its FastRoute grid only spans layers 1-18.  This widens only the
-# detail-stage guide reload and leaves the global-route range unchanged.
-if {[env_var_exists_and_non_empty PIN3D_GRT_RELOAD_MAX_ROUTING_LAYER]} {
-  set reload_min_layer [_get MIN_ROUTING_LAYER]
-  set reload_max_layer $::env(PIN3D_GRT_RELOAD_MAX_ROUTING_LAYER)
-  puts "INFO(OR): Expanding GRT guide-reload layers to ${reload_min_layer}-${reload_max_layer}"
-  set_routing_layers -signal ${reload_min_layer}-${reload_max_layer}
-}
-
-if {![grt::have_routes]} {
-  error "Global routing failed, run `make gui_grt` and inspect $::global_route_congestion_report"
-}
-
 set_propagated_clock [all_clocks]
 
 set additional_args ""
@@ -85,6 +67,56 @@ set all_args [concat [list \
   -output_maze $::env(RESULTS_DIR)/maze.log] \
   $arguments]
 
+# Guide reconstruction may need a terminal layer outside the signal range.
+# Access generation must still see the original signal range: the mirrored
+# PA code uses its top layer to recognize upper-die pins and choose down vias.
+# Recompute access for the final placement before widening the reload range,
+# then let DRT consume these fresh patterns without recomputing them again.
+set refresh_access_before_reload 0
+proc pin3d_drt_refresh_access {pa_args} {
+  set_routing_layers -signal [_get MIN_ROUTING_LAYER]-[_get MAX_ROUTING_LAYER]
+  log_cmd pin_access {*}$pa_args
+  set_routing_layers -signal [_get MIN_ROUTING_LAYER]-$::env(PIN3D_GRT_RELOAD_MAX_ROUTING_LAYER)
+}
+if {[env_var_exists_and_non_empty PIN3D_GRT_RELOAD_MAX_ROUTING_LAYER]} {
+  set pa_args {}
+  set remaining_args $all_args
+  set skip_pa 0
+  while {[llength $remaining_args] > 0} {
+    set key [lindex $remaining_args 0]
+    set remaining_args [lrange $remaining_args 1 end]
+    if {$key in {-disable_via_gen -distributed -clean_patches -no_pin_access
+                 -single_step_dr -save_guide_updates}} {
+      if {$key eq "-no_pin_access"} {set skip_pa 1}
+      if {$key eq "-distributed"} {lappend pa_args $key}
+      continue
+    }
+    if {[llength $remaining_args] == 0} {
+      error "Missing value for detailed-route option $key"
+    }
+    set value [lindex $remaining_args 0]
+    set remaining_args [lrange $remaining_args 1 end]
+    if {$key in {-db_process_node -via_access_layer -via_in_pin_bottom_layer
+                 -via_in_pin_top_layer -min_access_points -verbose
+                 -remote_host -remote_port -shared_volume -cloud_size}} {
+      lappend pa_args $key $value
+    }
+  }
+  if {!$skip_pa} {
+    set refresh_access_before_reload 1
+    pin3d_drt_refresh_access $pa_args
+    lappend all_args -no_pin_access
+  }
+  set reload_min_layer [_get MIN_ROUTING_LAYER]
+  set reload_max_layer $::env(PIN3D_GRT_RELOAD_MAX_ROUTING_LAYER)
+  puts "INFO(OR): Expanding GRT guide-reload layers to ${reload_min_layer}-${reload_max_layer}"
+  set_routing_layers -signal ${reload_min_layer}-${reload_max_layer}
+}
+
+if {![grt::have_routes]} {
+  error "Global routing failed, run `make gui_grt` and inspect $::global_route_congestion_report"
+}
+
 log_cmd detailed_route {*}$all_args
 
 if {
@@ -94,11 +126,13 @@ if {
   set repair_antennas_iters 1
   if {[repair_antennas]} {
     pin3d_connect_existing_stdcell_pg
+    if {$refresh_access_before_reload} {pin3d_drt_refresh_access $pa_args}
     detailed_route {*}$all_args
   }
   while {[check_antennas] && $repair_antennas_iters < $::env(MAX_REPAIR_ANTENNAS_ITER_DRT)} {
     repair_antennas
     pin3d_connect_existing_stdcell_pg
+    if {$refresh_access_before_reload} {pin3d_drt_refresh_access $pa_args}
     detailed_route {*}$all_args
     incr repair_antennas_iters
   }
