@@ -65,4 +65,21 @@ if {[file exists $scratch/5_1_grt.incomplete]} {error "successful retry left the
 if {[file size $scratch/5_1_grt.odb] <= [string length "old successful run
 "]} {error "retry did not write the new ODB"}
 puts "GR_SUCCESSFUL_HANDOFF_AFTER_RETRY"
+# Route-stage budgets apply to their own repair phase, and remain optional.
+rename pin3d_detailed_placement_for_tier native_pin3d_detailed_placement_for_tier
+proc pin3d_detailed_placement_for_tier {tier {limits {}}} {
+  set ::observed_route_dpl [list $tier $limits]
+}
+rename pin3d_reapply_route_repair_masks native_pin3d_reapply_route_repair_masks
+proc pin3d_reapply_route_repair_masks {tier} {}
+set ::env(PIN3D_POST_DESIGN_DPL_MAX_DISPLACEMENT) {350 350}
+set ::env(PIN3D_POST_TIMING_DPL_MAX_DISPLACEMENT) {150 150}
+pin3d_incremental_route_after_repair upper design
+if {$::observed_route_dpl ne {upper {350 350}}} {error "lost post-design displacement budget"}
+pin3d_incremental_route_after_repair bottom timing
+if {$::observed_route_dpl ne {bottom {150 150}}} {error "lost post-timing displacement budget"}
+unset ::env(PIN3D_POST_TIMING_DPL_MAX_DISPLACEMENT)
+pin3d_incremental_route_after_repair bottom timing
+if {$::observed_route_dpl ne {bottom {}}} {error "unset post-timing budget changed the default"}
+puts "GR_PHASE_DISPLACEMENT_PASS"
 puts "GR_FAILURE_PASS"

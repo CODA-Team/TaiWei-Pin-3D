@@ -89,7 +89,11 @@ proc pin3d_incremental_route_after_repair {tier repair_kind} {
   # legalization while DPL is active.
   pin3d_reapply_route_repair_masks $tier
   set limits {}
-  if {$repair_kind eq "design"} {set limits [_get PIN3D_POST_DESIGN_DPL_MAX_DISPLACEMENT]}
+  if {$repair_kind eq "design"} {
+    set limits [_get PIN3D_POST_DESIGN_DPL_MAX_DISPLACEMENT]
+  } elseif {$repair_kind eq "timing"} {
+    set limits [_get PIN3D_POST_TIMING_DPL_MAX_DISPLACEMENT]
+  }
   pin3d_detailed_placement_for_tier $tier $limits
   log_cmd global_route -end_incremental -congestion_report_file [file join $::env(REPORTS_DIR) $report_name]
   pin3d_reapply_route_repair_masks $tier
