@@ -35,9 +35,9 @@ export MACRO_PLACE_HALO_UPPER = 1 1
 export MACRO_PLACE_HALO_BOTTOM = 1 1
 
 # Macro-halo row cuts leave some bottom buffers over 40um from usable rows.
-# Scope the displacement budget to the first bottom legalization stage.
+# Use this budget in bottom legalization and the owner CTS placement calls.
 ifeq ($(origin PIN3D_DPL_MAX_DISPLACEMENT),undefined)
-ord-legalize-bottom: private export PIN3D_DPL_MAX_DISPLACEMENT := 50 50
+ord-legalize-bottom ord-cts: private export PIN3D_DPL_MAX_DISPLACEMENT := 50 50
 endif
 
 export GLOBAL_ROUTE_ARGS = -verbose -congestion_iterations 30
