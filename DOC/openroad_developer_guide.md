@@ -65,7 +65,7 @@ The sample writes a new stem. To measure downstream effects, explicitly select t
 ## Integrate and verify
 
 1. Update [flow_env.sh](../test/common/flow_env.sh) for a 2D config or stage-specific command-line overrides. The default config for new steps is `config.mk`.
-2. If the stage becomes a default step, update both the ordered [launcher](../test/openroad/ORD_3D_NEW_FLOW.sh) and its aggregate Make rule. Add GUI checkpoint paths to [ORD_3D_OPEN_GUI.sh](../test/openroad/ORD_3D_OPEN_GUI.sh) and update the stage map.
+2. If the stage becomes a default step, update both the ordered [launcher](../test/openroad/ORD_3D_NEW_FLOW.sh) and its aggregate Make rule. Add GUI checkpoint paths to [gui_checkpoint.tcl](../test/common/gui_checkpoint.tcl) and update the stage map.
 3. Test a single target, `START_FROM`, and a full run in separate variants. Check the output paths, actual commands, stage images and final summary. Cover one small case and a macro design before adopting a new algorithm.
 4. Compare designs with the same technology, constraints, initial partition, thread count and RC policy. Record WNS, TNS, electrical and DRC violations, area, wire length, inter-tier nets and physical HB vias. Inspect the compact summary first. Use `PIN3D_METRIC_REPORT_MODE=full` for net-by-net diagnostics.
 

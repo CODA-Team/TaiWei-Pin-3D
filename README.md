@@ -21,6 +21,16 @@ Keep case tuning in `designs/<platform>/<case>/config2d.mk` through partitioning
 
 A fresh run clears the selected variant. To repeat one step or resume a run, see the [experiment examples and stage map](DOC/openroad_3d_cooptimization_strategy.md).
 
+## Inspect an existing stage
+
+Use [one GUI launcher for OpenROAD and Innovus](test/README.md#inspect-a-checkpoint-in-the-gui).
+Start with `--check` to see the actual files, then remove it to open the viewer.
+
+```bash
+bash test/common/open_gui.sh nangate45_3D swerv_demo_01 swerv_wrapper ord-route-global --check
+bash test/common/open_gui.sh nangate45_3D swerv_demo_01 swerv_wrapper cds-design-opt --check
+```
+
 ## Swerv Wrapper hybrid run
 
 The [hybrid experiment](experiment_scripts/HYBRID_SWERV.sh) runs Cadence physical

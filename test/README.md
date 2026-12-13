@@ -149,18 +149,87 @@ MATRIX_CASES=nangate45_3D:gcd REUSE_2DPART_FROM_VARIANT=example \
 
 The comparison CSV is written to `reports/compare_allow_net/openroad_cmp.csv` by default.
 
-### OpenROAD GUI reopen
+## Inspect a checkpoint in the GUI
 
-- `test/openroad/ORD_3D_OPEN_GUI.sh <enablement> <flow_variant> <design_nickname> <stage-or-manifest>`
-
-Examples:
+Use one command from the repository root. The Make target selects the viewer.
+An `ord-*` target opens OpenROAD and a `cds-*` target opens Innovus.
+Use the exact variant that produced the requested stage.
 
 ```bash
-bash test/openroad/ORD_3D_OPEN_GUI.sh asap7_3D ORD_CI ibex ord-route-global
-bash test/openroad/ORD_3D_OPEN_GUI.sh asap7_3D ORD_CI ibex ord-route-detail
+bash test/common/open_gui.sh <platform> <variant> <design> <target> [--input] [--check]
 ```
 
-Use this to reopen a stage checkpoint in the OpenROAD GUI. Default 3D stages from floorplan through Final load their files directly. The GUI also accepts older handoff manifests.
+### 1. Check the files first
+
+Replace `swerv_demo_01` with your variant. These examples assume a completed
+[Swerv hybrid run](#swerv-wrapper-hybrid-flow).
+
+```bash
+bash test/common/open_gui.sh nangate45_3D swerv_demo_01 swerv_wrapper cds-design-opt --check
+bash test/common/open_gui.sh nangate45_3D swerv_demo_01 swerv_wrapper ord-route-global --check
+```
+
+`--check` needs Bash and tclsh. It prints the case config, LEF selection and
+checkpoint paths without starting a tool, taking a license or requiring X11.
+A missing, empty or marked-incomplete checkpoint stops the command.
+The output is selected by default. Add `--input` to inspect the preceding
+design read by this stage. A missing output never selects the input silently.
+
+### 2. Open the viewer
+
+Use a graphical session on the compute host. Load the tool environment first.
+Check that `xdpyinfo` can connect to your own `DISPLAY`. On a Slurm cluster
+run inside an allocation with X11 access, for example
+
+```bash
+srun -p eda -N 1 -n 1 -c 4 --mem=12G --pty bash -i
+echo "$DISPLAY"
+xdpyinfo >/dev/null
+```
+
+If OpenROAD reports a GL driver failure on a remote desktop, try
+`LIBGL_ALWAYS_SOFTWARE=1` for that command. If the X connection itself
+fails, check the display owner and X11 authentication before launching.
+
+Open one view at a time to compare the input and output of Innovus preCTS
+optimization, then inspect the global routes in OpenROAD.
+
+```bash
+bash test/common/open_gui.sh nangate45_3D swerv_demo_01 swerv_wrapper cds-design-opt --input
+bash test/common/open_gui.sh nangate45_3D swerv_demo_01 swerv_wrapper cds-design-opt
+bash test/common/open_gui.sh nangate45_3D swerv_demo_01 swerv_wrapper ord-route-global
+```
+
+OpenROAD reads ODB or DEF and SDC. Innovus uses the selected stage's
+`handoffs/` record for the native ENC database or matching DEF, Verilog and
+SDC files. The viewer never invokes an implementation target, cleans a variant
+or writes a new checkpoint. Innovus creates a separate session log under
+`logs/<platform>/<design>/<variant>/`. Exit the viewer before releasing the
+allocation. In Innovus type `resume` to release the startup script.
+
+### 3. Choose a saved boundary
+
+| Inspect | OpenROAD target | Innovus target |
+| --- | --- | --- |
+| 2D floorplan, IO, physical synthesis | `ord-floorplan`, `ord-io`, `ord-2d-opt` | `cds-floorplan`, `cds-io`, `cds-2d-opt` |
+| 3D floorplan, IO | `ord-3d-floorplan`, `ord-3d-io` | `cds-3d-floorplan`, `cds-3d-io` |
+| Upper and bottom macros | `ord-place-macro-upper`, `ord-place-macro-bottom` | `cds-place-macro-upper`, `cds-place-macro-bottom` |
+| PDN | `ord-3d-pdn-only` | `cds-3d-pdn-only` |
+| Placement | `ord-global-place`, `ord-legalize` | `cds-place-init`, `cds-global-place` |
+| DesignOpt | `ord-design-opt` | `cds-design-opt` |
+| Clock tree | `ord-cts`, `ord-cts-post` | `cds-cts`, `cds-cts-owner-tree`, `cds-cts-receive-opt`, `cds-cts-finalize` |
+| Route | `ord-route-global`, `ord-route-detail` | `cds-route` or `cds-tiered-postroute-eco` |
+| Evaluation | `ord-final` | `cds-final`, `cds-restore` |
+
+OpenROAD initial placement runs inside GP and has stage images only.
+Innovus global placement already includes legalization. Cadence evaluation
+targets inspect the routed database they consumed. A physical input does
+not exist before the first floorplan. For a failed Cadence stage that has
+no published manifest, select its last completed predecessor.
+
+Use this viewer for physical inspection. Signoff or extracted timing results
+must come from the corresponding evaluation reports. Opening the GUI does
+not replay optimization, SPEF extraction or the timing analysis sequence.
 
 ## Swerv Wrapper hybrid flow
 
@@ -231,19 +300,6 @@ Only a fresh start cleans the selected variant. Use a new destination for hybrid
 - `test/commercial/CDS_3D_ALLOW_NET_MATRIX.sh`
 
 Compare Cadence optimization masks on the same design with `MODE_MATRIX="allownet:on noallownet:off"`. Each row uses the final report from its own variant.
-
-### Cadence GUI reopen
-
-- `test/commercial/CDS_3D_OPEN_GUI.sh <enablement> <flow_variant> <design_nickname> <stage-or-manifest>`
-
-Examples:
-
-```bash
-bash test/commercial/CDS_3D_OPEN_GUI.sh asap7_3D cadence ibex cds-route
-bash test/commercial/CDS_3D_OPEN_GUI.sh asap7_3D cadence ibex route-legacy
-```
-
-Use this to reopen a staged Cadence handoff in Innovus GUI.
 
 ## Per-Case Wrappers
 
