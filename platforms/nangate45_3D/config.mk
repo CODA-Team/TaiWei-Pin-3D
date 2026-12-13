@@ -1,17 +1,11 @@
 # nangate45_3D  |  Nangate45 on both tiers, typical
 export PROCESS ?= 45
 
-ifneq (,$(filter openroad OpenROAD,$(USE_FLOW)))
-  # The tech21 LEF and the tech RCX model both have 19 routing layers.
-  export TECH_LEF ?= $(PLATFORM_DIR)/lef/NangateOpenCellLibrary.tech21.lef
-  export SET_RC_TCL ?= $(PLATFORM_DIR)/setRC.tech21.tcl
-  export MAKE_TRACKS ?= $(PLATFORM_DIR)/make_tracks.tech21.tcl
-else
-  export TECH_LEF ?= $(PLATFORM_DIR)/lef/NangateOpenCellLibrary.tech.lef
-  export SET_RC_TCL ?= $(PLATFORM_DIR)/setRC.tech.tcl
-  export MAKE_TRACKS ?= $(PLATFORM_DIR)/make_tracks.tcl
-endif
-export RCX_RULES ?= $(PLATFORM_DIR)/NangateOpenCellLibrary.tech.rcx_patterns.rules
+# One technology stack for OpenROAD and Innovus.
+export TECH_LEF ?= $(PLATFORM_DIR)/lef/nangate45_3D.lef
+export MAKE_TRACKS ?= $(PLATFORM_DIR)/make_tracks.tcl
+export SET_RC_TCL ?= $(PLATFORM_DIR)/setRC.tcl
+export RCX_RULES ?= $(PLATFORM_DIR)/nangate45_3D.rcx_patterns.rules
 export PIN3D_REQUIRE_RCX_LAYER_MATCH ?= 1
 
 # Cadence RC. The bundled technology has no validated QRC file.
@@ -20,8 +14,11 @@ export CDS_RC_MODE ?= lef
 export CDS_FINAL_RC_MODE ?= spef
 export CDS_SI_AWARE ?= 1
 
-# The generated upper M1 via enclosure can violate adjacent pin spacing.
-# Use the fixed technology vias for Innovus signal routing on this stack.
+# Use the shared technology LEF for both upper-pin harvest and full routing.
+export CDS_PIN_ACCESS_PROFILE ?= $(PLATFORM_DIR)/pin_access/profile.json
+export CDS_PIN_ACCESS_REROUTE_CLOCKS ?= 1
+
+# Map fixed VIA1 variants between tiers without synthesizing new enclosures.
 export CDS_ROUTE_USE_AUTO_VIA ?= 0
 
 # Standard cells. OpenROAD changes the inactive tier in memory.

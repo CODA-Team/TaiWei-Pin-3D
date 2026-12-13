@@ -2,10 +2,10 @@ set platform $::env(PLATFORM)
 set root [file join $::env(PLATFORMS) $platform]
 if {$platform eq "asap7_3D"} {
   set macro sram_asap7_16x256_1rw
-  set tech asap7_tech_1x_2A6M7M_hbrdl.lef
+  set tech asap7_3D.lef
 } elseif {$platform eq "nangate45_3D"} {
   set macro fakeram45_64x32
-  set tech NangateOpenCellLibrary.tech21.lef
+  set tech nangate45_3D.lef
 } else {
   error "Unexpected platform $platform"
 }

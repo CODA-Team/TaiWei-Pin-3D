@@ -195,7 +195,7 @@ ASAP7_LIB_BASENAMES = [
 LIBRARY_CONFIGS = {
     "asap7_3D": {
         "map_json": None,
-        "tech_lef_file": _platform_path("asap7_3D", "lef", "asap7_tech_1x_2A6M7M.lef"),
+        "tech_lef_file": _platform_path("asap7_3D", "lef", "asap7_3D.lef"),
         "adder_map_file": _platform_path("asap7_3D", "yoSys", "cells_adders_R.v"),
         "latch_map_file": _platform_path("asap7_3D", "yoSys", "cells_latch_R.v"),
         "synthesis_2d_platform_dir": _platform_path("asap7"),
@@ -250,7 +250,7 @@ LIBRARY_CONFIGS = {
     },
     "nangate45_3D": {
         "map_json": None,
-        "tech_lef_file": _platform_path("nangate45_3D", "lef", "NangateOpenCellLibrary.tech.lef"),
+        "tech_lef_file": _platform_path("nangate45_3D", "lef", "nangate45_3D.lef"),
         "adder_map_file": _platform_path("nangate45_3D", "cells_adders.v"),
         "latch_map_file": _platform_path("nangate45_3D", "cells_latch.v"),
         "synthesis_2d_platform_dir": _platform_path("nangate45"),
@@ -299,7 +299,7 @@ LIBRARY_CONFIGS = {
     },
     "asap7_nangate45_3D": {
         "map_json": _platform_path("asap7_nangate45_3D", "map.json"),
-        "tech_lef_file": _platform_path("asap7_nangate45_3D", "lef", "asap7_nangate45_2A6M10M.lef"),
+        "tech_lef_file": _platform_path("asap7_nangate45_3D", "lef", "asap7_nangate45_3D.lef"),
         "adder_map_file": _repo_path("platforms", "asap7_nangate45", "cells_adders.v"),
         "latch_map_file": _repo_path("platforms", "asap7_nangate45", "cells_latch.v"),
         "synthesis_2d_platform_dir": _platform_path("asap7_nangate45"),

@@ -55,7 +55,9 @@ for ext in def v sdc; do
 done
 # The native CTS checkpoint can carry clock routes fixed to the original
 # physical tier. Rebuild those wires with both pin views when requested.
-view_args=()
+# The actual routing LEF list can override the platform defaults.
+read -r tech_lef _ <<< "$LEF_FILES"
+view_args=(--tech-lef "$tech_lef")
 if [[ ${CDS_PIN_ACCESS_REROUTE_CLOCKS:-0} == 1 ]]; then
   view_args+=(--reroute-clocks)
 fi
@@ -67,29 +69,29 @@ fi
 
 run_pass() (
   export PA_PASS="$1" PA_DEF_IN="$2" PA_V_IN="$3" PA_SDC_IN="$4"
+  local stage="$5"
   local work_dir="$PA_WORK/native-$PA_PASS"
   mkdir -- "$work_dir" "$work_dir/tmp" "$work_dir/cds_tmp"
   export TMPDIR="$work_dir/tmp" CDS_TMPDIR="$work_dir/cds_tmp"
   cd -- "$work_dir"
   printf 'Innovus %s stage\n' "$PA_PASS"
   if ! "$innovus" -64 -abort_on_error -overwrite -log "$logs/$PA_PASS.log" \
-      -files "$PA_SCRIPT_DIR/$PA_PASS.tcl" </dev/null > "$logs/$PA_PASS.stdout" 2>&1 ||
+      -files "$stage" </dev/null > "$logs/$PA_PASS.stdout" 2>&1 ||
       ! grep -Fxq "PIN_ACCESS_STAGE_COMPLETE $PA_PASS" "$logs/$PA_PASS.stdout"; then
     printf 'Innovus %s did not complete. See %s/%s.stdout\n' "$PA_PASS" "$logs" "$PA_PASS" >&2
     return 1
   fi
-  grep '^CMD(CDS):' "$logs/$PA_PASS.stdout" || true
+  grep -e '^CMD(CDS):' -e '^INFO(CDS): harvest ' "$logs/$PA_PASS.stdout" || true
 )
 
 flip="$PA_WORK/flip"
-run_pass harvest "$flip/4_cts.def" "$flip/4_cts.v" "$flip/4_cts.sdc"
+run_pass harvest "$flip/4_cts.def" "$flip/4_cts.v" "$flip/4_cts.sdc" "$PA_SCRIPT_DIR/harvest.tcl"
 "$PA_PYTHON" "$PA_SCRIPT_DIR/anchors.py" map "$PA_WORK"
 
 cts="$PA_WORK/cts"
-run_pass route "$PA_WORK/seeded.def" "$cts/4_cts.v" "$cts/4_cts.sdc"
+run_pass route "$PA_WORK/seeded.def" "$cts/4_cts.v" "$cts/4_cts.sdc" "$CADENCE_SCRIPTS_DIR/innovus_3d_route.tcl"
 
-export PA_ENC_IN="$PA_OUTPUT/${DESIGN_NAME}_postRoute.enc.dat"
-run_pass restore "$PA_OUTPUT/5_route.def" "$PA_OUTPUT/5_route.v" "$PA_OUTPUT/5_route.sdc"
+# Validate the routed database snapshots before publishing the staged files.
 "$PA_PYTHON" "$PA_SCRIPT_DIR/anchors.py" final "$PA_WORK"
 "$PA_PYTHON" "$PA_SCRIPT_DIR/publish.py" "$PA_OUTPUT" "$RESULTS_DIR" "$OBJECTS_DIR" "$DESIGN_NAME"
 rm -f -- "$RESULTS_DIR/5_route.incomplete"

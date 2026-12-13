@@ -44,7 +44,7 @@ rc_extract/
     02_cds_extract.tcl
     03_ord_gen_rules.tcl
 
-  input/
+  input/                     # optional, for local experiments only
     <FLOW_VARIANT>.lef
 
   work/
@@ -80,7 +80,7 @@ Typical usage:
 
 ```bash
 cd platforms/rc_extract
-export FLOW_VARIANT=asap7_nangate45_2A6M10M
+export FLOW_VARIANT=asap7_nangate45_3D
 source env.sh
 ```
 
@@ -88,18 +88,30 @@ or:
 
 ```bash
 cd platforms/rc_extract
-source env.sh asap7_nangate45_2A6M10M
+source env.sh asap7_nangate45_3D
 ```
+
+Built-in variants read the platform LEF directly. The output rule filename uses
+the variant name so it matches the corresponding platform deck.
+
+| FLOW_VARIANT | Technology LEF | Routing layers |
+| --- | --- | ---: |
+| `asap7_3D` | `asap7_3D.lef` | 15 |
+| `asap7_nangate45_3D` | `asap7_nangate45_3D.lef` | 16 |
+| `nangate45_3D` | `nangate45_3D.lef` | 19 |
+
+Review the generated deck under `output/` before replacing the platform file.
 
 Main variables:
 
 ```bash
 export OPENROAD_BIN=...
-export CDS_BIN=$(which innovus)
+export CDS_BIN=$(command -v innovus)
 export NUM_CORES=16
 export CDS_RC_SETUP_TCL=""
 
-export TECH_LEF="$PROJ_ROOT/input/${FLOW_VARIANT}.lef"
+# Example for the heterogeneous stack, selected by env.sh
+export TECH_LEF="$PROJ_ROOT/../asap7_nangate45_3D/lef/asap7_nangate45_3D.lef"
 export WORK_DIR="$PROJ_ROOT/work/$FLOW_VARIANT"
 export CDS_OUT_DIR="$WORK_DIR/cds"
 export ORD_OUT_DIR="$WORK_DIR/ord"
@@ -128,7 +140,7 @@ This is the canonical flow.
 
 ### Optional multi-variant launcher
 
-`flow.sh` is a convenience wrapper that runs several predefined `FLOW_VARIANT`s in parallel. It is not required for normal use.
+`flow.sh` is a convenience wrapper that runs all three built-in variants in parallel. It waits for all jobs and returns nonzero if any step fails. Budget `NUM_CORES` per variant.
 
 Use it as:
 
@@ -247,6 +259,6 @@ This separation makes it easy to:
 ## Notes and limitations
 
 - The current extraction path is LEF/emulated RC, not signoff QRC.
-- `FLOW_VARIANT` naming must match the LEF filename under `input/`.
+- For a custom variant, supply `input/<FLOW_VARIANT>.lef` locally.
 - `flow.sh` is only a convenience launcher; the three individual step scripts are the stable interface.
 - This directory is a calibration utility, not part of the main `ord-*` or `cds-*` staged implementation flow.

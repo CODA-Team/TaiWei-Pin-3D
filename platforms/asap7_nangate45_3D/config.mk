@@ -1,19 +1,11 @@
 # asap7_nangate45_3D  |  Nangate45 bottom and ASAP7 upper, processed libraries
 export PROCESS ?= 45
 
-ifneq (,$(filter openroad OpenROAD,$(USE_FLOW)))
-  export TECH_LEF ?= $(PLATFORM_DIR)/lef/asap7_nangate45_2A6M10M.lef
-  export SET_RC_TCL ?= $(PLATFORM_DIR)/setRC_2A6M10M.tcl
-  export MAKE_TRACKS ?= $(PLATFORM_DIR)/openRoad/make_tracks.2A6M10M.tcl
-  export RCX_RULES ?= $(PLATFORM_DIR)/asap7_nangate45_2A6M10M.rcx_patterns.rules
-  export MAX_ROUTING_LAYER ?= M3_add
-else
-  export TECH_LEF ?= $(PLATFORM_DIR)/lef/asap7_nangate45_6M10M.lef
-  export SET_RC_TCL ?= $(PLATFORM_DIR)/setRC_6M10M.tcl
-  export MAKE_TRACKS ?= $(PLATFORM_DIR)/openRoad/make_tracks.6M10M.tcl
-  export MAX_ROUTING_LAYER ?= M2_m
-  export RCX_RULES ?= $(PLATFORM_DIR)/asap7_nangate45_6M10M.rcx_patterns.rules
-endif
+# Both engines use the same 16 routing layers. Upper pins terminate on M1_m.
+export TECH_LEF ?= $(PLATFORM_DIR)/lef/asap7_nangate45_3D.lef
+export MAKE_TRACKS ?= $(PLATFORM_DIR)/make_tracks.tcl
+export SET_RC_TCL ?= $(PLATFORM_DIR)/setRC.tcl
+export RCX_RULES ?= $(PLATFORM_DIR)/asap7_nangate45_3D.rcx_patterns.rules
 export PIN3D_REQUIRE_RCX_LAYER_MATCH ?= 1
 
 # Cadence RC. The bundled technology has no validated QRC file.
@@ -108,6 +100,7 @@ export CTS_BUF_CELL ?= $(if $(filter upper,$(CTS_LAYER)),BUFx4_ASAP7_75t_R_upper
 # Routing layers and congestion controls
 export MIN_CLK_ROUTING_LAYER ?= M2
 export MIN_ROUTING_LAYER ?= M2
+export MAX_ROUTING_LAYER ?= M2_m
 export FASTROUTE_TCL ?= $(PLATFORM_DIR)/fastroute.tcl
 
 # Power analysis

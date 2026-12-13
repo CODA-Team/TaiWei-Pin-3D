@@ -31,3 +31,9 @@ set_layer_rc -via V2_m -resistance 1.72E-02
 set_layer_rc -via V3_m -resistance 1.72E-02
 set_layer_rc -via V4_m -resistance 1.18E-02
 set_layer_rc -via V5_m -resistance 1.18E-02
+
+# Estimate RDL parasitics using the adjacent ASAP7 top metals.
+set_layer_rc -via V_HB_B -resistance 8.20E-03
+set_layer_rc -layer HBM_B -resistance 1.18619E-02 -capacitance 1.76146E-01
+set_layer_rc -layer HBM_T -resistance 1.25311E-02 -capacitance 1.47030E-01
+set_layer_rc -via V_HB_T -resistance 8.20E-03

@@ -1,6 +1,6 @@
 # Liberty units are fF,kOhm (values per um).
 # Fitted from swerv_wrapper base_ord 6_final.def + 6_final.spef. The SPEF was
-# extracted with the Innovus-derived NangateOpenCellLibrary.tech.rcx_patterns.rules.
+# extracted with the Innovus-derived nangate45_3D.rcx_patterns.rules.
 # Method: NNLS over ~95k nets; C R^2=0.97, R R^2=1.00.
 # Bottom-tier fits are used for both tiers, since the upper tier is the same
 # process and has far less routing to fit from.

@@ -274,7 +274,13 @@ def map_anchors(work, seed_dir, profile):
     centers = defaultdict(list)
     for (source_net, master, point, cut), shapes in chosen:
         net = aliases[source_net]
-        destination = master + profile["via_suffix"]
+        # Library vias can place the tier suffix before their variant index.
+        # DEF-generated vias get a new name and a transposed definition below.
+        if master not in harvest_defs and "via_map" in profile:
+            require(master in profile["via_map"], f"Missing technology via mapping for {master}")
+            destination = profile["via_map"][master]
+        else:
+            destination = master + profile["via_suffix"]
         require(destination not in seed_defs, f"Mapped via name collides with CTS via {destination}")
         if master in harvest_defs and destination not in added:
             added[destination] = transpose_via(harvest_defs[master], destination, profile, cut)
@@ -393,56 +399,30 @@ def precheck(work, seed, profile):
     print(f"Pass 2 input: {report['fixed_exact']}/{report['expected']} anchors match FIXED geometry")
 
 
-def check_restored_routing(work, dbu):
-    def wires(path):
-        return Counter((name(row["net"]), row["layer"], rectangles(row["rect"], dbu))
-                       for row in read_rows(path))
-
-    for suffix in ("", ".pg"):
-        routed = work / f"routed{suffix}"
-        restored = work / f"restored{suffix}"
-        require(wires(Path(f"{routed}.wires.tsv")) == wires(Path(f"{restored}.wires.tsv")),
-                f"ENC restore changed {suffix or 'signal'} wire geometry")
-        require(Counter(via_rows(routed, dbu)) == Counter(via_rows(restored, dbu)),
-                f"ENC restore changed {suffix or 'signal'} vias")
-
-
 def final_audit(work, seed):
-    anchors = load_anchors(work)
-    reports = {}
-    for label, def_path in (("routed", work / "output" / "5_route.def"),
-                            ("restored", work / "restored.def")):
-        prefix = work / label
-        report = get_route_checks(work, prefix, def_path.read_text(), seed, anchors, check_wires=True)
-        report["drc"] = drc_counts(prefix)
-        reports[label] = report
-    write_json(work / "final_audit.json", reports)
+    prefix = work / "routed"
+    routed = (work / "output" / "5_route.def").read_text()
+    report = get_route_checks(work, prefix, routed, seed, load_anchors(work), check_wires=True)
+    report["drc"] = drc_counts(prefix)
+    try:
+        check_connectivity(prefix)
+        report["connectivity"] = "clean"
+        require(not report["pin_geometry_mismatches"], "Routed target pin geometry changed")
+        require(not report["missing_pins"], f"{len(report['missing_pins'])} target pins lack access")
+        require(not any(e["expected"]["required"] or e["reason"] == "multiple_vias"
+                        for e in report["changed"]),
+                "Required FIXED anchors changed or via sites collide")
+    finally:
+        write_json(work / "final_audit.json", {"routed": report})
 
-    for label, report in reports.items():
-        check_connectivity(work / label)
-        require(not report["pin_geometry_mismatches"], f"{label}: target pin geometry changed")
-        require(not report["missing_pins"], f"{label}: {len(report['missing_pins'])} target pins lack access")
-        require(not any(e["expected"]["required"] or e["reason"] == "multiple_vias" for e in report["changed"]),
-                f"{label}: required FIXED anchors changed or via sites collide")
-
-    for scope in ("signals", "all"):
-        routed = drc_markers(work / f"routed.{scope}.rpt")
-        restored = drc_markers(work / f"restored.{scope}.rpt")
-        require(Counter(routed) == Counter(restored), f"ENC restore changed {scope} DRC markers")
-    require(reports["routed"] == reports["restored"], "ENC restore changed the pin or anchor audit")
-    check_restored_routing(work, units(seed))
-    report = reports["restored"]
-    for label in reports:
-        reports[label]["connectivity"] = "clean"
-    write_json(work / "final_audit.json", reports)
-
-    print(f"Pass 2 and ENC restore: {report['accessed_pins']}/{report['target_pins']} pins accessed,"
+    print(f"Pass 2: {report['accessed_pins']}/{report['target_pins']} pins accessed,"
           f" {report['fixed_exact']}/{report['expected']} anchors still FIXED,"
           f" signal/all-net DRC {report['drc']['signals']['total']}/{report['drc']['all']['total']},"
           " connectivity clean")
     if report["changed"] or report["drc"]["all"]["total"]:
-        print(f"WARN: {len(report['changed'])} supplemental anchor changes or residual DRC;"
-              f" see {work / 'final_audit.json'}", file=sys.stderr)
+        print(f"WARN: {len(report['changed'])} supplemental anchor changes, "
+              f"{report['drc']['all']['total']} all-net DRC violations. "
+              f"See {work / 'final_audit.json'}", file=sys.stderr)
 
 
 if __name__ == "__main__":

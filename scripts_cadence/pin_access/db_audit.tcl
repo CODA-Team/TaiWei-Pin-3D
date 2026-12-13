@@ -93,50 +93,30 @@ proc pa_via_snapshot {path vias} {
   close $f
 }
 
-# Every audit records pin shapes and signal vias. The injection precheck
-# omits wires. The two full audits include PG vias and wires as well.
-proc pa_snapshot {prefix suffix {mode signals} {with_pg 0}} {
-  switch -- $mode {
-    -vias_only  { set with_wires 0 }
-    signals     { set with_wires 1 }
-    -include_pg {
-      set with_wires 1
-      set with_pg 1
-    }
-    # Compatibility with callers that pass positional with_wires / with_pg.
-    0 - 1 { set with_wires $mode }
-    default { error "Unknown pin access snapshot mode '$mode'" }
-  }
+# The injected DEF has only the anchors. Harvest and route also need
+# signal wires to check contact with the target pins.
+proc pa_snapshot {prefix suffix {mode signals}} {
+  if {$mode ni {signals -vias_only}} { error "Unknown pin access snapshot mode '$mode'" }
   pa_pin_snapshot $prefix $suffix
   set signal_vias {}
   foreach via [dbGet -e top.nets.vias] {
     if {![pa_value $via.net.isPwrOrGnd]} { lappend signal_vias $via }
   }
   pa_via_snapshot $prefix.vias.tsv $signal_vias
-  if {$with_pg} { pa_via_snapshot $prefix.pg.vias.tsv [dbGet -e top.nets.sVias] }
-  if {$with_wires} {
-    set f [open $prefix.wires.tsv w]
-    puts $f "net\tlayer\trect"
-    if {$with_pg} {
-      set pg [open $prefix.pg.wires.tsv w]
-      puts $pg "net\tlayer\trect"
-    }
-    foreach net [dbGet -e top.nets] {
-      set channel $f
-      if {[pa_value $net.isPwrOrGnd]} {
-        if {!$with_pg} { continue }
-        set channel $pg
-      }
-      set net_name [pa_value $net.name]
-      foreach kind {wires pWires sWires} {
-        foreach wire [dbGet -e $net.$kind] {
-          puts $channel "$net_name\t[pa_value $wire.layer.name]\t[pa_value $wire.box]"
-        }
+  if {$mode eq "-vias_only"} { return }
+
+  set f [open $prefix.wires.tsv w]
+  puts $f "net\tlayer\trect"
+  foreach net [dbGet -e top.nets] {
+    if {[pa_value $net.isPwrOrGnd]} { continue }
+    set net_name [pa_value $net.name]
+    foreach kind {wires pWires sWires} {
+      foreach wire [dbGet -e $net.$kind] {
+        puts $f "$net_name\t[pa_value $wire.layer.name]\t[pa_value $wire.box]"
       }
     }
-    if {$with_pg} { close $pg }
-    close $f
   }
+  close $f
 }
 
 proc pa_drc {prefix} {

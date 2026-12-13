@@ -1,34 +1,23 @@
 # asap7_3D  |  ASAP7 on both tiers, RVT FF NLDM
 export PROCESS ?= 7
 
-# Both routers use the same 1 um bond lattice by default. The two RDL
-# layers carry wires and hb_layer is the cut between them.
-export ASAP7_HBT_RDL ?= 1
-export ASAP7_HBT_RDL_GCELL_SIZE_UM ?= 1.1
-export ASAP7_HBT_RDL_RCX_RULES ?= $(PLATFORM_DIR)/asap7_tech_1x_2A6M7M_hbrdl.rcx_patterns.rules
-ifneq (,$(filter 1 yes true on,$(strip $(ASAP7_HBT_RDL))))
-  export TECH_LEF ?= $(PLATFORM_DIR)/lef/asap7_tech_1x_2A6M7M_hbrdl.lef
-  export SET_RC_TCL ?= $(PLATFORM_DIR)/setRC_2A6M7M_hbrdl.tcl
-  export MAKE_TRACKS ?= $(PLATFORM_DIR)/openRoad/make_tracks.2A6M7M_hbrdl.tcl
-  export RCX_RULES ?= $(ASAP7_HBT_RDL_RCX_RULES)
-  export CDS_RDL_LAYERS ?= HBM_B HBM_T
-  ifneq (,$(filter openroad OpenROAD,$(USE_FLOW)))
-    PLATFORM_GCELL_SIZE_UM := $(ASAP7_HBT_RDL_GCELL_SIZE_UM)
-  endif
-else
-  # Direct-cut comparison with the original 13 routing layers.
-  ifneq (,$(filter openroad OpenROAD,$(USE_FLOW)))
-    export TECH_LEF ?= $(PLATFORM_DIR)/lef/asap7_tech_1x_2A6M7M.lef
-    export SET_RC_TCL ?= $(PLATFORM_DIR)/setRC_2A6M7M.tcl
-    export MAKE_TRACKS ?= $(PLATFORM_DIR)/openRoad/make_tracks.2A6M7M.tcl
-  else
-    export TECH_LEF ?= $(PLATFORM_DIR)/lef/asap7_tech_1x_6M7M.lef
-    export SET_RC_TCL ?= $(PLATFORM_DIR)/setRC_6M7M.tcl
-    export MAKE_TRACKS ?= $(PLATFORM_DIR)/openRoad/make_tracks.6M7M.tcl
-  endif
-  export RCX_RULES ?= $(PLATFORM_DIR)/asap7_tech_1x_6M7M.rcx_patterns.rules
-endif
+# One technology stack for OpenROAD and Innovus.
+export TECH_LEF ?= $(PLATFORM_DIR)/lef/asap7_3D.lef
+export MAKE_TRACKS ?= $(PLATFORM_DIR)/make_tracks.tcl
+export SET_RC_TCL ?= $(PLATFORM_DIR)/setRC.tcl
+export RCX_RULES ?= $(PLATFORM_DIR)/asap7_3D.rcx_patterns.rules
 export PIN3D_REQUIRE_RCX_LAYER_MATCH ?= 1
+
+# Harvest upper pins before routing the merged stack. Existing CTS clock
+# wires belong to the original cell view and stay in the source checkpoint.
+export CDS_PIN_ACCESS_PROFILE ?= $(PLATFORM_DIR)/pin_access/profile.json
+export CDS_PIN_ACCESS_REROUTE_CLOCKS ?= 1
+
+# Rebuild the two orthogonal bond tracks at their LEF pitch in Innovus.
+export CDS_RDL_LAYERS ?= HBM_B HBM_T
+ifneq (,$(filter openroad OpenROAD,$(USE_FLOW)))
+  PLATFORM_GCELL_SIZE_UM ?= 1.1
+endif
 
 # Cadence RC. The bundled technology has no validated QRC file.
 export QRC_FILE ?=

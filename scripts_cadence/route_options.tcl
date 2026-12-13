@@ -20,18 +20,26 @@ proc cds_route_args {name} {
   return $options
 }
 
-proc route_apply_router_setup {{iterations ""}} {
-  if {$iterations eq ""} { set iterations [_get DETAILED_ROUTE_END_ITERATION 20] }
-  if {![string is integer -strict $iterations] || $iterations < 1} {
-    error "Routing iteration count must be a positive integer, got '$iterations'"
+# A zero end iteration is reserved for the access pass. Full routing
+# always uses the normal positive iteration limit and design settings.
+proc route_apply_router_setup {iterations {mode full}} {
+  if {$mode ni {full -harvest}} { error "Unknown routing mode '$mode'" }
+  set minimum [expr {$mode eq "-harvest" ? 0 : 1}]
+  if {![string is integer -strict $iterations] || $iterations < $minimum} {
+    error "Routing iteration count must be at least $minimum, got '$iterations'"
   }
   cds::log_cmd setNanoRouteMode -grouteExpWithTimingDriven false
   cds::log_cmd setNanoRouteMode -drouteEndIteration $iterations
   cds::log_cmd setNanoRouteMode -drouteVerboseViolationSummary 1
-  set si [cds_boolean CDS_ROUTE_SI_DRIVEN 1]
-  set timing [cds_boolean CDS_ROUTE_TIMING_DRIVEN 1]
-  cds::log_cmd setNanoRouteMode -routeWithSiDriven [expr {$si ? "true" : "false"}]
-  cds::log_cmd setNanoRouteMode -routeWithTimingDriven [expr {$timing ? "true" : "false"}]
+  if {$mode eq "-harvest" && $iterations == 0} {
+    cds::log_cmd setNanoRouteMode -routeWithSiDriven false
+    cds::log_cmd setNanoRouteMode -routeWithTimingDriven false
+  } else {
+    set si [cds_boolean CDS_ROUTE_SI_DRIVEN 1]
+    set timing [cds_boolean CDS_ROUTE_TIMING_DRIVEN 1]
+    cds::log_cmd setNanoRouteMode -routeWithSiDriven [expr {$si ? "true" : "false"}]
+    cds::log_cmd setNanoRouteMode -routeWithTimingDriven [expr {$timing ? "true" : "false"}]
+  }
   set auto_via [cds_boolean CDS_ROUTE_USE_AUTO_VIA 1]
   cds::log_cmd setNanoRouteMode -routeUseAutoVia [expr {$auto_via ? "true" : "false"}]
   cds::log_cmd setNanoRouteMode -routeWithViaInPin "1:1"

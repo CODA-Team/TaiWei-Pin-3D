@@ -4,8 +4,23 @@
 
 OpenROAD selects the technology LEF, tracks, wire RC and extraction rules
 together. The three public 3D stacks enable the RCX layer-count check by
-default. Both Innovus and OpenROAD default to the 15-layer ASAP7 RDL view.
-Set `ASAP7_HBT_RDL=0` in both flows for the 13-layer direct-cut comparison. The heterogeneous view has 18 layers.
+default. Innovus and OpenROAD share one technology LEF per platform.
+ASAP7 uses 15 routing layers including the two orthogonal bond layers
+`HBM_B` and `HBM_T`. Rebuild any older ASAP7 checkpoint that lacks these layers.
+
+The heterogeneous platform uses the same 16-layer `asap7_nangate45_3D.lef` in
+both engines. Signal routing runs from `M2` to `M2_m`. Start a fresh variant
+when switching from the retired 18-layer stack. Old DEF tracks, non-default
+rules and ODB checkpoints can reference absent layers.
+
+Nangate45 uses the 19-layer `nangate45_3D.lef` in both tools. Both Innovus
+passes read the active technology LEF unchanged, including all nine default
+VIA1 candidates on each tier. [Cell-Flip pin access](cadence_pin_access.md)
+maps the selected lower-face via geometry onto the upper face. Reload from
+the CTS text checkpoint when changing the access policy. An older ENC
+retains the technology and route saved in that database.
+See [RC calibration](../platforms/rc_extract/README.md) for the input files.
+
 An explicit `RCX_RULES` overrides the selected model. A layer count match
 alone cannot establish calibration. Standalone ASAP7 and heterogeneous 2D
 extraction require a matching deck supplied by the caller. The normal 2D
@@ -86,9 +101,6 @@ is a 2D table and must not be silently applied to the mirrored 3D layer stack.
   `1`. Do not claim physical improvement by switching SI off or changing models.
 - `PIN3D_REQUIRE_RCX_LAYER_MATCH=1` checks the OpenRCX `LayerCount` against the
   loaded database routing-layer count before final artifacts are written.
-  Despite its filename, `NangateOpenCellLibrary.tech21.lef` contains **19 routing
-  layers**, and matches `NangateOpenCellLibrary.tech.rcx_patterns.rules`.
-  The separate 21-layer rules file does not match this LEF.
 
 Final evaluation logs include `extraction_config.txt` and
 `openrcx_config.txt`. These identify model sources and analysis settings; they

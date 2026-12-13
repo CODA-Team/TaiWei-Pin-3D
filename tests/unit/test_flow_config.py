@@ -69,7 +69,7 @@ class FlowConfigTests(unittest.TestCase):
             self.assertEqual(self.value(output, "GLOBAL_ROUTE_ARGS")[0], f"{args} -gcell_size 1.1")
         out = self.make(case, f"GLOBAL_ROUTE_ARGS={args} -gcell_size 2")
         self.assertEqual(self.value(out, "GLOBAL_ROUTE_ARGS")[0], f"{args} -gcell_size 2")
-        out = self.make(case, "ASAP7_HBT_RDL=0", GLOBAL_ROUTE_ARGS=args)
+        out = self.make("nangate45_3D/gcd", GLOBAL_ROUTE_ARGS=args)
         self.assertEqual(self.value(out, "GLOBAL_ROUTE_ARGS")[0], args)
 
     def test_partition_plan_is_shared_by_both_flows(self):
@@ -126,24 +126,71 @@ class FlowConfigTests(unittest.TestCase):
             self.assertTrue(expected.startswith("openroad "))
             run = self.make(case, target="ord-3d-floorplan", OPENROAD_EXE=str(stub))
             self.assertIn("VIEW " + expected, run)
-        case = "asap7_3D/gcd"
-        for enabled in ("0", "1"):
-            opt = f"ASAP7_HBT_RDL={enabled}"
-            out = self.make(case, opt)
-            for key in ("TECH_LEF", "SET_RC_TCL", "MAKE_TRACKS", "RCX_RULES"):
-                self.assertEqual("hbrdl" in self.value(out, key)[0], enabled == "1")
-            custom = self.make(case, opt, "RCX_RULES=custom.rules")
+            custom = self.make(case, "RCX_RULES=custom.rules")
             self.assertEqual(self.value(custom, "RCX_RULES"), ("custom.rules", "command line"))
 
-    def test_asap7_routers_share_rdl_by_default(self):
+    def test_3d_routing_layers_match_tracks_and_rc(self):
+        stacks = {"asap7_3D": 15, "asap7_nangate45_3D": 16, "nangate45_3D": 19}
+        probe = """
+            proc make_tracks {layer args} {puts "track $layer"}
+            proc set_layer_rc {kind layer args} {
+                if {$kind eq "-layer"} {puts "rc $layer"}
+            }
+            proc set_wire_rc {args} {}
+            if {[catch {
+                source $::env(MAKE_TRACKS)
+                source $::env(SET_RC_TCL)
+            } message]} {puts stderr $message; exit 1}
+        """
+        for platform, count in stacks.items():
+            with self.subTest(platform=platform):
+                case = f"{platform}/gcd"
+                config = self.make(case)
+                cds = self.make(case, target="cds-show-config", USE_FLOW="cadence")
+                tech = ROOT / "platforms" / platform / "lef" / f"{platform}.lef"
+                for view in (config, cds):
+                    self.assertEqual(ROOT / self.value(view, "TECH_LEF")[0], tech)
+                if platform == "asap7_nangate45_3D":
+                    self.assertEqual(self.value(config, "MAX_ROUTING_LAYER")[0], "M2_m")
+                routing = re.compile(r"^LAYER\s+(\S+)\s+TYPE\s+ROUTING\b", re.MULTILINE)
+                layers = routing.findall(tech.read_text())
+                self.assertEqual(len(layers), count)
+                rules = ROOT / self.value(config, "RCX_RULES")[0]
+                self.assertRegex(rules.read_text(), rf"(?m)^LayerCount\s+{count}\b")
+                paths = {key: self.value(config, key)[0] for key in ("MAKE_TRACKS", "SET_RC_TCL")}
+                run = subprocess.run(["tclsh"], cwd=ROOT, input=probe, text=True,
+                                     capture_output=True, env={**self.env, **paths})
+                self.assertEqual(run.returncode, 0, run.stderr)
+                for kind in ("track", "rc"):
+                    names = re.findall(rf"(?m)^{kind} (\S+)$", run.stdout)
+                    self.assertEqual(set(names), set(layers), kind)
+
+    def test_asap7_bond_tracks_and_clock_rc(self):
         case = "asap7_3D/gcd"
-        ord_view = self.make(case)
-        cds_view = self.make(case, target="cds-show-config", USE_FLOW="cadence")
-        tech = self.value(ord_view, "TECH_LEF")[0]
-        self.assertTrue(tech.endswith("/asap7_tech_1x_2A6M7M_hbrdl.lef"))
-        self.assertEqual(self.value(cds_view, "TECH_LEF")[0], tech)
-        direct = self.make(case, "ASAP7_HBT_RDL=0", target="cds-show-config", USE_FLOW="cadence")
-        self.assertTrue(self.value(direct, "TECH_LEF")[0].endswith("/asap7_tech_1x_6M7M.lef"))
+        cds = self.make(case, target="cds-show-config", USE_FLOW="cadence")
+        self.assertEqual(self.value(cds, "CDS_RDL_LAYERS")[0], "HBM_B HBM_T")
+        # ord-cts-3d reads the file itself when detecting Elmore parameters.
+        rc = ROOT / self.value(self.make(case), "SET_RC_TCL")[0]
+        self.assertRegex(rc.read_text(), r"(?m)^set_wire_rc\s+-clock\s+-resistance\s+\S+\s+-capacitance\s+\S+")
+
+    def test_nangate45_pin_access_defaults(self):
+        tech = ROOT / self.value(self.make("nangate45_3D/gcd"), "TECH_LEF")[0]
+        defaults = re.findall(r"(?m)^VIA (via1(?:_m)?_\d+)\s+DEFAULT\b", tech.read_text())
+        self.assertCountEqual(defaults, [f"{via}_{i}" for via in ("via1", "via1_m") for i in range(9)])
+        cds = self.make("nangate45_3D/gcd", target="cds-show-config", USE_FLOW="cadence")
+        self.assertEqual(self.value(cds, "CDS_CELL_FLIP_PIN_ACCESS")[0], "1")
+        self.assertEqual(self.value(cds, "CDS_PIN_ACCESS_ITERATIONS")[0], "1")
+        profile = ROOT / self.value(cds, "CDS_PIN_ACCESS_PROFILE")[0]
+        self.assertTrue(profile.is_file())
+        asap = self.make("asap7_3D/gcd", target="cds-show-config", USE_FLOW="cadence")
+        self.assertEqual(self.value(asap, "CDS_CELL_FLIP_PIN_ACCESS")[0], "1")
+        self.assertEqual(self.value(asap, "CDS_PIN_ACCESS_ITERATIONS")[0], "1")
+        self.assertTrue((ROOT / self.value(asap, "CDS_PIN_ACCESS_PROFILE")[0]).is_file())
+        mixed = self.make("asap7_nangate45_3D/gcd", target="cds-show-config", USE_FLOW="cadence")
+        self.assertEqual(self.value(mixed, "CDS_CELL_FLIP_PIN_ACCESS")[0], "0")
+        off = self.make("nangate45_3D/gcd", "CDS_CELL_FLIP_PIN_ACCESS=0",
+                        target="cds-show-config", USE_FLOW="cadence")
+        self.assertEqual(self.value(off, "CDS_CELL_FLIP_PIN_ACCESS")[0], "0")
 
     def test_repair_legacy_and_parent_precedence(self):
         case = "nangate45_3D/gcd"

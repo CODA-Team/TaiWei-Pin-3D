@@ -1218,13 +1218,18 @@ cds-tiered-postroute-eco:
 	@cat $(LOG_DIR)/5_0_route.log $(LOG_DIR)/5_1_postroute_receive.log $(LOG_DIR)/5_2_postroute_owner.log $(LOG_DIR)/5_3_postroute_finalize.log > $(LOG_DIR)/5_route.log
 	@cat $(LOG_DIR)/cadence_innovus_3d_route_only.log $(LOG_DIR)/cadence_innovus_3d_postroute_receive.log $(LOG_DIR)/cadence_innovus_3d_postroute_owner.log > $(LOG_DIR)/cadence_innovus_3d_route.log
 
-# A platform with paired masters and validated via tables can select two passes.
-export CDS_CELL_FLIP_PIN_ACCESS ?= 0
-export CDS_PIN_ACCESS_PROFILE ?= $(PLATFORM_DIR)/pin_access/profile.json
+# A profile describes paired masters and the physical via mapping. Platforms
+# without a mapping use the native single-pass route. Explicit 0/1 wins.
+export CDS_PIN_ACCESS_PROFILE ?= $(wildcard $(PLATFORM_DIR)/pin_access/profile.json)
+ifneq (,$(filter cds-route-only cds-tiered-postroute-eco,$(MAKECMDGOALS)))
+  export CDS_CELL_FLIP_PIN_ACCESS ?= 0
+else
+  export CDS_CELL_FLIP_PIN_ACCESS ?= $(if $(strip $(CDS_PIN_ACCESS_PROFILE)),1,0)
+endif
 export CDS_ROUTE_USE_AUTO_VIA ?= 1
 export CDS_ROUTE_TIMING_DRIVEN ?= 1
 export CDS_ROUTE_SI_DRIVEN ?= 1
-export CDS_PIN_ACCESS_ITERATIONS ?= 6
+export CDS_PIN_ACCESS_ITERATIONS ?= 1
 export CDS_PIN_ACCESS_REROUTE_CLOCKS ?= 0
 export CDS_PIN_ACCESS_ROUTE_ARGS
 export SKIP_CDS_ROUTE_REPAIR ?= 0

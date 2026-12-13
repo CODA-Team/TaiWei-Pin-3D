@@ -7,10 +7,44 @@ from unittest import TestCase, main
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts_cadence" / "pin_access"))
 from anchors import check_pin_access, compare_anchors, dbu_numbers, endpoint_aliases, transpose_via
-from views import clock_routing_input, records, section
+from views import clock_routing_input, prepare, read_profile, records, section
 
 
 class AnchorMappingTest(TestCase):
+    def test_shared_technology_and_indexed_vias(self):
+        root = Path(__file__).resolve().parents[3] / "platforms/nangate45_3D"
+        path = root / "pin_access/profile.json"
+        profile = read_profile(path)
+        tech = root / "lef/nangate45_3D.lef"
+        text = tech.read_text()
+        for i in range(9):
+            via = f"via1_{i}"
+            mapped = profile["via_map"][via]
+            self.assertIn(f"VIA {via} DEFAULT\n", text)
+            source = text.split(f"VIA {via} DEFAULT\n")[1].split(f"END {via}\n")[0]
+            for a, b in profile["layers"].items():
+                source = source.replace(f"LAYER {a} ;", f"LAYER {b} ;")
+            self.assertIn(f"VIA {mapped} DEFAULT\n{source}END {mapped}\n", text)
+
+        with TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            active = work / "override.lef"
+            active.write_text(text)
+            (work / "4_cts.def").write_text("""COMPONENTS 1 ;
+- u cell_upper + PLACED ( 0 0 ) N ;
+END COMPONENTS
+SPECIALNETS 0 ;
+END SPECIALNETS
+NETS 0 ;
+END NETS
+""")
+            (work / "4_cts.v").write_text("cell_upper u ();\n")
+            (work / "4_cts.sdc").touch()
+            prepare(work, work, path, tech_lef=active)
+            for stage in ("harvest", "route"):
+                self.assertEqual((work / f"{stage}.lef.path").read_text().strip(), str(active.resolve()))
+            self.assertEqual(active.read_text(), text)
+
     def test_net_reuse_requires_exact_pin_and_port_endpoints(self):
         source = """
 NETS 1 ;

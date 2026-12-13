@@ -10,10 +10,12 @@ import tempfile
 def publish(source, results, objects, design):
     enc = f"{design}_postRoute.enc"
     files = ("5_route.def", "5_route.v", "5_route.sdc")
-    for path in (*files, enc):
+    manifest = Path("handoffs/route-legacy.tcl")
+    for path in (*files, enc, manifest):
         if not (source / path).is_file() or not (source / path).stat().st_size:
             raise ValueError(f"Missing or empty Innovus output: {source / path}")
-    if not (source / f"{enc}.dat").is_dir():
+    database = source / f"{enc}.dat"
+    if not database.is_dir() or not any(database.iterdir()):
         raise ValueError(f"Missing ENC database: {source / enc}.dat")
 
     with tempfile.TemporaryDirectory(prefix=".cell_flip_stage.", dir=results) as directory:
@@ -21,10 +23,8 @@ def publish(source, results, objects, design):
         for filename in files:
             shutil.copy2(source / filename, staged / filename)
         moves = [(staged / filename, results / filename) for filename in files]
-        manifest = Path("handoffs/route-legacy.tcl")
-        if (source / manifest).is_file():
-            (results / manifest.parent).mkdir(exist_ok=True)
-            moves.append((source / manifest, results / manifest))
+        (results / manifest.parent).mkdir(exist_ok=True)
+        moves.append((source / manifest, results / manifest))
         moves.extend(((source / f"{enc}.dat", objects / f"{enc}.dat"),
                       (source / enc, objects / enc)))
 

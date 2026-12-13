@@ -327,7 +327,7 @@ END DESIGN
             script.write_text(r"""
 set platform $::env(FIXTURE_ROOT)/platforms/nangate45_3D
 source $::env(FIXTURE_ROOT)/scripts_openroad/tier_view.tcl
-read_lef $platform/lef/NangateOpenCellLibrary.tech.lef
+read_lef $platform/lef/nangate45_3D.lef
 foreach tier {upper bottom} {
   read_lef $platform/lef_$tier/fakeram_block/fakeram45_2048x39.$tier.lef
 }
@@ -400,7 +400,7 @@ set block [ord::get_db_block]
 set parts {move_me 0 split_me 0 keep_me 1 s0 1 s1 0 s2 1 s3 1 a 1 b 0 c 1 d 1}
 set paths {partition_path fixture def_out mapped.def v_out mapped.v}
 set platform $root/platforms/nangate45_3D
-read_lef -tech -tech_name pin3d $platform/lef/NangateOpenCellLibrary.tech21.lef
+read_lef -tech -tech_name pin3d $platform/lef/nangate45_3D.lef
 foreach tier {upper bottom} {
   read_lef -library -tech_name pin3d $platform/lef_$tier/NangateOpenCellLibrary.macro.mod.$tier.lef
 }

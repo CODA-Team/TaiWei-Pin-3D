@@ -125,14 +125,20 @@ def clock_routing_input(source):
     return result, count
 
 
-def prepare(seed, work, profile_path, reroute_clocks=False):
+def prepare(seed, work, profile_path, reroute_clocks=False, tech_lef=None):
     profile = read_profile(profile_path)
-    for mode, key in (("harvest", "harvest_tech"), ("route", "route_tech")):
-        tech = (profile_path.parent / profile[key]).resolve(strict=True)
+    # A paired library can use the exact same technology in both passes.
+    # A platform with dedicated views must supply both paths together.
+    if "harvest_tech" in profile or "route_tech" in profile:
+        techs = [(profile_path.parent / profile[key]).resolve(strict=True)
+                 for key in ("harvest_tech", "route_tech")]
+        require(techs[0] != techs[1], "Omit both technology paths to use the active LEF")
+    else:
+        require(tech_lef, "Shared technology requires the active tech LEF")
+        techs = [tech_lef.resolve(strict=True)] * 2
+    for mode, tech in zip(("harvest", "route"), techs):
         require(tech.is_file(), f"Expected regular technology LEF: {tech}")
         (work / f"{mode}.lef.path").write_text(f"{tech}\n")
-    require((work / "harvest.lef.path").read_text() != (work / "route.lef.path").read_text(),
-            "Harvest and route require distinct vetted technology views")
     (work / "profile.json").write_text(profile_path.read_text())
     for key in ("upper_suffix", "lower_suffix"):
         (work / f"{key}.txt").write_text(profile[key])
@@ -203,9 +209,10 @@ if __name__ == "__main__":
     parser.add_argument("seed", type=Path)
     parser.add_argument("work", type=Path)
     parser.add_argument("profile", type=Path)
+    parser.add_argument("--tech-lef", type=Path)
     parser.add_argument("--reroute-clocks", action="store_true")
     args = parser.parse_args()
     try:
-        prepare(args.seed, args.work, args.profile, args.reroute_clocks)
+        prepare(args.seed, args.work, args.profile, args.reroute_clocks, args.tech_lef)
     except (OSError, ValueError, KeyError) as exc:
         parser.exit(1, f"Cell-flip setup: {exc}\n")

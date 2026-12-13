@@ -103,7 +103,7 @@ OpenROAD reads the connected DEF directly with the SDC. A floorplan-only DEF can
 
 For identical outlines, use the same mapped netlist, LEF dimensions, utilization, aspect ratio (height/width) and margins (left, bottom, right, top). [Floorplan](../scripts_cadence/innovus_3d_floorplan.tcl) rounds the die to the manufacturing grid. [Row construction](../scripts_cadence/utils.tcl) rounds the lower-left corner up to the active site pitch, then fits complete rows and columns inside the upper-right limit. Each tier starts from the original die. Check the emitted `ROW` coordinates and orientation against the power rails before comparing routing. Different cell areas and macro cuts can alter the usable area.
 
-ASAP7 3D defaults to the same [RDL technology LEF](../platforms/asap7_3D/lef/asap7_tech_1x_2A6M7M_hbrdl.lef) in Innovus and OpenROAD. `HBM_B` runs horizontally and `HBM_T` vertically at 1 µm pitch. The bond via crosses `hb_layer`, a cut layer. After `generateTracks`, the floorplan script rebuilds only `CDS_RDL_LAYERS` using each layer's LEF pitch and offset. Check `TRACKS` in the exported DEF. At 1000 DBU/µm, both RDL layers should start at 16 DBU with a step of 1000 DBU on both axes.
+ASAP7 3D uses the same [RDL technology LEF](../platforms/asap7_3D/lef/asap7_3D.lef) in Innovus and OpenROAD. `HBM_B` runs horizontally and `HBM_T` vertically at 1 µm pitch. The bond via crosses `hb_layer`, a cut layer. After `generateTracks`, the floorplan script rebuilds only `CDS_RDL_LAYERS` using each layer's LEF pitch and offset. Check `TRACKS` in the exported DEF. At 1000 DBU/µm, both RDL layers should start at 16 DBU with a step of 1000 DBU on both axes.
 
 Floorplan uses the larger tier's cell area and target utilization. The partition stage retains its bond budget. Start from a fresh variant when changing the layer stack. Regenerate the mapped views and downstream checkpoints, including saved Innovus databases.
 
@@ -161,7 +161,7 @@ After placement, DesignOpt, CTS and post-route optimization, `cds::connect_missi
 | `cds-cts-receive-opt` | `4_0_cts_owner_tree.{def,v,sdc}` | `4_1_cts_receive_opt.{def,v,sdc}` | Protect the owner tree and run `optDesign -postCTS` on receive. |
 | `cds-cts-finalize` | `4_1_cts_receive_opt.{def,v,sdc}` | `4_cts.{def,v,sdc}` | Report clock crossings and publish the routed clock checkpoint. |
 | `cds-route` with single-pass routing | `4_cts.{def,v,sdc}` | `5_route.{def,v,sdc}` and `${DESIGN}_postRoute.enc.dat` | Propagate clocks and run one `routeDesign` with `LEF_FILES_ROUTE`. |
-| `cds-route` with `CDS_CELL_FLIP_PIN_ACCESS=1` | `4_cts.{def,v,sdc}` and the platform profile | Same route checkpoint, plus the pin and anchor audits | [Route the flipped view, map access vias, route and restore the original view](cadence_pin_access.md). |
+| `cds-route` with `CDS_CELL_FLIP_PIN_ACCESS=1` | `4_cts.{def,v,sdc}` and the platform profile | Same route checkpoint, plus the pin and anchor audits | [Route the flipped view, map access vias, route the original view and audit the anchors](cadence_pin_access.md). |
 | `cds-restore` | `5_route.{def,v,sdc}` and optional `${DESIGN}_postRoute.enc.dat` | Final summary, evaluation JSON and reports | Prefer `restoreDesign` on the native checkpoint. Import the text pair when ENC is absent. Run `extract_report -postRoute`. |
 
 `5_route.incomplete` blocks evaluation after a failed route retry. Rerun the failed route before evaluating. For heterogeneous sites the evaluation process temporarily recreates a missing row grid for `timeDesign` without writing to the checkpoint. `cds-final` explicitly imports the text checkpoint and exposes the configured native or SPEF RC evaluation policy.
@@ -235,7 +235,10 @@ Set these through the design/platform config or the environment. The `*_ARGS` va
 | `CDS_CTS_SPEC_ARGS`, `CDS_CTS_ARGS` | `create_ccopt_clock_tree_spec` and `ccopt_design` |
 | `CDS_CTS_RECEIVE_ROOTS` | Empty by default. Tcl dictionary of source net and receive buffer pairs, read during `cds-design-opt` |
 | `CDS_CTS_OWNER_OPT_ARGS`, `CDS_CTS_RECEIVE_OPT_ARGS` | Extra `optDesign -postCTS` arguments on the corresponding die |
-| `CDS_ROUTE_USE_AUTO_VIA` | NanoRoute `-routeUseAutoVia`. Default 1. Nangate45 3D uses 0 to keep generated upper-via enclosures clear of adjacent pins. Independent of `CDS_GENERATE_VIAS`. |
+| `CDS_CELL_FLIP_PIN_ACCESS` | `cds-route` enables upper-tier access when the platform has a profile. Set 0 for a single-pass comparison. Staged ECO uses single-pass routing. |
+| `CDS_PIN_ACCESS_ITERATIONS` | First-pass detailed routing end iteration. Zero disables timing and SI during harvest only. Defaults to 1 on all platforms using Cell-Flip. |
+| `CDS_PIN_ACCESS_PROFILE` | Cell pairs, layer names and via mapping. Nangate45 and ASAP7 share the active OpenROAD technology LEF across passes. |
+| `CDS_ROUTE_USE_AUTO_VIA` | NanoRoute `-routeUseAutoVia`. Default 1. Nangate45 3D uses 0 for the fixed via library mapped by its profile. Independent of `CDS_GENERATE_VIAS`. |
 | `CDS_ROUTE_ARGS` | `routeDesign` in single-pass routing, route-only or the second Cell-Flip pass |
 | `DETAILED_ROUTE_END_ITERATION` | NanoRoute detailed-route end iteration, default 20 |
 | `CDS_POSTROUTE_OPT_ARGS` | Optional staged `optDesign -postRoute` |

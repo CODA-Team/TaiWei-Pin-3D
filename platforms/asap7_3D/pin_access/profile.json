@@ -1,0 +1,18 @@
+{
+  "upper_suffix": "_upper",
+  "lower_suffix": "_bottom",
+  "via_suffix": "_m",
+  "pg_nets": {
+    "BOT_VDD": "TOP_VDD",
+    "TOP_VDD": "BOT_VDD",
+    "BOT_VSS": "TOP_VSS",
+    "TOP_VSS": "BOT_VSS"
+  },
+  "layers": {"M1": "M1_m", "M2": "M2_m", "M3": "M3_m", "V1": "V1_m", "V2": "V2_m"},
+  "pin_layers": ["M1", "M2"],
+  "cuts": {
+    "V1": {"def_layer": "M2_m"},
+    "V2": {"def_layer": "M3_m", "pin_layer": "M2"}
+  },
+  "precheck_layers": ["M1_m", "V1_m", "V2_m"]
+}
