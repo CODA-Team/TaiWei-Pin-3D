@@ -1,3 +1,7 @@
+# This script was written and developed by Zhiyu Zheng at Fudan University; however, the underlying
+# commands and reports are copyrighted by Cadence. We thank Cadence for
+# granting permission to share our research to help promote and foster the next
+# generation of innovators.
 set design_name $::env(SYN3D_UNIT_NAME)
 set input_netlist $::env(SYN3D_UNIT_INPUT_NETLIST)
 set output_netlist $::env(SYN3D_UNIT_OUTPUT_NETLIST)

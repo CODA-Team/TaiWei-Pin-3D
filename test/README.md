@@ -75,6 +75,12 @@ This asymmetric contract is the supported CI policy:
 
 ### Run internal CI regression
 
+Both flow origins use Cadence during evaluation. Before submitting jobs, CI checks the
+four-line notice at the top of Cadence Tcl files. Copy it from
+[`innovus_3d_route.tcl`](../scripts_cadence/innovus_3d_route.tcl) when adding a script.
+Run `python3 tests/unit/test_cadence_headers.py` to check the headers without EDA tools.
+The `--compare-only` path skips this check.
+
 - `python3 util/run_internal_ci.py <smoke|full>`
 
 Examples:

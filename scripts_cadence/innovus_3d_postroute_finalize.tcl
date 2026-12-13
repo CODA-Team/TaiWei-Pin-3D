@@ -1,3 +1,7 @@
+# This script was written and developed by Zhiyu Zheng at Fudan University; however, the underlying
+# commands and reports are copyrighted by Cadence. We thank Cadence for
+# granting permission to share our research to help promote and foster the next
+# generation of innovators.
 # ============================================================
 # cds-postroute-finalize | Reopen the owner's route with both tiers visible.
 # Input  5_route.{def,v,sdc}

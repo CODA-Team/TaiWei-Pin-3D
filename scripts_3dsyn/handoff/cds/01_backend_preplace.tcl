@@ -1,3 +1,7 @@
+# This script was written and developed by Zhiyu Zheng at Fudan University; however, the underlying
+# commands and reports are copyrighted by Cadence. We thank Cadence for
+# granting permission to share our research to help promote and foster the next
+# generation of innovators.
 # cds-3dsyn-handoff | Prepare the 3D-Syn backend partition input.
 # Input  base.v, 1_synth.sdc
 # Output 2_2_floorplan_io.backend.def/.v and a native preplace database

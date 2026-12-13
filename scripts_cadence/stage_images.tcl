@@ -1,3 +1,7 @@
+# This script was written and developed by Zhiyu Zheng at Fudan University; however, the underlying
+# commands and reports are copyrighted by Cadence. We thank Cadence for
+# granting permission to share our research to help promote and foster the next
+# generation of innovators.
 # Stage snapshots for Innovus batch sessions. The caller chooses the view,
 # the active tier and the output name while its physical policy is still live.
 

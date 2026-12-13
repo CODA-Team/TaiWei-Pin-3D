@@ -1,3 +1,7 @@
+# This script was written and developed by Zhiyu Zheng at Fudan University; however, the underlying
+# commands and reports are copyrighted by Cadence. We thank Cadence for
+# granting permission to share our research to help promote and foster the next
+# generation of innovators.
 # cds-show-config. Read the same Make exports as the requested phase.
 # Does not initialize a database, check out licenses or create run folders.
 source $::env(CADENCE_SCRIPTS_DIR)/utils.tcl

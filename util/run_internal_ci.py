@@ -366,6 +366,9 @@ def main() -> int:
     common_args = _common_runner_args(args)
 
     if not args.compare_only:
+        # Both flow origins use Cadence for evaluation. Check before scheduling jobs.
+        header_test = repo_root / "tests" / "unit" / "test_cadence_headers.py"
+        _run_subprocess([sys.executable, str(header_test)], env=base_env, cwd=repo_root)
         for flow in flows:
             env = base_env.copy()
             env["FLOW_VARIANT"] = _flow_variant(args, flow)
