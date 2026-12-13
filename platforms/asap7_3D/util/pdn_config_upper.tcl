@@ -44,7 +44,8 @@ proc build_upper_pdn {} {
   editResize -to 0.018 -side high -direction y -keep_center_line 1
   deselectAll
 
-  catch {setAddStripeMode -stacked_via_top_layer M2_m}
+  # The M2 copy of each follow pin needs a via to its M1 rail.
+  setAddStripeMode -stacked_via_top_layer M1_m
   catch {setAddStripeMode -stacked_via_bottom_layer M3_m}
   addStripe -layer M3_m \
             -direction vertical \

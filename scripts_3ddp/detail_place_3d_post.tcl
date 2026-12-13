@@ -17,14 +17,10 @@ proc 3d_dp_capture_audit {log_dir} {
     mixed_before [file join $log_dir "3d_dp.mixed_fanout.before.nets"] \
     mixed_after [file join $log_dir "3d_dp.mixed_fanout.after.nets"] \
     mixed_summary [file join $log_dir "3d_dp.mixed_fanout.summary.rpt"] \
-    split_before [file join $log_dir "3d_dp.split.before.rpt"] \
-    split_after [file join $log_dir "3d_dp.split.after.rpt"] \
-    split_summary [file join $log_dir "3d_dp.split.summary.rpt"] \
     attribution [file join $log_dir "3d_dp.cross_tier.delta.rpt"]]
 
   report_cross_tier_snapshot [dict get $paths cross_before] -label "3d_dp before"
   report_mixed_fanout_snapshot [dict get $paths mixed_before] -label "3d_dp before"
-  report_split_structure_snapshot [dict get $paths split_before] -label "3d_dp before"
   return $paths
 }
 
@@ -42,11 +38,6 @@ proc 3d_dp_run_postprocess {paths} {
     [dict get $paths mixed_summary] \
     [dict get $paths mixed_before] \
     [dict get $paths mixed_after] \
-    -label "3d_dp"
-  report_split_structure_transition \
-    [dict get $paths split_summary] \
-    [dict get $paths split_before] \
-    [dict get $paths split_after] \
     -label "3d_dp"
   report_cross_tier_delta_attribution \
     [dict get $paths attribution] \

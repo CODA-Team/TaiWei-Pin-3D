@@ -5,49 +5,6 @@
 
 namespace eval ::pin3d_io {}
 
-proc ::pin3d_io::normalize_name {name} {
-  set normalized [string trim $name]
-  if {$normalized ne "" && [string index $normalized 0] eq "\\"} {
-    set normalized [string range $normalized 1 end]
-  }
-  return [string map [list {\/} {/} {\[} {[} {\]} {]}] $normalized]
-}
-
-proc ::pin3d_io::parse_partition_file {path} {
-  if {$path eq "" || ![file exists $path]} {
-    error "3D IO partition file not found: $path"
-  }
-
-  set part_map [dict create]
-  set fh [open $path r]
-  while {[gets $fh line] >= 0} {
-    set line [string trim $line]
-    if {$line eq "" || [string match "#*" $line] || [string match "//*" $line]} {
-      continue
-    }
-    set fields [split $line]
-    if {[llength $fields] < 2} {
-      continue
-    }
-    set partition_id [lindex $fields end]
-    if {$partition_id ni {0 1}} {
-      continue
-    }
-    set name [::pin3d_io::normalize_name [lindex $fields 0]]
-    if {[dict exists $part_map $name] && [dict get $part_map $name] ne $partition_id} {
-      close $fh
-      error "Conflicting TritonPart assignments for '$name' in $path"
-    }
-    dict set part_map $name $partition_id
-  }
-  close $fh
-
-  if {[dict size $part_map] == 0} {
-    error "3D IO partition file is empty or invalid: $path"
-  }
-  return $part_map
-}
-
 proc ::pin3d_io::instance_tier {inst} {
   set master [$inst getMaster]
   if {$master ne "" && $master ne "NULL"} {
@@ -86,12 +43,20 @@ proc ::pin3d_io::infer_label_to_tier {part_map} {
     1,upper 0
     1,bottom 0
   }
+  # A tie may move to its loads after partition. Only unchanged logic
+  # can establish the global label orientation. Clones have no raw label.
+  set tie_masters {}
+  foreach key {UPPER_TIEHI_CELL_AND_PORT BOTTOM_TIEHI_CELL_AND_PORT
+               UPPER_TIELO_CELL_AND_PORT BOTTOM_TIELO_CELL_AND_PORT} {
+    if {[info exists ::env($key)]} { lappend tie_masters [lindex $::env($key) 0] }
+  }
   set matched 0
   foreach inst [$block getInsts] {
-    set name [::pin3d_io::normalize_name [$inst getName]]
+    set name [::pin3d::normalize_name [$inst getName]]
     if {![dict exists $part_map $name]} {
       continue
     }
+    if {[llength $tie_masters] && [[$inst getMaster] getName] in $tie_masters} { continue }
     set tier [::pin3d_io::instance_tier $inst]
     if {$tier eq ""} {
       continue
@@ -124,14 +89,14 @@ proc ::pin3d_io::infer_label_to_tier {part_map} {
 }
 
 proc ::pin3d_io::partition_ports {partition_path ports} {
-  set part_map [::pin3d_io::parse_partition_file $partition_path]
+  set part_map [::pin3d::parse_partition_file $partition_path]
   set label_to_tier [::pin3d_io::infer_label_to_tier $part_map]
   set upper_pins {}
   set bottom_pins {}
   set missing {}
 
   foreach pin $ports {
-    set normalized [::pin3d_io::normalize_name $pin]
+    set normalized [::pin3d::normalize_name $pin]
     if {![dict exists $part_map $normalized]} {
       lappend missing $pin
       continue
@@ -225,17 +190,20 @@ proc ::pin3d_io::place_subset {tier pins hor_layer ver_layer corner_margin min_t
   set sentinels [::pin3d_io::mask_all_except $pins]
   puts [format {IO-PLACE[%s]: pins=%d hor_layer=%s ver_layer=%s masked_bterms=%d} \
     $tier [llength $pins] $hor_layer $ver_layer [llength $sentinels]]
-  log_cmd place_pins \
-    -hor_layers $hor_layer \
-    -ver_layers $ver_layer \
-    -corner_avoidance $corner_margin \
-    -min_distance $min_tracks \
-    -min_distance_in_tracks
-  # PPL emits PLACED BPins. Promote this completed tier to FIRM so the next
-  # place_pins call treats it as immutable; the caller restores PLACED after
-  # both tier passes finish.
-  ::pin3d_io::set_pin_status $pins FIRM
-  ::pin3d_io::remove_sentinels $sentinels
+  try {
+    log_cmd place_pins \
+      -hor_layers $hor_layer \
+      -ver_layers $ver_layer \
+      -corner_avoidance $corner_margin \
+      -min_distance $min_tracks \
+      -min_distance_in_tracks
+    # PPL emits PLACED BPins. Promote this completed tier to FIRM so the next
+    # place_pins call treats it as immutable; the caller restores PLACED after
+    # both tier passes finish.
+    ::pin3d_io::set_pin_status $pins FIRM
+  } finally {
+    ::pin3d_io::remove_sentinels $sentinels
+  }
 }
 
 proc ::pin3d_io::pin_layers {pin_name} {
@@ -277,7 +245,7 @@ proc ::pin3d_io::verify_and_report {partition_info upper_layers bottom_layers re
           error "IO pin '$pin' belongs to $tier tier but was placed on layer '$layer' (expected one of: $expected_layers)."
         }
       }
-      set normalized [::pin3d_io::normalize_name $pin]
+      set normalized [::pin3d::normalize_name $pin]
       set partition_id [dict get [dict get $partition_info part_map] $normalized]
       puts $fh [format {%s %s %s %s} $pin $partition_id $tier [join $layers ,]]
       incr checked
@@ -285,4 +253,27 @@ proc ::pin3d_io::verify_and_report {partition_info upper_layers bottom_layers re
   }
   close $fh
   puts [format {IO-VERIFY: checked=%d partition-consistent pins report=%s} $checked $report_path]
+}
+
+# write_pin_placement retains only PPL's last subset. Read the final BPin
+# geometry for every verified signal port, including feedback placements.
+proc ::pin3d_io::write_placed_pins {path ports} {
+  set block [ord::get_db_block]
+  set dbu [_io_dbu]
+  set fh [open $path w]
+  try {
+    foreach name $ports {
+      set term [$block findBTerm $name]
+      set boxes {}
+      foreach pin [$term getBPins] { lappend boxes {*}[$pin getBoxes] }
+      if {![llength $boxes]} { error "Missing IO shape for $name" }
+      set box [lindex $boxes 0]
+      set x [expr {0.5*([$box xMin]+[$box xMax])/$dbu}]
+      set y [expr {0.5*([$box yMin]+[$box yMax])/$dbu}]
+      puts $fh [list place_pin -pin_name $name -layer [[$box getTechLayer] getName] \
+        -location [list $x $y] -force_to_die_boundary -placed_status]
+    }
+  } finally {
+    close $fh
+  }
 }

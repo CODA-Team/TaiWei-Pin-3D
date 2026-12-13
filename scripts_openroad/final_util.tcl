@@ -138,41 +138,58 @@ proc _collect_openroad_area_metrics {} {
     [_format_decimal $macro_area]]
 }
 
+# Cache the cut layer test by master, then count each placed via once.
+# A via master can have several cut rectangles or a technology-specific name.
+proc _is_hb_via {via layer cache_name} {
+  upvar 1 $cache_name cache
+  if {![info exists cache($via)]} {
+    set cache($via) 0
+    foreach box [$via getBoxes] {
+      set tech_layer [$box getTechLayer]
+      if {$tech_layer ne "NULL" && [$tech_layer getName] eq $layer} {
+        set cache($via) 1
+        break
+      }
+    }
+  }
+  return $cache($via)
+}
+
 proc _count_hb_vias_from_openroad_db {} {
   set block [ord::get_db_block]
-  if {$block eq "NULL"} {
-    return ""
+  if {$block eq "NULL"} { return "" }
+  set layer [::tier_metrics::hb_layer]
+  if {[[ord::get_db_tech] findLayer $layer] eq "NULL"} {
+    error "HB cut layer '$layer' not found"
   }
-
   set total 0
   set decoder [odb::dbWireDecoder]
   foreach net [$block getNets] {
-    set wire [$net getWire]
-    if {$wire eq "NULL"} {
-      continue
+    # Include special wires (including supply vias) as well as regular wires.
+    foreach swire [$net getSWires] {
+      foreach box [$swire getWires] {
+        if {![$box isVia]} { continue }
+        set via [$box getTechVia]
+        if {$via eq "NULL"} { set via [$box getBlockVia] }
+        incr total [_is_hb_via $via $layer cache]
+      }
     }
-
+    set wire [$net getWire]
+    if {$wire eq "NULL"} { continue }
     $decoder begin $wire
     while {1} {
       set opcode [$decoder next]
-      if {$opcode == $odb::dbWireDecoder_END_DECODE} {
-        break
-      }
-
+      if {$opcode == $odb::dbWireDecoder_END_DECODE} { break }
       if {$opcode == $odb::dbWireDecoder_TECH_VIA} {
-        set via_name [[$decoder getTechVia] getName]
+        set via [$decoder getTechVia]
       } elseif {$opcode == $odb::dbWireDecoder_VIA} {
-        set via_name [[$decoder getVia] getName]
+        set via [$decoder getVia]
       } else {
         continue
       }
-
-      if {[regexp {^hb_layer_[0-9]+$} $via_name]} {
-        incr total
-      }
+      incr total [_is_hb_via $via $layer cache]
     }
   }
-
   return $total
 }
 
@@ -215,6 +232,27 @@ proc _parse_finish_erc_counts {finish_rpt} {
 
 proc _parse_finish_fep_count {finish_rpt} {
   return [_parse_first_match $finish_rpt {^setup violation count (\S+)}]
+}
+
+# Match the deck layer count to the complete technology stack before RCX.
+proc pin3d_require_rcx_layer_match {rules} {
+  set model [open $rules r]
+  try {
+    set header [read $model 4096]
+  } finally {
+    close $model
+  }
+  if {![regexp {LayerCount\s+(\d+)} $header -> model_layers]} {
+    error "Cannot determine LayerCount from $rules"
+  }
+  set routing_layers 0
+  foreach layer [[ord::get_db_tech] getLayers] {
+    if {[$layer getRoutingLevel] > 0} { incr routing_layers }
+  }
+  if {$model_layers != $routing_layers} {
+    error "RCX layer mismatch: rules=$model_layers technology=$routing_layers"
+  }
+  puts "INFO(RC): verified RCX rules=$rules routing_layers=$routing_layers"
 }
 
 proc _configure_openroad_power_activity_for_eval {} {
@@ -276,7 +314,8 @@ proc _write_openroad_final_summary {summary_path finish_rpt wire_rpt cross_tier_
   puts $fh [format "%-26s %s" "FEP Violations" [_metric_or_na $fep_violations]]
   puts $fh [format "%-26s %s" "HB VIA Count (Phys)" [_metric_or_na $hb_via_count]]
   if {[dict size $cross_tier_stats] > 0} {
-    puts $fh [format "%-26s %s" "Cross-Tier Nets (All)" [dict get $cross_tier_stats cross_tier_all]]
+    puts $fh [format "%-26s %s" "Cross-Tier Nets" [dict get $cross_tier_stats cross_tier_all]]
+    puts $fh [format "%-26s %s" "Same-Tier IO Nets" [dict get $cross_tier_stats same_tier_io_nets]]
     puts $fh ""
     puts $fh "=== Cross-Tier Breakdown ==="
     puts $fh [format "%-26s %s" "Upper_Bottom" [dict get $cross_tier_stats upper_bottom]]

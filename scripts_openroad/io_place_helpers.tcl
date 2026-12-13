@@ -2,22 +2,12 @@
 # io_place_helpers.tcl
 # Shared IO placement setup/helpers split out from io_place.tcl.
 # ============================================================
-if {![info exists ::env(IO_PLACER_H)] || ![info exists ::env(IO_PLACER_V)]} {
-  error "IO_PLACER_H / IO_PLACER_V must be set."
-}
-set LAYER_H $::env(IO_PLACER_H)
-set LAYER_V $::env(IO_PLACER_V)
-
 proc io_port_names {port_objects} {
   set names {}
   foreach port $port_objects {
     lappend names [get_full_name $port]
   }
   return [lsort -dictionary $names]
-}
-
-proc get_die_bbox {} {
-  return [ord::get_die_area]
 }
 
 proc _io_dbu {} {
@@ -48,45 +38,41 @@ proc _io_layer {layer_name} {
   return $layer
 }
 
+# The distance between tracks is measured perpendicular to the wires.
 proc _io_layer_pitch_um {layer_name} {
   set layer [_io_layer $layer_name]
-  set dbu [_io_dbu]
-  set candidates {}
-  foreach pitch [list [odb::dbTechLayer_getPitchX $layer] [odb::dbTechLayer_getPitchY $layer]] {
-    if {$pitch > 0} {
-      lappend candidates $pitch
-    }
+  if {[$layer getDirection] eq "HORIZONTAL"} {
+    set pitch [$layer getPitchY]
+  } else {
+    set pitch [$layer getPitchX]
   }
-  if {[llength $candidates] == 0} {
-    error "Routing layer '$layer_name' does not report a legal pitch."
-  }
-  return [expr {double([lindex [lsort -integer $candidates] 0]) / double($dbu)}]
+  if {$pitch <= 0} { error "No routing pitch on $layer_name" }
+  return [expr {double($pitch) / [_io_dbu]}]
 }
 
-proc _io_layer_width_um {layer_name} {
-  set layer [_io_layer $layer_name]
-  set dbu [_io_dbu]
-  set width [odb::dbTechLayer_getWidth $layer]
-  if {$width <= 0} {
-    return [_io_layer_pitch_um $layer_name]
-  }
-  return [expr {double($width) / double($dbu)}]
+proc io_corner_margin {hor_layer ver_layer tracks} {
+  return [expr {$tracks * max([_io_layer_pitch_um $hor_layer], [_io_layer_pitch_um $ver_layer])}]
 }
 
-proc _edge_capacity_from_intervals_um {intervals effective_step_um} {
-  if {$effective_step_um <= 0.0} {
-    error "effective_step_um must be positive."
+# PPL owns the exact track and blockage checks. This pitch-based estimate
+# can differ by a few slots due to track offsets and end points.
+proc io_report_capacity {label pins hor_layer ver_layer margin tracks} {
+  lassign [ord::get_die_area] lx ly ux uy
+  set step_x [expr {$tracks * [_io_layer_pitch_um $ver_layer]}]
+  set step_y [expr {$tracks * [_io_layer_pitch_um $hor_layer]}]
+  set horizontal_edge [expr {max(0, int(floor(($ux-$lx-2*$margin)/$step_x)))}]
+  set vertical_edge [expr {max(0, int(floor(($uy-$ly-2*$margin)/$step_y)))}]
+  set total [expr {2*($horizontal_edge+$vertical_edge)}]
+  puts "IO-LAYERS\[$label\]: top_bottom=$ver_layer left_right=$hor_layer"
+  puts "IO-CAPACITY\[$label\]: estimated=$total pins=[llength $pins] tracks=$tracks corner_um=$margin"
+  if {$total < [llength $pins]} {
+    puts stderr "WARNING: $label IO exceeds estimated capacity. Checking actual slots in PPL."
   }
-  set cap 0
-  foreach iv $intervals {
-    lassign $iv lo hi
-    set seg_len [expr {$hi - $lo}]
-    if {$seg_len <= 0.0} {
-      continue
-    }
-    incr cap [expr {int(floor($seg_len / $effective_step_um))}]
-  }
-  return $cap
+}
+
+proc io_signal_ports {} {
+  set ports [concat [io_port_names [all_inputs]] [io_port_names [all_outputs]]]
+  return [sanitize_ports $ports $ports]
 }
 
 proc has_bits {base all_list} {

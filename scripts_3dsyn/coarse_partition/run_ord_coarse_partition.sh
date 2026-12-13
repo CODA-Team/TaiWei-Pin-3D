@@ -73,7 +73,7 @@ make_args=(
 
 make "${make_args[@]}" ord-floorplan
 make "${make_args[@]}" ord-io
-make "${make_args[@]}" ord-tier-partition
+make "${make_args[@]}" ORD_PARTITION_INPUT=2_2_floorplan_io ord-tier-partition
 
 for output in \
   2_2_floorplan_io.def \

@@ -36,7 +36,7 @@ proc rename_upper_bottom_insts {} {
 }
 
 # rename_upper_bottom_insts
-or_rebuild_rows_for_site $::env(PLACE_SITE) bottom
+# The PDN stage has prepared the active tier rows.
 
 set rail_pitch [get_row_height_um 0.27]
 puts "INFO: Using ASAP7 bottom followpins pitch = $rail_pitch um"

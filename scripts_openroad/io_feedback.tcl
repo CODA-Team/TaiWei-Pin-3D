@@ -40,8 +40,7 @@ proc ::pin3d_io_feedback::pin_center {bterm} {
 }
 
 proc ::pin3d_io_feedback::write_assignment {path} {
-  set ports [lsort -dictionary -unique [concat \
-      [io_port_names [all_inputs]] [io_port_names [all_outputs]]]]
+  set ports [io_signal_ports]
   lassign [ord::get_die_area] lx ly ux uy
   set dbu [_io_dbu]
   set fh [open $path w]
@@ -99,64 +98,46 @@ proc ::pin3d_io_feedback::read_assignment {path ports} {
   return $records
 }
 
-proc ::pin3d_io_feedback::place_in_3d {path} {
-  set ports [lsort -dictionary -unique [concat \
-      [io_port_names [all_inputs]] [io_port_names [all_outputs]]]]
-  set records [read_assignment $path $ports]
-  set info [::pin3d_io::partition_ports [file join $::env(RESULTS_DIR) partition.txt] $ports]
+# The stage controls die order. Map one die's coordinates to the new outline.
+proc ::pin3d_io_feedback::place_tier {tier pins h v records audit} {
   lassign [ord::get_die_area] lx ly ux uy
-  clear_io_pin_constraints
-  set audit [open [file join $::env(LOG_DIR) io_feedback_mapping.rpt] w]
-  puts $audit "# pin tier side source_fraction assigned_um actual_x_um actual_y_um layer"
-  foreach tier {bottom upper} {
-    set h $::env(IO_PLACER_H_BOTTOM); set v $::env(IO_PLACER_V_BOTTOM)
-    if {$tier eq "upper"} {
-      set h $::env(IO_PLACER_H_UPPER); set v $::env(IO_PLACER_V_UPPER)
+  set margin [expr {2*max([_io_layer_pitch_um $h],[_io_layer_pitch_um $v])}]
+  foreach side {left right bottom top} {
+    set targets {}
+    foreach name $pins {
+      lassign [dict get $records $name] old_side fraction
+      if {$side eq $old_side} {lappend targets [list $name $fraction]}
     }
-    set margin [expr {2*max([_io_layer_pitch_um $h],[_io_layer_pitch_um $v])}]
-    foreach side {left right bottom top} {
-      set targets {}
-      foreach name [dict get $info ${tier}_pins] {
-        lassign [dict get $records $name] old_side fraction
-        if {$side eq $old_side} {lappend targets [list $name $fraction]}
+    # Horizontal wires meet the left/right boundaries, vertical wires the
+    # bottom/top boundaries (hor_layers does not mean top/bottom edges).
+    if {$side in {left right}} {
+      set layer $h; set length [expr {$uy-$ly}]
+    } else {
+      set layer $v; set length [expr {$ux-$lx}]
+    }
+    set step [expr {2*[_io_layer_pitch_um $layer]}]
+    set previous ""
+    foreach item [assign_slots $targets $length $margin $step] {
+      lassign $item name offset
+      switch $side {
+        left {set x $lx; set y [expr {$ly+$offset}]}
+        right {set x $ux; set y [expr {$ly+$offset}]}
+        bottom {set x [expr {$lx+$offset}]; set y $ly}
+        top {set x [expr {$lx+$offset}]; set y $uy}
       }
-      # Horizontal wires meet the left/right boundaries, vertical wires the
-      # bottom/top boundaries (hor_layers does not mean top/bottom edges).
-      if {$side in {left right}} {
-        set layer $h; set length [expr {$uy-$ly}]
-      } else {
-        set layer $v; set length [expr {$ux-$lx}]
+      log_cmd place_pin -pin_name $name -layer $layer -location [list $x $y] \
+          -force_to_die_boundary -placed_status
+      set bterm [[ord::get_db_block] findBTerm $name]
+      lassign [pin_center $bterm] actual_x actual_y
+      set actual_x [expr {$actual_x/[_io_dbu]}]
+      set actual_y [expr {$actual_y/[_io_dbu]}]
+      set along [expr {$side in {left right} ? $actual_y : $actual_x}]
+      if {$previous ne "" && $along-$previous < $step-1.0/[_io_dbu]} {
+        error "IO feedback track snapping violates spacing at $name"
       }
-      set step [expr {2*[_io_layer_pitch_um $layer]}]
-      set previous ""
-      foreach item [assign_slots $targets $length $margin $step] {
-        lassign $item name offset
-        switch $side {
-          left {set x $lx; set y [expr {$ly+$offset}]}
-          right {set x $ux; set y [expr {$ly+$offset}]}
-          bottom {set x [expr {$lx+$offset}]; set y $ly}
-          top {set x [expr {$lx+$offset}]; set y $uy}
-        }
-        place_pin -pin_name $name -layer $layer -location [list $x $y] \
-            -force_to_die_boundary -placed_status
-        set bterm [[ord::get_db_block] findBTerm $name]
-        lassign [pin_center $bterm] actual_x actual_y
-        set actual_x [expr {$actual_x/[_io_dbu]}]
-        set actual_y [expr {$actual_y/[_io_dbu]}]
-        set along [expr {$side in {left right} ? $actual_y : $actual_x}]
-        if {$previous ne "" && $along-$previous < $step-1.0/[_io_dbu]} {
-          error "IO feedback track snapping violates spacing at $name"
-        }
-        set previous $along
-        puts $audit [list $name $tier $side [lindex [dict get $records $name] 1] \
-            $offset $actual_x $actual_y $layer]
-      }
+      set previous $along
+      puts $audit [list $name $tier $side [lindex [dict get $records $name] 1] \
+          $offset $actual_x $actual_y $layer]
     }
   }
-  close $audit
-  ::pin3d_io::verify_and_report $info \
-      [list $::env(IO_PLACER_H_UPPER) $::env(IO_PLACER_V_UPPER)] \
-      [list $::env(IO_PLACER_H_BOTTOM) $::env(IO_PLACER_V_BOTTOM)] \
-      [file join $::env(LOG_DIR) io_pin_tiers.rpt]
-  puts "IO-FEEDBACK: inherited side/order from 2D, scaled and track-snapped [llength $ports] ports"
 }

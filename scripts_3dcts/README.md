@@ -36,6 +36,9 @@ The method has four main phases:
 
 The stage also performs clock-net repair, clock-cell legalization, optional hold
 repair, and timing/debug extraction before publishing its outputs.
+Both physical-tier LEFs are loaded in every subprocess; the existing owner
+construction and each dirty-only legalization temporarily select their tier
+view in memory. Raw and canonical ODB checkpoints retain the full master types.
 
 ## Position in the TaiWei flow
 
@@ -153,12 +156,23 @@ make DESIGN_CONFIG=designs/asap7_3D/gcd/config.mk \
      ord-cts-3d
 ```
 
-Frequently used controls are:
+Phase 1 publishes `phase1_repair.txt` beside the two timing graphs. It records
+the inverter and clock-net skip values, in that order. Graphs from before
+these switches existed used both repairs. An empty marker indicates an
+unfinished extraction. A failed extraction stops this run to prevent the
+solver from reading stale graphs.
+
+### Frequently used controls
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `ENABLE_PROPAGATED_CTS` | `1` | Build the balanced reference and extract propagated-clock timing. |
-| `CTS_REUSE_TIMING_GRAPH` | `1` | Reuse complete Phase-1 CSVs already present in the work directory. |
+| `CTS_REUSE_TIMING_GRAPH` | `1` | Reuse both Phase-1 CSVs when the inverter and clock-net repair settings match. Force `0` after changing placement, constraints or libraries in the same variant. |
+| `SKIP_CTS_3D_REPAIR` | `0` | Skip all repair in the reference and delivery trees. Clock construction, sizing and final legalization still run. |
+| `SKIP_CTS_3D_REPAIR_CLOCK_INVERTERS` | `0` | Skip inverter repair before each tree. |
+| `SKIP_CTS_3D_REPAIR_CLOCK_NETS` | `0` | Skip reference tree clock-net repair and the Phase 4 repair pass. |
+| `SKIP_CTS_3D_REPAIR_TIMING` | `SKIP_CTS_REPAIR_TIMING` (normally `1`) | Skip Phase 4 data timing repair. |
+| `SKIP_CTS_3D_REPAIR_HOLD` | Inverse of `ENABLE_HOLD_REPAIR` (normally `1` for the skip) | Skip the separate Phase 6 hold pass. |
 | `PRE_CTS_MAX_SKEW` | `0.100` | Bound scheduled clock-arrival displacement, in ns. |
 | `CTS_ENABLE_UNIFIED_TREE` | `1` | Build one H-tree over sinks on both tiers. |
 | `CTS_ENABLE_PER_TIER_CTS` | `0` | Build independent tier trees when explicitly enabled. |

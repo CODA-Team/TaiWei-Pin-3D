@@ -1,201 +1,197 @@
 # ============================================================
 # global_route.tcl
-# Run the OpenROAD global routing stage.
+# Initial full-stack routing followed by optional per-tier repair.
+# Input:  4_cts.def, 4_cts.sdc (full 3D LEF view).
+# Output: 5_1_grt.odb, 5_1_grt.sdc, route.guide.
+# GLOBAL_ROUTE_ARGS applies to initial and incremental GRT. User guide and
+# congestion report paths apply only to the first pass. The stage controls
+# incremental boundaries, per-repair reports and the final route.guide.
+# SKIP_GRT_REPAIR=1 skips the per-tier design/setup/hold repairs.
+# SKIP_GRT_REPAIR_TIMING=1 skips both SETUP and HOLD, leaving DESIGN alone.
+# SKIP_GRT_REPAIR falls back to the legacy SKIP_INCREMENTAL_REPAIR, then 0.
+# Electrical repair gets its own reroute. Setup and hold share a reroute
+# when at least one runs. Skipped phases consume no DPL or route budget.
+# Post-repair displacement budgets use the same units and fallback as DPL.
 # ============================================================
 
-# Core setup
+# 1. Load utilities
 source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
-source $::env(OPENROAD_SCRIPTS_DIR)/handoff_manager.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/detailed_placement_utils.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/placement_opt_utils.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/global_route_utils.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/deleteRoutingObstructions.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/write_ref_sdc.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/report_metrics.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/stage_image_utils.tcl
 
-# Environment directories
-set LOG_DIR       [_get LOG_DIR]
-set RESULTS_DIR   [_get RESULTS_DIR]
-set REPORTS_DIR   [_get REPORTS_DIR]
-set OBJECTS_DIR   [_get OBJECTS_DIR]
+# Run a reroute boundary after repair. GRT can clear optimization locks, so
+# reapply the same policy before DPL and after the routes are refreshed.
+proc pin3d_reroute_repaired_tier {tier allow_net input_locks limits route_args report_path} {
+  log_cmd global_route {*}$route_args -start_incremental
+  pin3d_apply_route_masks $allow_net $tier $input_locks
+  pin3d_detailed_placement_for_tier $tier $limits
+  log_cmd global_route {*}$route_args -end_incremental -congestion_report_file $report_path
+  pin3d_apply_route_masks $allow_net $tier $input_locks
+  log_cmd estimate_parasitics -global_routing
+}
 
-# Stage handoff
-set stage_name "route-global"
-# Inputs : 4_cts.def / 4_cts.v / 4_cts.sdc
-# Outputs: 5_1_grt.odb / 5_1_grt.sdc
-set stage_paths [handoff_stage_paths $stage_name $RESULTS_DIR $OBJECTS_DIR $LOG_DIR]
-handoff_bind_stage_io $stage_paths
-# A failed retry can share its directory with an older, valid routing database.
+# 2. Define stage files and options
+# stage_name is used in tier-DPL failure checkpoint names.
+set LOG_DIR           [_get LOG_DIR]
+set RESULTS_DIR       [_get RESULTS_DIR]
+set REPORTS_DIR       [_get REPORTS_DIR]
+set IMAGES_DIR        [file join $REPORTS_DIR images]
+set stage_name        route-global
+
+# CTS checkpoint
+set DEF_IN            [file join $RESULTS_DIR 4_cts.def]
+set SDC_IN            [file join $RESULTS_DIR 4_cts.sdc]
+
+# Canonical outputs for DRT and auxiliary routing artifacts.
+set ODB_OUT           [file join $RESULTS_DIR 5_1_grt.odb]
+set SDC_OUT           [file join $RESULTS_DIR 5_1_grt.sdc]
+set GUIDES_OUT        [file join $RESULTS_DIR route.guide]
+set REF_SDC_OUT       [file join $RESULTS_DIR updated_clks.sdc]
+set CONGESTION_REPORT [file join $REPORTS_DIR congestion.rpt]
+
+# Mark this attempt incomplete before option parsing. DRT rejects a checkpoint with
+# this marker, even if an older successful GRT database still exists.
 set gr_incomplete [file rootname $ODB_OUT].incomplete
 close [open $gr_incomplete w]
 
-# Additional setup
-handoff_log_paths $stage_paths
+set route_args [get_env_args GLOBAL_ROUTE_ARGS]
+set incremental_route_args [pin3d_incremental_route_args $route_args]
+set skip_repair [stage_skip_repair SKIP_GRT_REPAIR]
+set skip_design [repair_step_skipped SKIP_GRT_REPAIR_DESIGN $skip_repair]
+set skip_timing [repair_step_skipped SKIP_GRT_REPAIR_TIMING $skip_repair]
+set skip_setup  [repair_step_skipped SKIP_GRT_REPAIR_SETUP $skip_timing]
+set skip_hold   [repair_step_skipped SKIP_GRT_REPAIR_HOLD $skip_timing]
+set run_timing  [expr {!$skip_setup || !$skip_hold}]
+if {!$skip_design} {
+  set design_repair_args [concat [repair_design_args] [get_env_args REPAIR_DESIGN_ARGS]]
+  set post_design_limits [_get PIN3D_POST_DESIGN_DPL_MAX_DISPLACEMENT]
+}
+if {$run_timing} {
+  set post_timing_limits [_get PIN3D_POST_TIMING_DPL_MAX_DISPLACEMENT]
+}
+set padding [_get CELL_PAD_IN_SITES_DETAIL_PLACEMENT]
+
+# 3. Load the CTS checkpoint
 utl::set_metrics_stage "globalroute__{}"
 load_design $DEF_IN $SDC_IN "Start global route"
-source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
-source $::env(OPENROAD_SCRIPTS_DIR)/detailed_placement_utils.tcl
-apply_tier_policy [or_cts_owner_tier] -fixlib 1 -allow_net all 
-source $::env(OPENROAD_SCRIPTS_DIR)/tier_local_tree.tcl
-set ::or_route_global_stage_paths $stage_paths
-if {![info exists ::env(GLOBAL_ROUTE_ARGS)]} {
-  set ::env(GLOBAL_ROUTE_ARGS) {}
-}
 
-proc pin3d_reapply_route_repair_masks {tier} {
-  if {$tier eq "upper"} {
-    set active_class upper_only
-  } elseif {$tier eq "bottom"} {
-    set active_class bottom_only
-  } else {
-    error "pin3d_reapply_route_repair_masks: tier must be upper or bottom"
+# 4. Prepare and route the full stack
+# Initialize the CTS owner's site, rows and tier-specific library choices.
+# Return to both physical tiers before pin access and routing.
+set owner_tier [or_cts_owner_tier]
+pin3d_with_tier_view $owner_tier {
+  log_cmd apply_tier_policy $owner_tier -fixlib 1 -netlist_mask 0 -rebuild_rows 1
+}
+# Clear block-level routing obstructions before the optional user route hook.
+deleteRoutingObstructions
+source_env_var_if_exists PRE_GLOBAL_ROUTE_TCL
+set input_locks [pin3d_capture_placement_locks]
+
+# Start with both tiers visible and preserve input dont_touch constraints.
+pin3d_apply_route_masks all release $input_locks
+
+# Load routing-layer/capacity settings, then compute pin access and route
+# both tiers together, without custom pre-route buffer-tree insertion.
+log_cmd source $::env(FASTROUTE_TCL)
+log_cmd pin_access
+try {
+  log_cmd global_route -congestion_report_file $CONGESTION_REPORT {*}$route_args
+} on error {message options} {
+  # Preserve the native routing error and write separate diagnostic artifacts.
+  # Always attempt the failure ODB; the diagnostic SDC is optional.
+  # Do not overwrite the canonical checkpoint or clear the incomplete marker.
+  set failed_root [file join $RESULTS_DIR 5_1_grt-failed]
+  if {[catch {write_db "${failed_root}.odb"} diagnostic_error]} {
+    puts stderr "WARNING: Could not save failed GR database: $diagnostic_error"
   }
-  _apply_net_class_optimization_mask $active_class 0
-  _apply_inactive_tier_cell_dont_touch $tier 0
-  _protect_pin3d_split_buffers 0 1
-  _protect_pin3d_bridge_nets 0 1
-  puts "INFO(OR): Reapplied route repair masks after incremental boundary active_tier=$tier"
+  if {![env_var_exists_and_non_empty GENERATE_ARTIFACTS_ON_FAILURE]
+      || $::env(GENERATE_ARTIFACTS_ON_FAILURE)} {
+    if {[catch {write_sdc "${failed_root}.sdc"} diagnostic_error]} {
+      puts stderr "WARNING: Could not save failed GR constraints: $diagnostic_error"
+    }
+  }
+  return -options $options $message
 }
 
-proc pin3d_release_route_repair_masks {} {
-  _apply_net_class_optimization_mask all 0
-  _release_tier_cell_dont_touch 0
-  _protect_pin3d_split_buffers 0 1
-  _protect_pin3d_bridge_nets 0 1
+# 5. Post-GRT repair (upper, then bottom)
+# Set padding for legalization of repaired cells. Use propagated CTS clocks
+# and global-route RC rather than placement-estimated parasitics.
+log_cmd set_placement_padding -global -left $padding -right $padding
+set_propagated_clock [all_clocks]
+log_cmd estimate_parasitics -global_routing
+# Honor the optional design-level list of prohibited cells.
+if {[env_var_exists_and_non_empty DONT_USE_CELLS]} {
+  set_dont_use $::env(DONT_USE_CELLS)
 }
 
-proc pin3d_prepare_route_local_trees {} {
-  set inserted_buffers 0
+if {!$skip_design || $run_timing} {
   foreach tier {upper bottom} {
-    apply_tier_policy $tier -fixlib 1 -allow_net "${tier}-only"
-    set report_path [file join $::env(LOG_DIR) "global_route.local_tree_${tier}.rpt"]
-    set stats [pin3d_build_local_trees_for_tier $tier -report $report_path]
-    incr inserted_buffers [dict get $stats buffers]
-    if {[dict get $stats buffers] > 0} {
-      pin3d_detailed_placement_for_tier $tier
+    puts "INFO(OR): global-route incremental repair active_tier=$tier"
+    # Resolve net scope once. The same effective class is used after each
+    # router/resizer boundary, including in PIN3D_ALLOW_NET_FLOW=off runs.
+    set allow_net [pin3d_resolve_allow_net $tier]
+    pin3d_with_tier_view $tier {
+      log_cmd apply_tier_policy $tier -fixlib 1 -netlist_mask 0 -rebuild_rows 1
     }
-  }
-  pin3d_release_route_repair_masks
+    pin3d_apply_route_masks $allow_net $tier $input_locks
 
-  if {$inserted_buffers > 0} {
-    set topology_status [pin3d_validate_and_repair_split_topology "5_1_grt_local_tree" $::env(LOG_DIR) $::env(RESULTS_DIR) 0]
-    if {[dict get $topology_status violated] > 0} {
-      error "PIN3D split topology validation failed after route-stage local-tree construction"
+    # 5a. Repair electrical rules, then legalize, reroute and refresh RC.
+    # The native congestion-recovery hook uses this phase's DPL budget too.
+    if {!$skip_design} {
+      set ::pin3d_grt_dpl_limits $post_design_limits
+      log_cmd repair_design {*}$design_repair_args
+      pin3d_reroute_repaired_tier $tier $allow_net $input_locks $post_design_limits $incremental_route_args \
+        [file join $REPORTS_DIR "congestion_post_repair_design_${tier}.rpt"]
     }
-  }
-  puts "INFO(OR): route-stage PIN3D local-tree preparation inserted_buffers=$inserted_buffers"
-}
 
-proc pin3d_incremental_route_after_repair {tier repair_kind} {
-  set report_name "congestion_post_repair_${repair_kind}_${tier}.rpt"
-  log_cmd global_route -start_incremental
-  # The incremental GRT journal resets resizer dont_touch state.  Restore the
-  # netlist masks, then use the same inactive-die COVER view as staged
-  # legalization while DPL is active.
-  pin3d_reapply_route_repair_masks $tier
-  set limits {}
-  if {$repair_kind eq "design"} {
-    set limits [_get PIN3D_POST_DESIGN_DPL_MAX_DISPLACEMENT]
-  } elseif {$repair_kind eq "timing"} {
-    set limits [_get PIN3D_POST_TIMING_DPL_MAX_DISPLACEMENT]
-  }
-  pin3d_detailed_placement_for_tier $tier $limits
-  log_cmd global_route -end_incremental -congestion_report_file [file join $::env(REPORTS_DIR) $report_name]
-  pin3d_reapply_route_repair_masks $tier
-  estimate_parasitics -global_routing
-}
-
-proc pin3d_validate_route_repair_topology {tier phase} {
-  pin3d_reapply_route_repair_masks $tier
-  set label "5_1_grt_${tier}_post_${phase}"
-  set topology_status [pin3d_validate_and_repair_split_topology $label $::env(LOG_DIR) $::env(RESULTS_DIR) 0]
-  if {[dict get $topology_status violated] > 0} {
-    set failure_db [file join $::env(RESULTS_DIR) "${label}_failed.odb"]
-    write_db $failure_db
-    error "PIN3D split topology validation failed after $tier $phase; failure checkpoint: $failure_db"
-  }
-}
-
-proc pin3d_global_route_repair_tier {tier} {
-  puts "INFO(OR): global-route incremental repair active_tier=$tier"
-  apply_tier_policy $tier -fixlib 1 -allow_net "${tier}-only"
-
-  repair_design_helper
-  pin3d_incremental_route_after_repair $tier design
-
-  puts "Repair setup and hold violations on $tier tier..."
-  pin3d_repair_timing_phase setup
-  pin3d_validate_route_repair_topology $tier setup
-  pin3d_repair_timing_phase hold
-  pin3d_validate_route_repair_topology $tier hold
-  pin3d_incremental_route_after_repair $tier timing
-  pin3d_validate_route_repair_topology $tier incremental_route
-}
-
-proc global_route_helper {} {
-  source $::env(OPENROAD_SCRIPTS_DIR)/deleteRoutingObstructions.tcl
-  deleteRoutingObstructions
-  source_env_var_if_exists PRE_GLOBAL_ROUTE_TCL
-  pin3d_prepare_route_local_trees
-
-  proc do_global_route {} {
-    set all_args [concat [list -congestion_report_file $::global_route_congestion_report] $::env(GLOBAL_ROUTE_ARGS)]
-    log_cmd global_route {*}$all_args
-  }
-
-  source $::env(FASTROUTE_TCL)
-  pin_access
-
-  set result [catch {do_global_route} errMsg errOptions]
-  if {$result != 0} {
-    set failed_root [file join $::env(RESULTS_DIR) 5_1_grt-failed]
-    if {[catch {write_db "${failed_root}.odb"} diagnostic_error]} {
-      puts stderr "WARNING: Could not save failed GR database: $diagnostic_error"
-    }
-    if {![env_var_exists_and_non_empty GENERATE_ARTIFACTS_ON_FAILURE]
-        || $::env(GENERATE_ARTIFACTS_ON_FAILURE)} {
-      if {[catch {write_sdc "${failed_root}.sdc"} diagnostic_error]} {
-        puts stderr "WARNING: Could not save failed GR constraints: $diagnostic_error"
+    # 5b. Restore tier masks and input locks after each resizer phase.
+    if {$run_timing} {
+      set ::pin3d_grt_dpl_limits $post_timing_limits
+      if {!$skip_setup} {
+        repair_timing_helper -setup
+        pin3d_apply_route_masks $allow_net $tier $input_locks
       }
+      if {!$skip_hold} {
+        repair_timing_helper -hold
+        pin3d_apply_route_masks $allow_net $tier $input_locks
+      }
+      pin3d_reroute_repaired_tier $tier $allow_net $input_locks $post_timing_limits $incremental_route_args \
+        [file join $REPORTS_DIR "congestion_post_repair_timing_${tier}.rpt"]
     }
-    return -options $errOptions $errMsg
+
+    # 5c. Capture the repaired tier after legalization and rerouting.
+    pin3d_save_tier_image [file join $IMAGES_DIR "5_1_grt_repair_${tier}.webp"] design_opt $tier
   }
 
-  set_placement_padding -global \
-    -left $::env(CELL_PAD_IN_SITES_DETAIL_PLACEMENT) \
-    -right $::env(CELL_PAD_IN_SITES_DETAIL_PLACEMENT)
-
-  set_propagated_clock [all_clocks]
-  estimate_parasitics -global_routing
-
-  if {[env_var_exists_and_non_empty DONT_USE_CELLS]} {
-    set_dont_use $::env(DONT_USE_CELLS)
-  }
-
-  set skip_incremental_repair [_pin3d_boolean_env SKIP_INCREMENTAL_REPAIR 0]
-  puts "INFO(OR): SKIP_INCREMENTAL_REPAIR=$skip_incremental_repair (default=0)"
-  if {!$skip_incremental_repair} {
-    foreach tier {upper bottom} {
-      pin3d_global_route_repair_tier $tier
-    }
-    pin3d_release_route_repair_masks
-  } else {
-    puts "INFO(OR): skipping global-route incremental repair by request"
-  }
-
-  puts "Estimate parasitics..."
-  estimate_parasitics -global_routing
-  source [file join $::env(OPENROAD_SCRIPTS_DIR) "write_ref_sdc.tcl"]
-  write_guides $::env(RESULTS_DIR)/route.guide
-
-  handoff_write_stage_outputs $::or_route_global_stage_paths \
-    -write_db 1 \
-    -write_def 0 \
-    -write_verilog 0 \
-    -write_sdc 1 \
-    -write_manifest 1
-}
-# Honor the active physical tier when incremental routing legalizes inserted buffers.
-proc ::grt::pin3d_incremental_dpl {} {
-  pin3d_detailed_placement_for_tier $::pin3d_active_placement_tier
+  unset ::pin3d_grt_dpl_limits
+} else {
+  puts "INFO(OR): skipping global-route incremental repair by request"
 }
 
-global_route_helper
+# 6. Release tier restrictions, retaining user locks even when
+#    incremental repair was skipped. Publish only the completed route.
+pin3d_apply_route_masks all release $input_locks
+log_cmd estimate_parasitics -global_routing
+report_metrics 5 global_route true false
+log_cmd write_guides $GUIDES_OUT
+pin3d_clear_macro_halos
+log_cmd write_db $ODB_OUT
+log_cmd write_sdc $SDC_OUT
+
+# The auxiliary reference redefines a clock. Generate it only after saving
+# the real DRT constraints, so the reference cannot change their waveform.
+log_cmd write_ref_sdc $REF_SDC_OUT
+
+# The canonical checkpoint is complete only after all writes succeed.
 file delete -- $gr_incomplete
+
+pin3d_save_stage_image [file join $IMAGES_DIR 5_1_grt_congestion.webp] congestion
 
 exit

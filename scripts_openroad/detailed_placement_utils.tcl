@@ -1,6 +1,9 @@
-# Optional displacement budget in microns. An unset value preserves OpenROAD's
-# default; callers must propagate failure rather than exporting illegal cells.
-proc pin3d_detailed_placement {{limits {}}} {
+# Placement options and scoped tier-local DPL for the OpenROAD stages.
+source $::env(OPENROAD_SCRIPTS_DIR)/tier_view.tcl
+
+# Optional displacement in microns, then the shared fallback, then DPL's
+# native default. Return options so each stage can show its native command.
+proc pin3d_detailed_placement_args {{limits {}}} {
   set args {}
   if {$limits eq "" && [info exists ::env(PIN3D_DPL_MAX_DISPLACEMENT)]} {
     set limits $::env(PIN3D_DPL_MAX_DISPLACEMENT)
@@ -16,37 +19,20 @@ proc pin3d_detailed_placement {{limits {}}} {
     }
     set args [list -max_displacement $limits]
   }
-  log_cmd detailed_placement {*}$args
+  return $args
 }
 
-# Routing sees both tiers as physical geometry. DPL is a 2D engine, so expose
-# only the active tier during its call, then restore all library types for GRT.
+proc pin3d_detailed_placement {{limits {}}} {
+  log_cmd detailed_placement {*}[pin3d_detailed_placement_args $limits]
+}
+
+# Tier-local DPL on rows already prepared by the active tier's policy.
+# The full master view is restored before returning to GRT, including on
+# failure. When possible, save a diagnostic checkpoint of that restored view.
 proc pin3d_detailed_placement_for_tier {tier {limits {}}} {
-  if {$tier ni {upper bottom}} {
-    error "pin3d_detailed_placement_for_tier requires upper or bottom"
-  }
-  set inactive [expr {$tier eq "bottom" ? "upper" : "bottom"}]
-  set previous {}
   set status [catch {
-    try {
-      foreach lib [[ord::get_db] getLibs] {
-        foreach master [$lib getMasters] {
-          set name [$master getName]
-          set other [expr {[string match -nocase "*_${inactive}" $name]
-                           || ($inactive eq "bottom" && [string match -nocase "*_lower" $name])}]
-          if {$other && [$master getType] ne "COVER"} {
-            lappend previous [list $master [$master getType]]
-            $master setType COVER
-          }
-        }
-      }
-      puts "INFO(OR): detailed placement active_tier=$tier inactive_masters=[llength $previous]"
+    pin3d_with_tier_view $tier {
       pin3d_detailed_placement $limits
-    } finally {
-      foreach item $previous {
-        lassign $item master original_type
-        $master setType $original_type
-      }
     }
   } message options]
   if {$status != 0} {

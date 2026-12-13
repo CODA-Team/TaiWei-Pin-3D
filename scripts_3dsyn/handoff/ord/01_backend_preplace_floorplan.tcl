@@ -2,6 +2,10 @@
 
 utl::set_metrics_stage "floorplan__{}"
 source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
+set skip_repair [stage_skip_repair SKIP_FLOORPLAN_REPAIR]
+set skip_design [repair_step_skipped SKIP_FLOORPLAN_REPAIR_DESIGN $skip_repair]
+set skip_timing [repair_step_skipped SKIP_FLOORPLAN_REPAIR_TIMING $skip_repair]
 load_design base.v 1_synth.sdc "Starting 3D-Syn backend floorplan"
 
 set enable_opt $::env(SYN3D_BACKEND_PREPLACE_OPT)
@@ -52,8 +56,8 @@ if {$enable_opt eq "1"} {
 }
 
 if {$enable_opt eq "1" && [info exists ::env(RESYNTH_TIMING_RECOVER)] && $::env(RESYNTH_TIMING_RECOVER) == 1} {
-  repair_design
-  repair_timing
+  if {!$skip_design} { log_cmd repair_design }
+  if {!$skip_timing} { log_cmd repair_timing }
   puts "Post synth-opt area"
   report_design_area
   report_worst_slack -min -digits 3
@@ -74,8 +78,8 @@ if {$enable_opt eq "1" && [info exists ::env(RESYNTH_TIMING_RECOVER)] && $::env(
   }
 
   remove_buffers
-  repair_design
-  repair_timing
+  if {!$skip_design} { log_cmd repair_design }
+  if {!$skip_timing} { log_cmd repair_timing }
   puts "Post restructure-opt wns"
   report_worst_slack -max -digits 3
   puts "Post restructure-opt tns"

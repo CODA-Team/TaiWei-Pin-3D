@@ -1,5 +1,9 @@
+# Standalone 2D backend (ord-2d_flow, config2d.mk).
+# Input: 2_2_floorplan_io.def and 1_synth.sdc. Output: 5_route.* and 5_2_route.odb.
+# Use the same repair switches as the corresponding 3D-flow stages.
 source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/opt_lg_design.tcl
 
 proc save_2d_stage {stage_name} {
   set result_base [file join $::env(RESULTS_DIR) $stage_name]
@@ -37,11 +41,19 @@ proc legalize_inserted_cells {stage_name} {
     if {![string match "*DPL-0036*" $message]} {
       return -options $options $message
     }
-    puts "WARN(OR): Initial detailed placement failed during $stage_name: $message"
+    # Keep the original DPL diagnostic even if the retry fails inside a
+    # different command. Utilization is measured after the repair.
+    set utilization [format "%.2f%%" [expr {100 * [rsz::utilization]}]]
+    set failure "$message during $stage_name (utilization=$utilization)"
+    puts "WARN(OR): $failure"
     puts "INFO(OR): Running improve_placement before strict legalization retry"
-    improve_placement
-    optimize_mirroring
-    log_cmd detailed_placement {*}$dpl_args
+    try {
+      log_cmd improve_placement
+      log_cmd optimize_mirroring
+      log_cmd detailed_placement {*}$dpl_args
+    } on error {retry_error retry_options} {
+      return -options $retry_options "$failure. Legalization retry failed: $retry_error"
+    }
   }
   check_placement -verbose
 }
@@ -61,24 +73,25 @@ if {[env_var_exists_and_non_empty TAPCELL_TCL]} {
   cut_rows
 }
 
-source $::env(PDN_TCL)
-if {[catch {
-    pdngen
-} errorMessage]} {
-    puts "ErrorPDN: $errorMessage"
-}
-
-if { [info exists ::env(POST_PDN_TCL)] && [file exists $::env(POST_PDN_TCL)] } {
-  source $::env(POST_PDN_TCL)
-}
+log_cmd source $::env(PDN_TCL)
+log_cmd pdngen
+source_env_var_if_exists POST_PDN_TCL
 save_2d_stage 2_floorplan
 
+# Placement. GPL can call the resizer before explicit timing/tie repair.
+set skip_opt [stage_skip_repair SKIP_2D_OPT_REPAIR]
+set skip_design [repair_step_skipped SKIP_2D_OPT_REPAIR_DESIGN $skip_opt]
+set skip_timing [repair_step_skipped SKIP_2D_OPT_REPAIR_TIMING $skip_opt \
+  [expr {![legacy_repair_flag OPENROAD_OPT_LG_ENABLE_REPAIR_DESIGN 1]}]]
+set skip_ties [repair_step_skipped SKIP_2D_OPT_REPAIR_TIE_FANOUT $skip_opt \
+  [expr {![legacy_repair_flag OPENROAD_OPT_LG_ENABLE_TIE_FANOUT 1]}]]
 set place_density [calculate_placement_density]
-fastroute_setup
-
-set global_placement_args "-routability_driven -timing_driven -keep_resize_below_overflow 1"
-puts "Running global placement with density: $place_density"
-global_placement -density $place_density \
+log_cmd fastroute_setup
+set global_placement_args {-routability_driven}
+if {!$skip_design} {
+  lappend global_placement_args -timing_driven -keep_resize_below_overflow 1
+}
+log_cmd global_placement -density $place_density \
     -skip_initial_place \
     -pad_left $::env(CELL_PAD_IN_SITES_GLOBAL_PLACEMENT) \
     -pad_right $::env(CELL_PAD_IN_SITES_GLOBAL_PLACEMENT) \
@@ -89,11 +102,20 @@ source $::env(OPENROAD_SCRIPTS_DIR)/report_metrics.tcl
 report_metrics 3 "global place" false false
 save_2d_stage 3_3_place_gpl
 
-source $::env(OPENROAD_SCRIPTS_DIR)/opt_lg_design.tcl
+legacy_opt_lg_design $skip_timing $skip_ties
 report_metrics 3 "detailed place_upper" true false
 save_2d_stage 3_place
 
-repair_clock_inverters
+# Clock-tree construction and post-CTS optimization are independently gated.
+set skip_owner [stage_skip_repair SKIP_CTS_OWNER_REPAIR]
+set skip_inverters [repair_step_skipped SKIP_CTS_OWNER_REPAIR_CLOCK_INVERTERS $skip_owner]
+set skip_tree_repair [repair_step_skipped SKIP_CTS_OWNER_REPAIR_CLOCK_NETS $skip_owner]
+set skip_post [stage_skip_repair SKIP_CTS_POST_REPAIR]
+set skip_clock_nets [repair_step_skipped SKIP_CTS_POST_REPAIR_CLOCK_NETS $skip_post]
+# Standalone 2D has historically omitted data timing repair by default.
+set skip_timing [repair_step_skipped SKIP_CTS_POST_REPAIR_TIMING $skip_post \
+  [legacy_repair_flag SKIP_CTS_REPAIR_TIMING 1]]
+if {!$skip_inverters} { log_cmd repair_clock_inverters }
 
 set cts_args [list \
   -sink_clustering_enable \
@@ -110,7 +132,10 @@ append_env_var cts_args CTS_LIB_NAME -library 1
 
 
 if { [env_var_exists_and_non_empty CTS_ARGS] } {
-  set cts_args $::env(CTS_ARGS)
+  set cts_args [get_env_args CTS_ARGS]
+}
+if {$skip_tree_repair} {
+  set cts_args [omit_repair_option $cts_args -repair_clock_nets]
 }
 
 log_cmd clock_tree_synthesis {*}$cts_args
@@ -125,145 +150,92 @@ set_placement_padding -global \
   -right $::env(CELL_PAD_IN_SITES_DETAIL_PLACEMENT)
 
 # CTS leaves a long wire from the pad to the clock tree root.
-log_cmd repair_clock_nets
+if {!$skip_clock_nets} { log_cmd repair_clock_nets }
 
 # place clock buffers
 legalize_inserted_cells post_cts
 
 estimate_parasitics -placement
 
-if { ![info exists ::env(SKIP_CTS_REPAIR_TIMING)] } {
-  set ::env(SKIP_CTS_REPAIR_TIMING) 0
-}
-if { $::env(SKIP_CTS_REPAIR_TIMING) } {
+if {!$skip_timing} {
   repair_timing_helper
-  set result [catch { detailed_placement } msg]
-  if { $result != 0 } {
-    save_progress 4_1_error
-    puts "Detailed placement failed in CTS: $msg"
-    exit $result
-  }
-  check_placement -verbose
+  legalize_inserted_cells post_cts_timing
 }
 
 source_env_var_if_exists POST_CTS_TCL
 save_2d_stage 4_cts
 
-# This proc is here to allow us to use 'return' to return early from this
-# file which is sourced
-proc global_route_helper { } {
-  source_env_var_if_exists PRE_GLOBAL_ROUTE_TCL
+# Initial route, followed by one incremental reroute per enabled repair phase.
+set skip_grt [stage_skip_repair SKIP_GRT_REPAIR]
+set skip_design [repair_step_skipped SKIP_GRT_REPAIR_DESIGN $skip_grt]
+set skip_timing [repair_step_skipped SKIP_GRT_REPAIR_TIMING $skip_grt]
+set skip_setup [repair_step_skipped SKIP_GRT_REPAIR_SETUP $skip_timing]
+set skip_hold [repair_step_skipped SKIP_GRT_REPAIR_HOLD $skip_timing]
 
-  proc do_global_route { } {
-    set all_args [concat [list \
-      -congestion_report_file $::global_route_congestion_report] \
-      $::env(GLOBAL_ROUTE_ARGS)]
-
-    log_cmd global_route {*}$all_args
+source_env_var_if_exists PRE_GLOBAL_ROUTE_TCL
+log_cmd source $::env(FASTROUTE_TCL)
+log_cmd pin_access
+try {
+  log_cmd global_route -congestion_report_file $global_route_congestion_report {*}[get_env_args GLOBAL_ROUTE_ARGS]
+} on error {message options} {
+  catch {write_db $::env(RESULTS_DIR)/5_1_grt-failed.odb}
+  if {[_get GENERATE_ARTIFACTS_ON_FAILURE 1]} {
+    catch {write_sdc -no_timestamp $::env(RESULTS_DIR)/5_1_grt-failed.sdc}
   }
-  source $::env(FASTROUTE_TCL)
-  pin_access
-
-  set result [catch { do_global_route } errMsg]
-
-  if { $result != 0 } {
-    if { [env_var_exists_and_non_empty GENERATE_ARTIFACTS_ON_FAILURE] && !$::env(GENERATE_ARTIFACTS_ON_FAILURE) } {
-      write_db $::env(RESULTS_DIR)/5_1_grt-failed.odb
-      error $errMsg
-    }
-    write_sdc -no_timestamp $::env(RESULTS_DIR)/5_1_grt.sdc
-    write_db $::env(RESULTS_DIR)/5_1_grt.odb
-    return
-  }
-
-  set_placement_padding -global \
-    -left $::env(CELL_PAD_IN_SITES_DETAIL_PLACEMENT) \
-    -right $::env(CELL_PAD_IN_SITES_DETAIL_PLACEMENT)
-
-  set_propagated_clock [all_clocks]
-  estimate_parasitics -global_routing
-
-  if { [env_var_exists_and_non_empty DONT_USE_CELLS] } {
-    set_dont_use $::env(DONT_USE_CELLS)
-  }
-
-  set skip_incremental_repair [_pin3d_boolean_env SKIP_INCREMENTAL_REPAIR 0]
-  if {!$skip_incremental_repair} {
-
-    # Repair design using global route parasitics
-    repair_design_helper
-
-    # Running DPL to fix overlapped instances
-    # Run to get modified net by DPL
-    log_cmd global_route -start_incremental
-    legalize_inserted_cells post_repair_design
-    # Route only the modified net by DPL
-    log_cmd global_route -end_incremental \
-      -congestion_report_file $::env(REPORTS_DIR)/congestion_post_repair_design.rpt
-
-    # Repair timing using global route parasitics
-    puts "Repair setup and hold violations..."
-    estimate_parasitics -global_routing
-
-    repair_timing_helper
-
-    # Running DPL to fix overlapped instances
-    # Run to get modified net by DPL
-    log_cmd global_route -start_incremental
-    legalize_inserted_cells post_repair_timing
-    # Route only the modified net by DPL
-    log_cmd global_route -end_incremental \
-      -congestion_report_file $::env(REPORTS_DIR)/congestion_post_repair_timing.rpt
-  }
-
-
-  # log_cmd global_route -start_incremental
-  # recover_power_helper
-  # # Route the modified nets by rsz journal restore
-  # log_cmd global_route -end_incremental \
-  #   -congestion_report_file $::env(REPORTS_DIR)/congestion_post_recover_power.rpt
-
-  puts "Estimate parasitics..."
-  estimate_parasitics -global_routing
-
-  # report_metrics 5 "global route"
-
-  # Write SDC to results with updated clock periods that are just failing.
-  # Use make target update_sdc_clock to install the updated sdc.
-  source [file join $::env(OPENROAD_SCRIPTS_DIR) "write_ref_sdc.tcl"]
-  write_guides $::env(RESULTS_DIR)/route.guide
-  save_2d_stage 5_1_grt
+  return -options $options $message
 }
 
-global_route_helper
-
+set padding $::env(CELL_PAD_IN_SITES_DETAIL_PLACEMENT)
+log_cmd set_placement_padding -global -left $padding -right $padding
 set_propagated_clock [all_clocks]
-
-set additional_args ""
-if { ![info exists ::env(OR_K)] } {
-  set ::env(OR_K) 1.0
+log_cmd estimate_parasitics -global_routing
+if {[env_var_exists_and_non_empty DONT_USE_CELLS]} {
+  set_dont_use $::env(DONT_USE_CELLS)
 }
-# if { ![info exists ::env(REPAIR_PDN_VIA_LAYER)] } {
-#   set ::env(REPAIR_PDN_VIA_LAYER) 1
-# }
-if { ![info exists ::env(DETAILED_ROUTE_END_ITERATION)] } {
-  set ::env(DETAILED_ROUTE_END_ITERATION) 20
+if {!$skip_design} {
+  log_cmd repair_design {*}[repair_design_args] {*}[get_env_args REPAIR_DESIGN_ARGS]
+  log_cmd global_route -start_incremental
+  legalize_inserted_cells post_repair_design
+  log_cmd global_route -end_incremental \
+    -congestion_report_file $::env(REPORTS_DIR)/congestion_post_repair_design.rpt
 }
-append_env_var additional_args DB_PROCESS_NODE -db_process_node 1
-append_env_var additional_args OR_K -or_k 1
-# append_env_var additional_args REPAIR_PDN_VIA_LAYER -repair_pdn_vias 1
-append_env_var additional_args DETAILED_ROUTE_END_ITERATION -droute_end_iter 1
-append additional_args " -verbose 1 -no_pin_access"
+if {!$skip_setup || !$skip_hold} {
+  log_cmd estimate_parasitics -global_routing
+  # Preserve the original combined call when both modes are enabled.
+  set timing_args {}
+  if {$skip_setup} { lappend timing_args -hold }
+  if {$skip_hold}  { lappend timing_args -setup }
+  repair_timing_helper {*}$timing_args
+  log_cmd global_route -start_incremental
+  legalize_inserted_cells post_repair_timing
+  log_cmd global_route -end_incremental \
+    -congestion_report_file $::env(REPORTS_DIR)/congestion_post_repair_timing.rpt
+}
+log_cmd estimate_parasitics -global_routing
+source $::env(OPENROAD_SCRIPTS_DIR)/write_ref_sdc.tcl
+write_ref_sdc [file join $::env(RESULTS_DIR) updated_clks.sdc]
+log_cmd write_guides $::env(RESULTS_DIR)/route.guide
+save_2d_stage 5_1_grt
 
-# return -code return
-
-set arguments [expr {
-  [env_var_exists_and_non_empty DETAILED_ROUTE_ARGS] ? $::env(DETAILED_ROUTE_ARGS) :
-  [concat $additional_args {-drc_report_iter_step 5}]
-}]
-
-puts "Detailed route arguments: $arguments"
-
+# Detailed routing. Native iterations and checks are independent of repair.
+set_propagated_clock [all_clocks]
+set skip_drt [stage_skip_repair SKIP_DRT_REPAIR]
+set skip_vias [repair_step_skipped SKIP_DRT_REPAIR_PDN_VIAS $skip_drt]
+set skip_antennas [repair_step_skipped SKIP_DRT_REPAIR_ANTENNAS $skip_drt]
+set arguments [get_env_args DETAILED_ROUTE_ARGS]
+if {![llength $arguments]} {
+  append_env_var arguments DB_PROCESS_NODE -db_process_node 1
+  lappend arguments -or_k [_get OR_K 1.0] -droute_end_iter [_get DETAILED_ROUTE_END_ITERATION 20] \
+    -verbose 1 -no_pin_access -drc_report_iter_step 5
+}
+if {$skip_vias} {
+  set arguments [omit_repair_option $arguments -repair_pdn_vias]
+}
+set antenna_rounds [_get MAX_REPAIR_ANTENNAS_ITER_DRT 0]
+if {$skip_antennas} { set antenna_rounds 0 }
+if {![string is integer -strict $antenna_rounds] || $antenna_rounds < 0} {
+  error "MAX_REPAIR_ANTENNAS_ITER_DRT must be a non-negative integer"
+}
 set all_args [concat [list \
   -output_drc $::env(REPORTS_DIR)/5_route_drc.rpt \
   -output_maze $::env(RESULTS_DIR)/maze.log] \
@@ -271,18 +243,13 @@ set all_args [concat [list \
 
 log_cmd detailed_route {*}$all_args
 
-if {
-  ![env_var_equals SKIP_ANTENNA_REPAIR_POST_DRT 1] &&
-  [env_var_exists_and_non_empty MAX_REPAIR_ANTENNAS_ITER_DRT]
-} {
-  set repair_antennas_iters 1
-  if { [repair_antennas] } {
-    detailed_route {*}$all_args
+if {$antenna_rounds > 0} {
+  if {[log_cmd repair_antennas]} {
+    log_cmd detailed_route {*}$all_args
   }
-  while { [check_antennas] && $repair_antennas_iters < $::env(MAX_REPAIR_ANTENNAS_ITER_DRT) } {
-    repair_antennas
-    detailed_route {*}$all_args
-    incr repair_antennas_iters
+  for {set iter 1} {$iter < $antenna_rounds && [check_antennas]} {incr iter} {
+    log_cmd repair_antennas
+    log_cmd detailed_route {*}$all_args
   }
 } else {
   utl::metric_int "antenna_diodes_count" -1
@@ -290,7 +257,7 @@ if {
 
 source_env_var_if_exists POST_DETAIL_ROUTE_TCL
 
-check_antennas -report_file $env(REPORTS_DIR)/drt_antennas.log
+log_cmd check_antennas -report_file $env(REPORTS_DIR)/drt_antennas.log
 
 if { ![design_is_routed] } {
   error "Design has unrouted nets."

@@ -1,155 +1,170 @@
 # ============================================================
 # cts.tcl
-# Run the owner-tier OpenROAD CTS owner-tree stage.
+# Construct the clock tree on the configured owner tier.
+# Input:  3_place.def, 3_place.sdc.
+# Output: 4_0_cts.odb, 4_0_cts.def, 4_0_cts.v, 4_0_cts.sdc.
+# Clock connectivity spans both dies. CTS and DPL use the CTS_LAYER view.
+# CTS_ARGS replaces the generated CTS options. CTS_DPL_ARGS appends DPL
+# options. SKIP_CTS_OWNER_REPAIR=1 skips inverter, clock-net and data repair.
+# PIN3D_CTS_DPL_MAX_DISPLACEMENT sets owner-side DPL limits in microns.
+# CLOCK_NETS gates both the native CTS option and the extra repair pass.
+# CLOCK_INVERTERS and TIMING gate the other two repairs independently.
 # ============================================================
 
-# Core setup
+# 1. Load utilities
 source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
-source $::env(OPENROAD_SCRIPTS_DIR)/handoff_manager.tcl
-
-# Environment directories
-set LOG_DIR       [_get LOG_DIR]
-set RESULTS_DIR   [_get RESULTS_DIR]
-set REPORTS_DIR   [_get REPORTS_DIR]
-set OBJECTS_DIR   [_get OBJECTS_DIR]
-
-# Stage handoff
-set stage_name "cts"
-# Inputs : 3_place.def / 3_place.v / 3_place.sdc
-# Outputs: 4_0_cts.def / 4_0_cts.v / 4_0_cts.sdc / 4_0_cts.odb
-set stage_paths [handoff_stage_paths $stage_name $RESULTS_DIR $OBJECTS_DIR $LOG_DIR]
-handoff_bind_stage_io $stage_paths
-
-proc save_progress {stage_name} {
-  puts "Run 'make gui_${stage_name}.odb' to load progress snapshot"
-  write_db $::env(RESULTS_DIR)/${stage_name}.odb
-  write_sdc -no_timestamp $::env(RESULTS_DIR)/${stage_name}.sdc
-}
-
-# Additional setup
-handoff_log_paths $stage_paths
-utl::set_metrics_stage "cts__{}"
-load_design $DEF_IN $SDC_IN "Starting CTS..."
 source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/placement_opt_utils.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/detailed_placement_utils.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/cts_stage_common.tcl
-set before_report [file join $LOG_DIR "cts.before.nets"]
-set after_report [file join $LOG_DIR "cts.after.nets"]
-set summary_report [file join $LOG_DIR "cts.cross_tier.summary.rpt"]
-set mixed_before_report [file join $LOG_DIR "cts.mixed_fanout.before.nets"]
-set mixed_after_report [file join $LOG_DIR "cts.mixed_fanout.after.nets"]
-set mixed_summary_report [file join $LOG_DIR "cts.mixed_fanout.summary.rpt"]
-set split_before_report [file join $LOG_DIR "cts.split.before.rpt"]
-set split_after_report [file join $LOG_DIR "cts.split.after.rpt"]
-set split_summary_report [file join $LOG_DIR "cts.split.summary.rpt"]
-set attribution_report [file join $LOG_DIR "cts.cross_tier.delta.rpt"]
-set clock_before_report [file join $LOG_DIR "cts.clock.before.nets"]
-set clock_after_report [file join $LOG_DIR "cts.clock.after.nets"]
-set clock_summary_report [file join $LOG_DIR "cts.clock.cross_tier.summary.rpt"]
+source $::env(OPENROAD_SCRIPTS_DIR)/report_metrics.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/stage_image_utils.tcl
+
+# 2. Define stage files and options
+set LOG_DIR     [_get LOG_DIR]
+set RESULTS_DIR [_get RESULTS_DIR]
+set stage_name  cts
+set DEF_IN      [file join $RESULTS_DIR 3_place.def]
+set SDC_IN      [file join $RESULTS_DIR 3_place.sdc]
+set ODB_OUT     [file join $RESULTS_DIR 4_0_cts.odb]
+set DEF_OUT     [file join $RESULTS_DIR 4_0_cts.def]
+set V_OUT       [file join $RESULTS_DIR 4_0_cts.v]
+set SDC_OUT     [file join $RESULTS_DIR 4_0_cts.sdc]
+set IMAGE_OUT   [file join [_get REPORTS_DIR] images 4_0_cts.webp]
+
+# Defaults are visible here. Optional buffer/clustering knobs override native
+# auto-selection. A nonempty CTS_ARGS is the complete replacement list.
+set skip_repair [stage_skip_repair SKIP_CTS_OWNER_REPAIR]
+set skip_inverters [repair_step_skipped SKIP_CTS_OWNER_REPAIR_CLOCK_INVERTERS $skip_repair]
+set skip_clock_nets [repair_step_skipped SKIP_CTS_OWNER_REPAIR_CLOCK_NETS $skip_repair]
+set skip_timing [repair_step_skipped SKIP_CTS_OWNER_REPAIR_TIMING $skip_repair]
+set cts_args [get_env_args CTS_ARGS]
+if {[llength $cts_args] == 0} {
+  set cts_args {-sink_clustering_enable}
+  append_env_var cts_args CTS_BUF_DISTANCE -distance_between_buffers 1
+  append_env_var cts_args CTS_BUF_LIST -buf_list 1
+  append_env_var cts_args CTS_LIB_NAME -library 1
+  append_env_var cts_args CTS_CLUSTER_SIZE -sink_clustering_size 1
+  append_env_var cts_args CTS_CLUSTER_DIAMETER -sink_clustering_max_diameter 1
+  if {!$skip_clock_nets && [legacy_repair_flag OPENROAD_CTS_REPAIR_CLOCK_NETS_IN_CTS 1]} {
+    lappend cts_args -repair_clock_nets
+  }
+} elseif {$skip_clock_nets} {
+  set cts_args [omit_repair_option $cts_args -repair_clock_nets]
+}
+set dpl_limits [_get PIN3D_CTS_DPL_MAX_DISPLACEMENT]
+set dpl_args [concat [pin3d_detailed_placement_args $dpl_limits] [get_env_args CTS_DPL_ARGS]]
+set padding [_get CELL_PAD_IN_SITES_DETAIL_PLACEMENT]
+set repair_clock_inverters_enabled [legacy_repair_flag OPENROAD_CTS_REPAIR_CLOCK_INVERTERS]
+set owner_repair_clock_nets [legacy_repair_flag OPENROAD_CTS_OWNER_REPAIR_CLOCK_NETS]
+
+# 3. Load the full-stack pre-CTS checkpoint.
+utl::set_metrics_stage "cts__{}"
+load_design $DEF_IN $SDC_IN "Starting CTS"
+set block [ord::get_db_block]
+set has_signal_net 0
+foreach net [$block getNets] {
+  if {![$net isSpecial] && [llength [$net getITerms]]} {
+    set has_signal_net 1
+    break
+  }
+}
+if {!$has_signal_net} {
+  error "Missing components or signal nets in $DEF_IN. Export a connected placement DEF."
+}
+set input_locks [pin3d_capture_placement_locks]
 
 set active_tier [or_cts_owner_tier]
 set fixed_tier [or_cts_receive_tier]
-set requested_allow_net [or_cts_requested_allow_net $active_tier]
-set effective_allow_net [or_cts_effective_allow_net $active_tier]
-or_cts_report_stage_banner "owner-tree" $active_tier $fixed_tier $requested_allow_net $effective_allow_net
-or_cts_set_fixed_tier_status $fixed_tier FIRM
-apply_tier_policy $active_tier -fixlib 1 -allow_net $effective_allow_net \
-  -skip_clock_nets 1 -inactive_cell_mask 0
-report_cross_tier_snapshot $before_report -label "cts before"
-report_mixed_fanout_snapshot $mixed_before_report -label "cts before"
-report_split_structure_snapshot $split_before_report -label "cts before"
-report_cross_tier_snapshot $clock_before_report -label "cts clock before" -clock_only 1
+set allow_net [pin3d_resolve_allow_net $active_tier]
+or_cts_report_stage_banner "owner-tree" $active_tier $fixed_tier $allow_net
+set frozen_cells [or_cts_freeze_tier $fixed_tier]
 
-set repair_clock_inverters_enable 0
-if {[info exists ::env(OPENROAD_CTS_REPAIR_CLOCK_INVERTERS)]} {
-  set repair_clock_inverters_enable $::env(OPENROAD_CTS_REPAIR_CLOCK_INVERTERS)
-}
-if {$repair_clock_inverters_enable} {
-  log_cmd repair_clock_inverters
-} else {
-  puts "INFO(OR): OPENROAD_CTS_REPAIR_CLOCK_INVERTERS=0, skipping repair_clock_inverters."
-}
+# 4. Build and optimize the owner-tier clock tree.
+# The temporary masks allow CTS to reconnect clock pins on both dies.
+# Explicit user locks still apply. Use POST_CTS_TCL for locks that should
+# take effect only after the clock pins have been reconnected.
+set failure_checkpoint ""
+try {
+  pin3d_with_tier_view $active_tier {
+    log_cmd apply_tier_policy $active_tier -fixlib 1 -allow_net $allow_net \
+      -skip_clock_nets 1 -inactive_cell_mask 0 -rebuild_rows 1
+    pin3d_restore_placement_locks $input_locks
+    report_cts_metrics cts before
 
-set cts_args [or_cts_common_args]
+    # 4a. Optional inverter repair, then clock-tree construction.
+    if {!$skip_inverters && $repair_clock_inverters_enabled} {
+      log_cmd repair_clock_inverters
+    }
+    log_cmd clock_tree_synthesis {*}$cts_args
 
-log_cmd clock_tree_synthesis {*}$cts_args
+    # 4b. Optional extra clock-net repair and legalization of the new clock cells.
+    log_cmd set_placement_padding -global -left $padding -right $padding
 
-set_placement_padding -global \
-  -left $::env(CELL_PAD_IN_SITES_DETAIL_PLACEMENT) \
-  -right $::env(CELL_PAD_IN_SITES_DETAIL_PLACEMENT)
+    if {!$skip_clock_nets && $owner_repair_clock_nets} {
+      log_cmd repair_clock_nets
+    }
+    set failure_checkpoint [file join $RESULTS_DIR 4_0_cts_error]
+    log_cmd detailed_placement {*}$dpl_args
+    utl::push_metrics_stage "cts__{}__owner_tree"
+    log_cmd estimate_parasitics -placement
+    utl::pop_metrics_stage
+    log_cmd check_placement -verbose
+    set failure_checkpoint ""
 
-set owner_repair_clock_nets 0
-if {[info exists ::env(OPENROAD_CTS_OWNER_REPAIR_CLOCK_NETS)]} {
-  set owner_repair_clock_nets $::env(OPENROAD_CTS_OWNER_REPAIR_CLOCK_NETS)
-}
-if {$owner_repair_clock_nets} {
-  log_cmd repair_clock_nets
-} else {
-  puts "INFO(OR): OPENROAD_CTS_OWNER_REPAIR_CLOCK_NETS=0, skipping extra owner-tree repair_clock_nets."
-}
-set result [catch {pin3d_detailed_placement} msg]
-if {$result != 0} {
-  save_progress 4_0_cts_error
-  puts "Detailed placement failed in CTS owner-tree: $msg"
-  exit $result
-}
-utl::push_metrics_stage "cts__{}__owner_tree"
-estimate_parasitics -placement
-utl::pop_metrics_stage
-set err [catch {check_placement -verbose} err_message]
-if {$err} {
-  puts "WARNING: $err_message"
-}
-# CTS must reconnect clock ITerms on both dies.  Once clock construction is
-# complete, restore the inactive-die lock before data-path repair_timing.
-_apply_inactive_tier_cell_dont_touch $active_tier 0
+    # 4c. Protect the inactive tier only when running data-path repair.
+    if {!$skip_timing} {
+      _apply_inactive_tier_cell_dont_touch $active_tier 0
+      pin3d_restore_placement_locks $input_locks
+      set failure_checkpoint [file join $RESULTS_DIR 4_0_cts_timing_error]
+      repair_timing_helper
 
-set skip_cts_post_repair 0
-if {[info exists ::env(OPENROAD_CTS_OWNER_REPAIR_TIMING)]} {
-  set skip_cts_post_repair $::env(OPENROAD_CTS_OWNER_REPAIR_TIMING)
-}
-if {!$skip_cts_post_repair} {
-  or_cts_repair_timing_with_error_checkpoint 4_0_cts_timing_error
-  set result [catch {pin3d_detailed_placement} msg]
-  if {$result != 0} {
-    save_progress 4_0_cts_error
-    puts "Detailed placement failed in CTS owner-tree repair: $msg"
-    exit $result
+      set failure_checkpoint [file join $RESULTS_DIR 4_0_cts_error]
+      log_cmd detailed_placement {*}$dpl_args
+      log_cmd estimate_parasitics -placement
+      log_cmd check_placement -verbose
+      set failure_checkpoint ""
+    } else {
+      puts "INFO(OR): skipping owner-tree repair_timing by request."
+    }
+
+    # 4d. Restore the inactive tier placement status.
+    or_cts_restore_tier $frozen_cells
+    set frozen_cells {}
+    pin3d_restore_placement_locks $input_locks -release_tier_locks
+    report_cts_metrics cts after
+
+    source_env_var_if_exists POST_CTS_TCL
   }
-  estimate_parasitics -placement
-  set err [catch {check_placement -verbose} err_message]
-  if {$err} {
-    puts "WARNING: $err_message"
+} on error {message options} {
+  or_cts_restore_tier $frozen_cells
+  pin3d_restore_placement_locks $input_locks -release_tier_locks
+  pin3d_clear_macro_halos
+  # The scoped COVER view has been restored. Keep failure DBs full-stack
+  # and retain the original error even if the diagnostic write fails.
+  if {$failure_checkpoint ne ""} {
+    if {[catch {or_cts_save_failure_checkpoint $failure_checkpoint} checkpoint_error]} {
+      puts stderr "WARNING: Could not save $failure_checkpoint: $checkpoint_error"
+    }
   }
-} else {
-  puts "INFO(OR): OPENROAD_CTS_OWNER_REPAIR_TIMING=0, skipping owner-tree repair_timing."
+  return -options $options $message
 }
 
-or_cts_set_fixed_tier_status $fixed_tier PLACED
-
-set split_topology_status [pin3d_validate_and_repair_split_topology \
-  "4_0_cts" $LOG_DIR $RESULTS_DIR 0]
-if {[dict get $split_topology_status violated] > 0} {
-  error "PIN3D split topology validation failed after CTS owner-tree optimization"
+# 5. Publish the full-stack owner-tree checkpoint for the receive tier.
+# The regular QoR report is for the completed full-stack checkpoint.
+if {![env_var_equals SKIP_REPORT_METRICS 1]} {
+  log_cmd estimate_parasitics -placement
+  report_metrics 4 cts false true
 }
-pin3d_metrics_invalidate_cache
-report_cross_tier_transition $summary_report $before_report $after_report -label "cts"
-report_mixed_fanout_transition $mixed_summary_report $mixed_before_report $mixed_after_report -label "cts"
-report_split_structure_transition $split_summary_report $split_before_report $split_after_report -label "cts"
-report_cross_tier_delta_attribution $attribution_report $before_report $after_report -label "cts"
-report_cross_tier_transition $clock_summary_report $clock_before_report $clock_after_report -label "cts clock" -clock_only 1
 
-source_env_var_if_exists POST_CTS_TCL
-source $::env(OPENROAD_SCRIPTS_DIR)/report_metrics.tcl
-report_metrics 4 "cts" false false
+pin3d_clear_macro_halos
+log_cmd write_db $ODB_OUT
+log_cmd write_def $DEF_OUT
+log_cmd write_verilog $V_OUT
+log_cmd write_sdc $SDC_OUT
+pin3d_append_cts_locks $SDC_OUT
 
-handoff_write_stage_outputs $stage_paths \
-  -write_db 1 \
-  -write_def 1 \
-  -write_verilog 1 \
-  -write_sdc 1 \
-  -write_image 1 \
-  -write_manifest 1
+pin3d_save_tier_image $IMAGE_OUT clock $active_tier
 
 exit

@@ -1,4 +1,6 @@
-source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
+if {![llength [info commands log_cmd]]} {
+  source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
+}
 
 proc report_puts { out } {
   upvar 1 when when
@@ -6,6 +8,94 @@ proc report_puts { out } {
   set fileId [open $filename a]
   puts $fileId $out
   close $fileId
+}
+
+# Primary inputs use the operating voltage of the external interface. In the
+# absence of an SDC operating condition, the first library of each corner
+# defines the interface (the bottom library in the 3D platform configs).
+proc _input_net_voltage {scene} {
+  set conditions [sta::operating_conditions max]
+  if {$conditions ne "NULL"} { return [$conditions voltage] }
+
+  set key LIB_FILES_[string toupper $scene]
+  if {![info exists ::env($key)]} {
+    return [[sta::default_operating_conditions] voltage]
+  }
+  set first_lib [file normalize [lindex $::env($key) 0]]
+  foreach lib [get_libs *] {
+    if {[file normalize [get_property $lib filename]] eq $first_lib} {
+      set conditions [$lib default_operating_conditions]
+      if {$conditions ne "NULL"} { return [$conditions voltage] }
+    }
+  }
+  error "Missing input-net operating voltage for $scene in $first_lib"
+}
+
+# OpenSTA sums cell outputs. Add only the segment driven by a primary input.
+# The STA activity tuple starts with transitions/second, including both edges
+# of each clock. The load is the connected pin and wire capacitance in farads.
+proc _input_net_switching_power {scene voltage} {
+  set watts 0.0
+  foreach port [all_inputs] {
+    if {[get_property $port direction] ne "input"} { continue }
+    set pin [sta::get_port_pin $port]
+    set term [$pin term]
+    if {$term eq "NULL"} { continue }
+    set net [$term net]
+    if {$net eq "NULL" || [$net is_power] || [$net is_ground]} { continue }
+    if {[sta::net_driver_pins $net] ne $pin} {
+      puts "WARN(OR): Skipping input [get_full_name $port] without a unique driver"
+      continue
+    }
+    lassign [get_property $port activity] density
+    set cap [$net capacitance $scene max]
+    set watts [expr {$watts + 0.5 * $cap * $voltage * $voltage * $density}]
+  }
+  return $watts
+}
+
+# Use the same unrounded values as report_power_metric. Keep the OpenSTA
+# subtotal visible and publish one input-inclusive Total for all consumers.
+proc report_power_with_inputs {filename} {
+  set original [sta::cmd_scene]
+  set scenes [list $original]
+  if {[env_var_exists_and_non_empty CORNERS]} { set scenes $::env(CORNERS) }
+  set out [open $filename a]
+  try {
+    foreach scene $scenes {
+      # get_property reads activity from the current scene.
+      if {$scene ne [sta::cmd_scene]} { sta::set_cmd_scene $scene }
+      set groups [lassign [sta::design_power $scene] internal switching leakage cells]
+      set voltage [_input_net_voltage $scene]
+      set inputs [_input_net_switching_power $scene $voltage]
+      set total [expr {$cells + $inputs}]
+      set switching [expr {$switching + $inputs}]
+
+      puts $out [format "Corner: %s    Input voltage: %.6g V" $scene $voltage]
+      puts $out [format "%-20s %15s %15s %15s %15s %7s" "Group (W)" Internal Switching Leakage Total Share]
+      # sta::design_power returns four values per group in this order.
+      set labels {Sequential Combinational Clock Macro Pad {Input nets} Total}
+      lappend groups 0 $inputs 0 $inputs $internal $switching $leakage $total
+      foreach group $labels {i s l t} $groups {
+        if {$group eq "Total"} { puts $out [string repeat - 92] }
+        set share [expr {$total > 0 ? 100.0 * $t / $total : 0.0}]
+        puts $out [format "%-20s %15.8e %15.8e %15.8e %15.8e %6.1f%%" $group $i $s $l $t $share]
+      }
+      puts $out [format "OpenSTA cell subtotal (W): %.8e" $cells]
+
+      # The final summary and evaluation JSON use the first reported corner.
+      if {$scene eq [lindex $scenes 0]} {
+        utl::metric_float power__internal__total $internal
+        utl::metric_float power__switching__total $switching
+        utl::metric_float power__leakage__total $leakage
+        utl::metric_float power__input_net__switching $inputs
+        utl::metric_float power__total $total
+      }
+    }
+  } finally {
+    if {[sta::cmd_scene] ne $original} { sta::set_cmd_scene $original }
+    close $out
+  }
 }
 
 proc report_metrics { stage when { include_erc true } { include_clock_skew true } } {
@@ -240,17 +330,7 @@ proc report_metrics { stage when { include_erc true } { include_clock_skew true 
   report_puts "\n=========================================================================="
   report_puts "$when report_power"
   report_puts "--------------------------------------------------------------------------"
-  if { [env_var_exists_and_non_empty CORNERS] } {
-    foreach corner $::env(CORNERS) {
-      report_puts "Corner: $corner"
-      report_power -corner $corner >> $filename
-      report_power_metric -corner $corner
-    }
-    unset corner
-  } else {
-    report_power >> $filename
-    report_power_metric
-  }
+  report_power_with_inputs $filename
 
   # TODO these only work to stdout, whereas we want to append to the $filename
   puts "\n=========================================================================="
@@ -258,4 +338,123 @@ proc report_metrics { stage when { include_erc true } { include_clock_skew true 
   puts "--------------------------------------------------------------------------"
   report_design_area
   report_design_area_metrics
+}
+
+# IO layers become known only after pin placement. "off" means unmeasured.
+proc report_floorplan_metrics {stage} {
+  if {[_pin3d_metric_report_mode] eq "off"} { return }
+  report_cross_tier_snapshot [file join $::env(LOG_DIR) "${stage}.nets"] -label $stage
+}
+
+# Placement diagnostics belong here, not in each die's control script.
+# The default only reports standard metrics after each logical phase.
+# A summary/full debug run also saves phase-level tier topology changes.
+proc report_placement_metrics {phase point} {
+  if {$point eq "after" && ![env_var_equals SKIP_REPORT_METRICS 1]} {
+    estimate_parasitics -placement
+    report_metrics 3 $phase [expr {$phase ni {initial global_place}}] false
+  }
+  report_placement_diagnostics $phase $point [file join $::env(REPORTS_DIR) "3_${phase}"]
+}
+
+# Preserve the old log names for the mixed-flow drivers.
+proc report_legacy_tier_diagnostics {phase point} {
+  report_placement_diagnostics $phase $point [file join $::env(LOG_DIR) $phase] -legacy
+}
+
+proc report_placement_diagnostics {phase point prefix {layout ""}} {
+  set cross "${prefix}.cross_tier"
+  if {$layout eq "-legacy"} { set cross $prefix }
+  set mode [_pin3d_metric_report_mode]
+  if {$mode eq "off"} {
+    return
+  }
+
+  if {$point eq "before"} {
+    report_cross_tier_snapshot ${cross}.before.nets -label "$phase before"
+    report_mixed_fanout_snapshot ${prefix}.mixed_fanout.before.nets -label "$phase before"
+  } else {
+    report_cross_tier_transition ${prefix}.cross_tier.summary.rpt \
+      ${cross}.before.nets ${cross}.after.nets -label $phase
+    report_mixed_fanout_transition ${prefix}.mixed_fanout.summary.rpt \
+      ${prefix}.mixed_fanout.before.nets ${prefix}.mixed_fanout.after.nets -label $phase
+    if {$mode eq "full"} {
+      report_cross_tier_delta_attribution ${prefix}.cross_tier.delta.rpt \
+        ${cross}.before.nets ${cross}.after.nets -label $phase
+    }
+  }
+}
+
+# CTS cross-tier diagnostics are independent of the standard timing report.
+# phase = cts | cts_post; point = before | after.
+proc report_cts_metrics {phase point} {
+  if {$point eq "after"} {
+    pin3d_metrics_invalidate_cache
+  }
+  set mode [_pin3d_metric_report_mode]
+  if {$mode eq "off"} {
+    return
+  }
+
+  set prefix [file join $::env(LOG_DIR) $phase]
+  if {$point eq "before"} {
+    report_cross_tier_snapshot ${prefix}.before.nets -label "$phase before"
+    report_mixed_fanout_snapshot ${prefix}.mixed_fanout.before.nets -label "$phase before"
+    report_cross_tier_snapshot ${prefix}.clock.before.nets -label "$phase clock before" -clock_only 1
+  } else {
+    report_cross_tier_transition ${prefix}.cross_tier.summary.rpt \
+      ${prefix}.before.nets ${prefix}.after.nets -label $phase
+    report_mixed_fanout_transition ${prefix}.mixed_fanout.summary.rpt \
+      ${prefix}.mixed_fanout.before.nets ${prefix}.mixed_fanout.after.nets -label $phase
+    if {$mode eq "full"} {
+      report_cross_tier_delta_attribution ${prefix}.cross_tier.delta.rpt \
+        ${prefix}.before.nets ${prefix}.after.nets -label $phase
+    }
+    report_cross_tier_transition ${prefix}.clock.cross_tier.summary.rpt \
+      ${prefix}.clock.before.nets ${prefix}.clock.after.nets -label "$phase clock" -clock_only 1
+  }
+}
+
+# Detailed routing's cross-tier snapshots are debug reports, not stage IO.
+# Keep their existing names for summary/full runs; default mode is off.
+proc report_detailed_route_metrics {point} {
+  if {$point eq "after"} {
+    pin3d_metrics_invalidate_cache
+  }
+  if {[_pin3d_metric_report_mode] eq "off"} {
+    return
+  }
+
+  set prefix [file join $::env(LOG_DIR) 5_route]
+  foreach {suffix label clock_only} {"" route 0 .clock "route clock" 1} {
+    set root "${prefix}${suffix}"
+    if {$point eq "before"} {
+      report_cross_tier_snapshot ${root}.before.nets -label "$label before" -clock_only $clock_only
+    } else {
+      report_cross_tier_transition ${root}.cross_tier.summary.rpt \
+        ${root}.before.nets ${root}.after.nets -label $label -clock_only $clock_only
+    }
+  }
+}
+
+# Final summaries always include cross-tier counts. Upgrade off to summary
+# for this call only, without changing the workflow's debug report settings.
+proc report_final_cross_tier_metrics {report_path summary_path} {
+  set mode [_pin3d_metric_report_mode]
+  if {$mode eq "off"} {
+    set mode summary
+  }
+  set stats [extract_cross_tier_net_stats $report_path -mode $mode]
+  set brief [_cross_tier_stats_brief $stats]
+  puts "INFO(OR): cross-tier snapshot final mode=$mode $brief"
+  set summary [open $summary_path w]
+  try {
+    puts $summary $brief
+    foreach key {cross_tier_all inter_tier_nets same_tier_io_nets upper_bottom upper_io bottom_io upper_bottom_io unknown} {
+      puts $summary "$key [dict get $stats $key]"
+    }
+  } finally {
+    close $summary
+  }
+  return $stats
 }

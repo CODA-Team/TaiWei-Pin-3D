@@ -26,16 +26,30 @@ set ::env(CTS_ENABLE_PER_FF_RELAY) 0
 source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
 
+# This separate OpenROAD process must use the same repair policy as Phase 3.
+set skip_repair [stage_skip_repair SKIP_CTS_3D_REPAIR]
+set skip_inverters [repair_step_skipped SKIP_CTS_3D_REPAIR_CLOCK_INVERTERS $skip_repair]
+set skip_clock_nets [repair_step_skipped SKIP_CTS_3D_REPAIR_CLOCK_NETS $skip_repair]
+
 # Load design (same as cts_3d.tcl main session)
 if {![info exists ::env(CTS3D_WORK_DIR)] || $::env(CTS3D_WORK_DIR) eq ""} {
   error "Phase 1 requires CTS3D_WORK_DIR"
 }
 file mkdir $::env(CTS3D_WORK_DIR)
+# The parent decides whether both timing graphs are reusable. Invalidate
+# the pair before this child writes anything, even if extraction fails.
+set repair_marker [file join $::env(CTS3D_WORK_DIR) phase1_repair.txt]
+close [open $repair_marker w]
 load_design 3_place.def 3_place.sdc "Phase 1: Loading design for base latency measurement..."
 
 source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/floorplan_utils.tcl
 source $::env(SCRIPTS_3DCTS_DIR)/platform_config.tcl
+
+source $::env(OPENROAD_SCRIPTS_DIR)/tier_view.tcl
+
+# Match the physical view used by the native construction pass.
+pin3d_with_tier_view [or_cts_owner_tier] {
 
 # Set ODB tier from master name suffixes
 
@@ -44,7 +58,7 @@ source $::env(SCRIPTS_3DCTS_DIR)/platform_config.tcl
 puts ">>> \[Phase 1\] Running plain balanced CTS (no pre-computed skew targets, 3-phase flow)"
 
 # Run balanced H-tree CTS (relay=0 forced via env var above)
-repair_clock_inverters
+if {!$skip_inverters} { log_cmd repair_clock_inverters }
 
 # V48c: Dynamic buf_list (same logic as cts_3d.tcl build_buf_list_3d).
 # Prevents NG45 charBuf selection → wrong wireSegmentUnit for ASAP7-majority designs.
@@ -75,10 +89,11 @@ if {$_use_odb && $_bottom_ff > 0} {
 
 set cts_args [list \
   -sink_clustering_enable \
-  -repair_clock_nets \
   -root_buf $::env(CTS_BUF_CELL) \
   -buf_list $buf_list_3d
 ]
+
+if {!$skip_clock_nets} { lappend cts_args -repair_clock_nets }
 
 # V58: Macro designs need -no_insertion_delay in Phase 1 too
 # (prevents LatencyBalancer delay buffer explosion during balanced CTS reference)
@@ -92,7 +107,7 @@ append_env_var cts_args CTS_CLUSTER_SIZE -sink_clustering_size 1
 append_env_var cts_args CTS_CLUSTER_DIAMETER -sink_clustering_max_diameter 1
 
 puts ">>> \[Phase 1\] Running balanced CTS (relay=0)..."
-clock_tree_synthesis_3d {*}$cts_args
+log_cmd clock_tree_synthesis_3d {*}$cts_args
 
 # Estimate parasitics for propagated-clock STA
 estimate_parasitics -placement
@@ -230,20 +245,9 @@ if {[catch {
 set verilog_file "$::env(RESULTS_DIR)/3_place.v"
 set timing_csv   "$::env(CTS3D_WORK_DIR)/pre_cts_ff_timing_graph.csv"
 
-# Skip extraction if CSV already exists and CTS_REUSE_TIMING_GRAPH=1.
-# Place DB unchanged → timing graph identical. Saves ~30min for large designs (IBEX 2M edges).
-set reuse_graph [expr {[info exists ::env(CTS_REUSE_TIMING_GRAPH)] && $::env(CTS_REUSE_TIMING_GRAPH)}]
-if {$reuse_graph && [file exists $timing_csv]} {
-  puts ">>> \[Phase 1\] Reusing existing timing graph: $timing_csv ([file size $timing_csv] bytes)"
-} else {
-  puts ">>> \[Phase 1\] Extracting FF->FF timing graph (propagated clock)..."
-  # ODB+STA-based extraction (handles macro designs, superset of Verilog BFS)
-  if {[catch {dcts::extract_ff_timing_graph_odb $timing_csv} err]} {
-    puts "WARNING: \[Phase 1\] FF timing graph extraction failed: $err"
-  } else {
-    puts ">>> \[Phase 1\] Propagated-clock FF timing graph written to $timing_csv"
-  }
-}
+# Always regenerate both graphs when the parent launches this process.
+puts ">>> \[Phase 1\] Extracting FF->FF timing graph (propagated clock)..."
+dcts::extract_ff_timing_graph_odb $timing_csv
 
 # Re-extract IO timing edges with propagated-clock slacks.
 # PI->FF hold slack already accounts for H-tree latency (lat_j subtracted).
@@ -364,26 +368,18 @@ proc extract_io_timing_edges_phase1a {output_csv {num_paths 10000}} {
 
 # V51_IO: Try C++ exhaustive IO extraction first, Tcl fallback.
 set io_csv "$::env(CTS3D_WORK_DIR)/pre_cts_io_timing_edges.csv"
-set _io_done 0
-if {$reuse_graph && [file exists $io_csv]} {
-  puts ">>> \[Phase 1\] Reusing existing IO timing edges: $io_csv"
-  set _io_done 1
-} else {
-  puts ">>> \[Phase 1\] Extracting IO timing edges (propagated clock)..."
-  # ODB-based IO extraction (exhaustive per-port STA, no Verilog needed)
-  if {[catch {dcts::extract_io_timing_edges_odb $io_csv} err]} {
-    puts ">>> \[Phase 1\] C++ IO extraction not available ($err), using Tcl fallback..."
-    if {[catch {extract_io_timing_edges_phase1a $io_csv} err2]} {
-      puts "WARNING: \[Phase 1\] IO timing edge extraction failed: $err2"
-    } else {
-      set _io_done 1
-    }
-  } else {
-    set _io_done 1
+puts ">>> \[Phase 1\] Extracting IO timing edges (propagated clock)..."
+if {[catch {dcts::extract_io_timing_edges_odb $io_csv} err]} {
+  puts ">>> \[Phase 1\] C++ IO extraction unavailable ($err), using Tcl fallback..."
+  extract_io_timing_edges_phase1a $io_csv
+}
+foreach csv [list $timing_csv $io_csv] {
+  if {![file isfile $csv] || [file size $csv] == 0} {
+    error "Phase 1 did not produce a timing graph at $csv"
   }
 }
-if {$_io_done} {
-  puts ">>> \[Phase 1\] Propagated-clock IO timing edges written to $io_csv"
-}
+set channel [open $repair_marker w]
+try { puts $channel [list $skip_inverters $skip_clock_nets] } finally { close $channel }
 
 puts ">>> \[Phase 1\] Phase 1 complete (V46: propagated-clock timing graphs ready for Phase 2 LP)"
+} ;# end runtime owner view

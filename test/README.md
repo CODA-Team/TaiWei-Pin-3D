@@ -23,6 +23,17 @@ What it does:
 - selects the correct launcher
 - forwards `FLOW_VARIANT`, `USE_FLOW`, and other flow environment variables
 
+### Inspect stage options
+
+```bash
+bash test/common/run_stage.sh asap7_3D review openroad bp_quad ord-show-config
+```
+
+This prints the 2D and 3D case settings, their sources and effective repair
+switches. It leaves all experiment directories untouched. Use [the configuration
+guide](../DOC/openroad_3d_cooptimization_strategy.md#configuration-and-overrides)
+to choose where to set an override.
+
 ### Run one stage only
 
 - `test/common/run_stage.sh <enablement> <flow_variant> <use_flow> <design_nickname> <make_target>`
@@ -112,25 +123,31 @@ bash test/openroad/ORD_3D_NEW_FLOW.sh asap7_3D ORD_CI openroad ibex
 bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D debug_variant openroad swerv_wrapper
 ```
 
-Useful environment variables:
+The launcher uses `config2d.mk` through partitioning and `config.mk` from `ord-pre` onward. Both write into the same experiment directory. A new run clears the selected variant. `run_stage.sh` runs only the requested target. `START_FROM` runs that target and all later stages without cleaning.
 
-- `NUM_CORES`
-- `OUTER_ITERATIONS`
-- `PIN3D_ALLOW_NET_FLOW`
-- `PIN3D_SPLIT_NET_FLOW`
-- `SKIP_2D_PART`
-- `REUSE_2DPART_FROM_VARIANT`
-- `START_FROM`
+```bash
+# Generate one baseline, rerun the 2D optimizer alone, then continue at partitioning.
+bash test/openroad/README.sh
+bash test/common/run_stage.sh nangate45_3D example openroad gcd ord-2d-opt
+START_FROM=ord-tier-partition bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D example openroad gcd
+
+# Use the same partition in a separate run.
+REUSE_2DPART_FROM_VARIANT=example SKIP_GRT_REPAIR=0 \
+  bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D repair openroad gcd
+```
+
+See the [stage and option guide](../DOC/openroad_3d_cooptimization_strategy.md) for `*_ARGS`, IO feedback, image controls and checkpoint requirements. `bash run_ord.sh` lists the available batch jobs. Use `bash run_ord.sh --run-only --tech nangate45_3D --case gcd --jobs 1` to run one OpenROAD case without commercial evaluation. Supply a host list for distributed runs. See `bash run_ord.sh --help` for other options.
 
 ### Allow-net comparison matrix
 
-- `test/openroad/ORD_3D_ALLOW_NET_MATRIX.sh`
+The matrix varies `PIN3D_ALLOW_NET_FLOW` and uses the same partition for both arms. The source variant must exist for every selected case. Use `FLOW_VARIANT_BASE` to select the output prefix. The default experiment uses unsplit IO.
 
-Use this when comparing:
+```bash
+MATRIX_CASES=nangate45_3D:gcd REUSE_2DPART_FROM_VARIANT=example \
+  MODE_MATRIX='allownet:on noallownet:off' bash test/openroad/ORD_3D_ALLOW_NET_MATRIX.sh
+```
 
-- allow-net on vs off
-- split-net on vs off
-- matrix-style OpenROAD experiments on the same design
+The comparison CSV is written to `reports/compare_allow_net/openroad_cmp.csv` by default.
 
 ### OpenROAD GUI reopen
 
@@ -139,11 +156,44 @@ Use this when comparing:
 Examples:
 
 ```bash
-bash test/openroad/ORD_3D_OPEN_GUI.sh asap7_3D ORD_CI ibex ord-route
-bash test/openroad/ORD_3D_OPEN_GUI.sh asap7_3D ORD_CI ibex results/asap7_3D/ibex/ORD_CI/handoffs/route.tcl
+bash test/openroad/ORD_3D_OPEN_GUI.sh asap7_3D ORD_CI ibex ord-route-global
+bash test/openroad/ORD_3D_OPEN_GUI.sh asap7_3D ORD_CI ibex ord-route-detail
 ```
 
-Use this to reopen a stage handoff in the OpenROAD GUI.
+Use this to reopen a stage checkpoint in the OpenROAD GUI. Default 3D stages from floorplan through Final load their files directly. The GUI also accepts older handoff manifests.
+
+## Swerv Wrapper hybrid flow
+
+Load the Cadence tools and configure the OpenROAD installation in `env.sh` or
+the environment. Run from the repository root with a new variant. The script
+reserves its log directory and stops on the first failed stage.
+
+```bash
+NUM_CORES=16 bash experiment_scripts/HYBRID_SWERV.sh swerv_demo_01
+```
+
+For a Slurm cluster, submit from the same directory. Adjust the partition,
+CPU count, memory and time to suit the cluster. The launcher uses
+`SLURM_CPUS_PER_TASK` when set.
+
+```bash
+sbatch -p eda -N 1 -n 1 -c 16 --mem=24G --time=06:00:00 experiment_scripts/HYBRID_SWERV.sh swerv_demo_02
+```
+
+The first five targets use `designs/nangate45_3D/swerv_wrapper/config2d.mk`.
+The remaining stages use `config.mk`. The target list is in
+[HYBRID_SWERV.sh](../experiment_scripts/HYBRID_SWERV.sh). To repeat a single
+stage, use `test/common/run_stage.sh` with the existing variant. To fork an
+existing `3_legalize` checkpoint into a fresh placement/CTS experiment, run
+
+```bash
+bash test/common/run_hybrid.sh nangate45_3D swerv_wrapper swerv_demo_01 swerv_opt_01 cds-design-opt ord-cts ord-cts-post
+```
+
+The full experiment ends in `ord-final`. Check `6_finish.rpt` for both setup
+and hold violations, `5_route_drc_count.txt` for routing DRC and
+`openroad_eval.json` for logical cross-tier nets and physical HB vias. All
+three files are under `reports/nangate45_3D/swerv_wrapper/<variant>/`.
 
 ## Cadence Entry Points
 
@@ -163,15 +213,24 @@ Useful environment variables mirror the OpenROAD launcher:
 - `NUM_CORES`
 - `OUTER_ITERATIONS`
 - `PIN3D_ALLOW_NET_FLOW`
-- `PIN3D_SPLIT_NET_FLOW`
 - `SKIP_2D_PART`
-- `START_FROM`
+- `START_FROM` and `STOP_AFTER` select an inclusive range of Make targets.
+
+Check the resolved options first, then publish the placement checkpoint and switch tools.
+
+```bash
+bash test/common/run_stage.sh nangate45_3D cds_place cadence gcd cds-show-config
+STOP_AFTER=cds-design-opt bash test/commercial/CDS_3D_NEW_FLOW.sh nangate45_3D cds_place cadence gcd
+bash test/common/run_hybrid.sh nangate45_3D gcd cds_place hybrid_cts ord-cts ord-cts-post
+```
+
+Only a fresh start cleans the selected variant. Use a new destination for hybrid runs.
 
 ### Allow-net comparison matrix
 
 - `test/commercial/CDS_3D_ALLOW_NET_MATRIX.sh`
 
-Use this when running Cadence allow-net / split-flow comparisons on the same design.
+Compare Cadence optimization masks on the same design with `MODE_MATRIX="allownet:on noallownet:off"`. Each row uses the final report from its own variant.
 
 ### Cadence GUI reopen
 

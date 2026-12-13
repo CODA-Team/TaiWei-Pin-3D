@@ -1,5 +1,7 @@
 # Known Issues
 
+Some archived runs below used an experimental buffering step after IO. Current flows go directly from IO to macro placement. Regenerate the IO checkpoint from the 3D floorplan before reusing those runs.
+
 ## Cadence Macro Cases Can Crash With OpenROAD-Style Additional Layers
 
 ### Summary
@@ -60,13 +62,12 @@ The same signature appears in both:
 - `cds_ordtech`
 - `cds_ordtech_nosplit`
 
-So this issue is not currently attributed only to split-buffer insertion.
+The crash also occurred with the experimental step disabled.
 
 ### Current Interpretation
 
 The current working interpretation is:
 
-- pure `split_net` is not the primary root cause
 - the main trigger is the Cadence upper placement optimization flow running on
   a macro-containing design under the OpenROAD-style additional-layer setup
 - this likely exposes an Innovus internal bug or unsupported flow combination
@@ -116,7 +117,7 @@ a normal expectation of the route stage.
 - legacy single-stage route:
   - `cds-route`
 - script:
-  - [innovus_3d_route_legacy.tcl](scripts_cadence/innovus_3d_route_legacy.tcl)
+  - [innovus_3d_route.tcl](../scripts_cadence/innovus_3d_route.tcl)
 
 ### Symptom
 
@@ -156,77 +157,6 @@ Prefer either:
 
 Avoid using the legacy postRoute step as the baseline for DRC-sensitive
 comparison until this interaction is better controlled.
-
-## Split-Buffer Tier Selection Can Overload the Expensive Tier in Heterogeneous Designs
-
-### Summary
-
-The old split-net tier selection policy was too narrow for heterogeneous
-upper/bottom technology stacks:
-
-- Cadence previously selected the split-buffer tier mainly by heavier fanout.
-- OpenROAD previously selected the split-buffer tier mainly by opposite-of-driver
-  placement.
-
-Both policies can be wrong in heterogeneous designs. Heavy-fanout-only can push
-many buffers into the physically more expensive or already highly utilized tier,
-for example the 45nm side in an ASAP7/Nangate45 stack. Opposite-of-driver-only is
-more stable, but it ignores utilization stress and can still insert buffers into
-a tier that has little area margin.
-
-### Current Fix
-
-Both Cadence and OpenROAD split-net implementations now use the same lightweight
-cost function:
-
-```text
-score(t) = w_util * util_penalty(t) + w_hbt * hbt_penalty(t) + w_area * buffer_area_penalty(t)
-```
-
-Defaults:
-
-- `u_safe = 0.60`
-- `alpha = 12.0`
-- `w_util = 1.0`
-- `w_hbt = 2.5`
-- `w_area = 400.0`
-- high-util forbid threshold = `0.80`
-- near-tie threshold = `5%`
-
-The utilization term is a single-threshold exponential penalty, so utilization
-above `0.60` is penalized nonlinearly and `0.80+` becomes much more expensive
-than a linear fanout-only rule would imply.
-
-The HBT term uses a proxy named `estimated_extra_hbt`:
-
-- if `buffer_tier != driver_tier`, `estimated_extra_hbt = 1`
-- if `buffer_tier == driver_tier`, `estimated_extra_hbt = retained_opposite_tier_sink_count`
-
-This value is only a split-decision cost proxy. It is not the actual routed HBT
-count and should not be used as a final physical HBT metric.
-
-The area term uses the chosen split buffer master area normalized by the current
-core area:
-
-- `buffer_area_penalty = chosen_buffer_area / core_area`
-
-This intentionally makes the area term more visible on very small designs,
-where a few added buffers can perturb density much more strongly than on large
-designs.
-
-### Remaining Limitations
-
-- Tier utilization is global and approximate; it is computed once per split run
-  from tier-classified instance/master area divided by core area.
-- The new area term is still lightweight; it does not predict final routed
-  congestion or final routed HBT count. It only scores the inserted split
-  buffer area against the current core area.
-- The policy intentionally does not use local bin congestion, routing demand, or
-  routed HBT estimates.
-- Buffer master selection and split verification remain governed by the existing
-  flow rules.
-- This improves split-buffer tier selection quality, but it does not claim to
-  predict final routed HBT count or final DRC behavior.
 
 ## OpenROAD ariane133 Has CTS and Pin-Access Blockers
 
@@ -275,8 +205,6 @@ Current interpretation:
 
 - this is likely a CTS robustness / scaling / placement-legality issue in the
   OpenROAD 3D flow for ariane133
-- it should not be diagnosed as a split-net-only issue without additional
-  evidence
 - the 45nm and mixed-tech cases should not be used as valid final OpenROAD
   ariane133 results until this CTS blocker is fixed
 
@@ -315,5 +243,4 @@ Recommended next steps:
 
 - isolate CTS behavior on the 45nm and heterogeneous ariane133 runs
 - inspect SRAM macro pin-access geometry for the 7nm ariane133 run
-- keep these failures separate from Cadence placement/route issues and from the
-  split-net cost-model tuning work
+- track the Cadence placement and routing failures separately

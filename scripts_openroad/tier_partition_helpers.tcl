@@ -1,120 +1,152 @@
 # ============================================================
 # tier_partition_helpers.tcl
-# Helper/setup section split out from tier_partition.tcl.
+# Shared input checks, HB budget, sweep points and scoring for TritonPart.
+# The stage scripts own checkpoint I/O, solver calls and publication.
 # ============================================================
 proc _ts {} { return [clock format [clock seconds] -format "%Y-%m-%d %H:%M:%S"] }
 
-proc _get {name def} {
-  if {[info exists ::env($name)] && $::env($name) ne ""} { return $::env($name) }
-  return $def
+proc partition_write {path text} {
+  set fh [open $path w]
+  try { puts $fh $text } finally { close $fh }
 }
 
-proc write_kv_file {outfile kv_dict} {
-  set fh [open $outfile w]
-  puts $fh $kv_dict
-  close $fh
-}
-
-proc append_plan_line {var_name line} {
-  upvar 1 $var_name plan_text
-  append plan_text $line "\n"
-}
-
-proc _sum_floats {lst} {
-  set s 0.0
-  foreach x $lst { set s [expr {$s + double($x)}] }
-  return $s
-}
-
-proc _validate_float_list_sum1 {name lst expected_len} {
-  if {[llength $lst] != $expected_len} {
-    utl::error PAR 970 [format "%s must have %d floats (got %d): %s" \
-      $name $expected_len [llength $lst] $lst]
+# Reject non-finite values before they reach a DB query or a solver run.
+proc partition_number {name value} {
+  if {[catch {expr {double($value)}} number] || abs($number) == Inf} {
+    error "$name must be a finite number, got '$value'"
   }
-  foreach x $lst {
-    if {![string is double -strict $x]} {
-      utl::error PAR 971 [format "%s contains non-float: %s (list=%s)" $name $x $lst]
+  return $number
+}
+
+proc partition_integer {name fallback minimum} {
+  set value [_get $name $fallback]
+  if {![string is integer -strict $value] || $value < $minimum} {
+    error "$name must be an integer >= $minimum, got '$value'"
+  }
+  return $value
+}
+
+# One queue entry per balance point. Worker zero also runs the solver.
+proc partition_job_plan {point_count} {
+  set cores [partition_integer NUM_CORES 1 1]
+  set requested [partition_integer PAR_JOBS 2 1]
+  set jobs [expr {min($requested, $point_count, $cores)}]
+  return [dict create jobs $jobs threads_per_job [expr {$cores / $jobs}]]
+}
+
+proc partition_seed {} {
+  set seed [partition_integer PAR_SEED 1 0]
+  if {$seed > 2147483647} { error "PAR_SEED exceeds signed 32-bit integers" }
+  return $seed
+}
+
+proc partition_validate_solver_args {options} {
+  if {[llength $options] % 2} {
+    error "TIER_PARTITION_ARGS expects option/value pairs"
+  }
+  # OpenSTA accepts abbreviations. Keep the plan and the executed command in sync.
+  foreach {key value} $options {
+    if {![string match -* $key]} { error "Expected a TritonPart option, got '$key'" }
+    foreach reserved {-num_parts -balance_constraint -base_balance -seed -solution_file -timing_aware_flag} {
+      if {[string first $key $reserved] == 0} {
+        error "TIER_PARTITION_ARGS cannot override the stage option $reserved"
+      }
     }
-    if {[expr {double($x) <= 0.0}]} {
-      utl::error PAR 972 [format "%s must be > 0 (got %s)" $name $x]
+  }
+}
+
+# The input ODB is 2D. Bond geometry belongs to the destination stack,
+# so read the same effective values as ord-show-config, never the 2D LEF.
+proc partition_hb_geometry {} {
+  set width [partition_number HB_LAYER_WIDTH_UM [_get HB_LAYER_WIDTH_UM 0.5]]
+  set spacing [partition_number HB_LAYER_SPACING_UM [_get HB_LAYER_SPACING_UM 0.5]]
+  set density [partition_number HB_VIA_DENSITY [_get HB_VIA_DENSITY 0.5]]
+  if {$width <= 0 || $spacing < 0} {
+    error "HB_LAYER_WIDTH_UM must be positive and HB_LAYER_SPACING_UM nonnegative"
+  }
+  if {$density < 0 || $density > 1} { error "HB_VIA_DENSITY must be between 0 and 1" }
+  return [dict create partition_tech_file [_get PARTITION_TECH_FILE] \
+    hb_layer [_get HB_CUT_LAYER hb_layer] hb_width_um $width hb_spacing_um $spacing \
+    hb_pitch_um [expr {$width + $spacing}] hb_via_density $density \
+    cuts_per_net [partition_integer CUTS_PER_NET 1 1] tol [partition_integer CUT_TOL 0 0]]
+}
+
+# This area-based upper bound does not model obstructions or routability.
+proc partition_cut_budget {geometry die_area} {
+  if {$die_area <= 0} { error "Expected a positive 2D die area, got $die_area" }
+  set pitch [dict get $geometry hb_pitch_um]
+  set grid [expr {wide(floor($die_area / ($pitch * $pitch)))}]
+  set maximum [expr {wide(floor($grid * [dict get $geometry hb_via_density]))}]
+  set target [expr {$maximum / [dict get $geometry cuts_per_net]}]
+  return [dict merge $geometry [dict create die_area_um2 $die_area grid $grid \
+    max_hb_cuts $maximum target $target]]
+}
+
+proc partition_log_budget {budget} {
+  dict with budget {
+    if {$partition_tech_file eq ""} { set partition_tech_file "external platform or flow defaults" }
+    puts "INFO: Partition defaults=$partition_tech_file"
+    puts [format {INFO %s: HB layer=%s width=%.6gum spacing=%.6gum (pitch=%.6gum) density=%.6g cuts_per_net=%d tol=%d} \
+      [_ts] $hb_layer $hb_width_um $hb_spacing_um $hb_pitch_um $hb_via_density $cuts_per_net $tol]
+    puts [format {STAT %s: grid=%d max_hb_cuts=%d => CUT_NET_BUDGET(target)=%d} \
+      [_ts] $grid $max_hb_cuts $target]
+  }
+}
+
+# Include both endpoints. Candidate filenames and BB solver inputs use six
+# decimal places. Reject collisions before an earlier result can be overwritten.
+proc partition_range {lo hi count} {
+  if {$hi <= $lo || $count < 2} { error "Invalid sweep: $count points from $lo to $hi" }
+  set step [expr {($hi - $lo) / double($count - 1)}]
+  set values {}
+  for {set i 0} {$i < $count - 1} {incr i} {
+    lappend values [expr {$lo + $i * $step}]
+  }
+  lappend values $hi
+  return $values
+}
+
+proc partition_ub_bounds {} {
+  set lo [partition_number PAR_BAL_LO [_get PAR_BAL_LO 1.0]]
+  set hi [partition_number PAR_BAL_HI [_get PAR_BAL_HI 6.0]]
+  if {$lo < 0 || $hi < 0} { error "PAR_BAL_LO and PAR_BAL_HI must be nonnegative" }
+  return [lsort -real [list $lo $hi]]
+}
+
+proc partition_ub_points {lo hi count} {
+  set points {}
+  foreach ub [partition_range $lo $hi $count] {
+    set tag [format "ub%.6f" $ub]
+    if {[dict exists $points $tag]} { error "Duplicate UB point $tag at six decimals" }
+    dict set points $tag [dict create tag $tag ub $ub base_balance {0.500000 0.500000}]
+  }
+  return [dict values $points]
+}
+
+proc partition_bb_points {target lo hi count ub} {
+  if {[llength $target] != 2} { error "PAR_SCALE_FACTOR needs exactly two area fractions" }
+  lassign [lmap v $target { partition_number PAR_SCALE_FACTOR $v }] a b
+  if {$a <= 0 || $b <= 0 || abs($a + $b - 1.0) > 1e-6} {
+    error "PAR_SCALE_FACTOR needs two positive fractions summing to 1"
+  }
+  if {$ub < 0} { error "PAR_BB_UB must be nonnegative" }
+  set points {}
+  foreach delta [partition_range $lo $hi $count] {
+    set x [expr {$a + $delta}]
+    set y [expr {$b - $delta}]
+    set left [format %.6f [expr {$x / ($x + $y)}]]
+    set right [format %.6f [expr {$y / ($x + $y)}]]
+    if {$left <= 0 || $right <= 0} {
+      error "BB delta $delta leaves an empty tier for PAR_SCALE_FACTOR=$target"
     }
+    set tag "bb[string map {. p} $left]"
+    if {[dict exists $points $tag]} { error "Duplicate BB point $tag at six decimals" }
+    dict set points $tag [dict create tag $tag ub $ub base_balance [list $left $right] delta $delta]
   }
-  set s [_sum_floats $lst]
-  if {[expr {abs($s - 1.0) > 1e-6}]} {
-    utl::error PAR 973 [format "%s must sum to 1.0 (got %.9f, list=%s)" $name $s $lst]
-  }
+  return [dict values $points]
 }
 
-proc _clamp01 {x} {
-  if {$x < 0.0} { return 0.0 }
-  if {$x > 1.0} { return 1.0 }
-  return $x
-}
-
-# ------------------------------------------------------------
-# Knobs (override via env)
-# ------------------------------------------------------------
-set ::PAR_BAL_LO_DEFAULT   1.0
-set ::PAR_BAL_HI_DEFAULT   6.0
-set ::PAR_BAL_ITER_DEFAULT 11
-
-set ::PAR_BAL_ITER [expr {int([_get PAR_BAL_ITERATION $::PAR_BAL_ITER_DEFAULT])}]
-if {$::PAR_BAL_ITER < 2} {
-  utl::error PAR 965 "PAR_BAL_ITERATION must be >= 2."
-}
-
-set ::PAR_BAL_LO [expr {double([_get PAR_BAL_LO $::PAR_BAL_LO_DEFAULT])}]
-set ::PAR_BAL_HI [expr {double([_get PAR_BAL_HI $::PAR_BAL_HI_DEFAULT])}]
-if {$::PAR_BAL_HI < $::PAR_BAL_LO} {
-  set tmp $::PAR_BAL_LO
-  set ::PAR_BAL_LO $::PAR_BAL_HI
-  set ::PAR_BAL_HI $tmp
-}
-
-# Deterministic seed
-set ::PAR_FIXED_SEED 1
-
-# hb_layer density-based cut budget knobs
-set ::HB_CUT_LAYER         [_get HB_CUT_LAYER "hb_layer"]
-set ::HB_LAYER_WIDTH_UM    [expr {double([_get HB_LAYER_WIDTH_UM 0.5])}]
-set ::HB_LAYER_SPACING_UM  [expr {double([_get HB_LAYER_SPACING_UM 0.5])}]
-set ::HB_LAYER_RES_OHM     0.02
-set ::HB_VIA_DENSITY       0.5
-set ::CUTS_PER_NET         1
-set ::CUT_TOL              0
-
-set ::IGNORE_NET_NAMES {VDD VSS VPWR VGND TOP_VDD TOP_VSS BOT_VDD BOT_VSS}
-set ::DUMP_CUT_NETS      false
-set ::CUT_NETS_DUMP_FILE "cut_nets.list"
-
-# Mode B pin side for cut evaluation
-set ::PIN_PARTITION_MODE_B [expr {int([_get PIN_PARTITION_MODE_B 0])}]
-if {$::PIN_PARTITION_MODE_B != 0 && $::PIN_PARTITION_MODE_B != 1} {
-  utl::error PAR 967 "PIN_PARTITION_MODE_B must be 0 or 1."
-}
-
-# ------------------------------------------------------------
-# Load design + floorplan
-# ------------------------------------------------------------
-load_design 2_2_floorplan_io.odb 1_synth.sdc "Start Triton Partitioning (N-point sweep)"
-
-# STA parasitics are not persisted in the OpenDB checkpoint. Rebuild them in
-# this process before timing-aware partitioning when IO feedback is enabled.
-# The independent switch permits an RC-matched control without moving its IO.
-if {[_get PIN3D_IO_FEEDBACK 0] || [_get PIN3D_PARTITION_ESTIMATE_RC 0]} {
-  estimate_parasitics -placement
-  puts "IO-FEEDBACK: refreshed placement parasitics before timing-aware partitioning"
-}
-
-set fp_def [file join $::env(RESULTS_DIR) 2_2_floorplan_io.def]
-if {![file exists $fp_def]} {
-  utl::error PAR 961 "Floorplan DEF not found: $fp_def"
-}
-# read_def -floorplan_initialize $fp_def
-
-# ------------------------------------------------------------
-# ODB helpers: die area, dbu
-# ------------------------------------------------------------
+# Die geometry. Preserve polygon area when OpenDB returns coordinates.
 proc _get_dbu {} {
   set db [ord::get_db]
   if {$db eq "NULL"} { utl::error PAR 910 "No db." }
@@ -128,8 +160,6 @@ proc _poly_bbox_area_dbu2 {coords} {
   if {$n < 6 || ($n % 2) != 0} {
     utl::error PAR 912 "Invalid polygon die coords (need even count >= 6): $coords"
   }
-  set minx 1e99; set miny 1e99
-  set maxx -1e99; set maxy -1e99
   set area2 0.0
 
   set x0 [expr {double([lindex $coords 0])}]
@@ -156,46 +186,23 @@ proc _poly_bbox_area_dbu2 {coords} {
   return [list [expr {int($minx)}] [expr {int($miny)}] [expr {int($maxx)}] [expr {int($maxy)}] $area2]
 }
 
-proc _get_die_rect_coords_dbu {die_obj} {
-  if {[llength $die_obj] >= 4} {
-    if {[llength $die_obj] == 4} {
-      set lx [lindex $die_obj 0]; set ly [lindex $die_obj 1]
-      set ux [lindex $die_obj 2]; set uy [lindex $die_obj 3]
-      if {[string is integer -strict $lx] && [string is integer -strict $ly] &&
-          [string is integer -strict $ux] && [string is integer -strict $uy]} {
-        set w [expr {$ux - $lx}]
-        set h [expr {$uy - $ly}]
-        set area2 [expr {2.0 * double($w) * double($h)}]
-        return [list $lx $ly $ux $uy $area2]
-      }
-    }
-    set n [llength $die_obj]
-    if {$n >= 6 && ($n % 2) == 0} {
-      return [_poly_bbox_area_dbu2 $die_obj]
-    }
+proc _get_die_rect_coords_dbu {die} {
+  set n [llength $die]
+  if {$n >= 6 && $n % 2 == 0} { return [_poly_bbox_area_dbu2 $die] }
+  if {$n == 4} {
+    lassign $die lx ly ux uy
+  } elseif {![catch {odb::Rect_xMin $die} lx]} {
+    set ly [odb::Rect_yMin $die]
+    set ux [odb::Rect_xMax $die]
+    set uy [odb::Rect_yMax $die]
+  } elseif {![catch {odb::dbBox_xMin $die} lx]} {
+    set ly [odb::dbBox_yMin $die]
+    set ux [odb::dbBox_xMax $die]
+    set uy [odb::dbBox_yMax $die]
+  } else {
+    error "Unsupported OpenDB die area object"
   }
-
-  if {![catch {odb::Rect_xMin $die_obj} lx] &&
-      ![catch {odb::Rect_yMin $die_obj} ly] &&
-      ![catch {odb::Rect_xMax $die_obj} ux] &&
-      ![catch {odb::Rect_yMax $die_obj} uy]} {
-    set w [expr {$ux - $lx}]
-    set h [expr {$uy - $ly}]
-    set area2 [expr {2.0 * double($w) * double($h)}]
-    return [list $lx $ly $ux $uy $area2]
-  }
-
-  if {![catch {odb::dbBox_xMin $die_obj} lx] &&
-      ![catch {odb::dbBox_yMin $die_obj} ly] &&
-      ![catch {odb::dbBox_xMax $die_obj} ux] &&
-      ![catch {odb::dbBox_yMax $die_obj} uy]} {
-    set w [expr {$ux - $lx}]
-    set h [expr {$uy - $ly}]
-    set area2 [expr {2.0 * double($w) * double($h)}]
-    return [list $lx $ly $ux $uy $area2]
-  }
-
-  utl::error PAR 912 "Unsupported die area object type from dbBlock_getDieArea."
+  return [list $lx $ly $ux $uy [expr {2.0 * ($ux - $lx) * ($uy - $ly)}]]
 }
 
 proc get_die_wh_area_um2 {} {
@@ -210,145 +217,6 @@ proc get_die_wh_area_um2 {} {
   return [list $w_um $h_um $a_um2]
 }
 
-proc estimate_max_hb_cuts_from_pitch {die_area_um2 pitch_x pitch_y density} {
-  if {$pitch_x <= 0.0 || $pitch_y <= 0.0} { utl::error PAR 902 "Invalid pitch (<=0)." }
-  if {$density < 0.0 || $density > 1.0} { utl::error PAR 904 "HB_VIA_DENSITY must be within [0, 1]." }
-  set pitch_a [expr {double($pitch_x) * double($pitch_y)}]
-  set grid_area [expr {int(floor(double($die_area_um2) / $pitch_a))}]
-  if {$grid_area < 0} { set grid_area 0 }
-  set nmax [expr {int(floor(double($density) * double($grid_area)))}]
-  return [list $grid_area $nmax]
-}
-
-# ------------------------------------------------------------
-# CUT(nets) from solution
-# ------------------------------------------------------------
-proc read_solution_part_map_kv {solution_file} {
-  if {![file exists $solution_file]} { utl::error PAR 930 "Solution file not found: $solution_file" }
-  set fh [open $solution_file r]
-  set kv {}
-  while {[gets $fh line] >= 0} {
-    set s [string trim $line]
-    if {$s eq ""} { continue }
-    if {[string match "#*" $s]}  { continue }
-    if {[string match "//*" $s]} { continue }
-    set toks [split $s]
-    if {[llength $toks] < 2} { continue }
-    set name [lindex $toks 0]
-    set pid  [lindex $toks end]
-    if {![string is integer -strict $pid]} { continue }
-    if {$pid != 0 && $pid != 1} { continue }
-    lappend kv $name $pid
-  }
-  close $fh
-  return $kv
-}
-
-proc choose_pin_partition_for_cut {mode base_balance ratio0 ratio1} {
-  if {$mode eq "BB_SWEEP"} {
-    if {$ratio0 > $ratio1} {
-      return 0
-    }
-    if {$ratio1 > $ratio0} {
-      return 1
-    }
-
-    set b0 [expr {double([lindex $base_balance 0])}]
-    set b1 [expr {double([lindex $base_balance 1])}]
-    if {$b0 > $b1} {
-      return 0
-    }
-    if {$b1 > $b0} {
-      return 1
-    }
-    return 0
-  }
-
-  return $::PIN_PARTITION_MODE_B
-}
-
-proc calc_cut_nets_from_solution {solution_file ignore_net_names dump_file pin_partition} {
-  set block [ord::get_db_block]
-  if {$block eq "NULL"} { utl::error PAR 940 "No db block." }
-
-  if {$pin_partition != 0 && $pin_partition != 1} {
-    utl::error PAR 943 [format "Invalid pin_partition: %s" $pin_partition]
-  }
-
-  array set part {}
-  array set part [read_solution_part_map_kv $solution_file]
-
-  set cut_nets 0
-  set cut_names {}
-
-  foreach net [odb::dbBlock_getNets $block] {
-    set nname [odb::dbNet_getName $net]
-    if {[llength $ignore_net_names] > 0 && [lsearch -exact $ignore_net_names $nname] >= 0} {
-      continue
-    }
-
-    set seen0 0
-    set seen1 0
-    set has_mapped_inst 0
-    set has_bterm 0
-
-    foreach iterm [odb::dbNet_getITerms $net] {
-      set inst  [odb::dbITerm_getInst $iterm]
-      set iname [odb::dbInst_getName $inst]
-      if {![info exists part($iname)]} {
-        continue
-      }
-
-      set has_mapped_inst 1
-      set pid $part($iname)
-      if {$pid == 0} {
-        set seen0 1
-      } elseif {$pid == 1} {
-        set seen1 1
-      }
-      if {$seen0 && $seen1} {
-        break
-      }
-    }
-
-    if {![catch {set bterms [odb::dbNet_getBTerms $net]}]} {
-      foreach bterm $bterms {
-        set has_bterm 1
-        break
-      }
-    }
-
-    if {$has_bterm} {
-      if {$pin_partition == 0} {
-        set seen0 1
-      } else {
-        set seen1 1
-      }
-    }
-
-    # Ignore nets that do not involve any mapped internal instance.
-    # Pure port-only nets should not consume the cut budget.
-    if {!$has_mapped_inst} {
-      continue
-    }
-
-    if {$seen0 && $seen1} {
-      incr cut_nets
-      if {$dump_file ne ""} { lappend cut_names $nname }
-    }
-  }
-
-  if {$dump_file ne ""} {
-    set fh [open $dump_file w]
-    foreach n $cut_names { puts $fh $n }
-    close $fh
-  }
-  return $cut_nets
-}
-
-# ------------------------------------------------------------
-# Partition-area balance from solution
-# ------------------------------------------------------------
 proc _inst_area_dbu2 {inst} {
   set master [odb::dbInst_getMaster $inst]
   if {$master eq "NULL"} { return 0.0 }
@@ -357,20 +225,17 @@ proc _inst_area_dbu2 {inst} {
   return [expr {double($w) * double($h)}]
 }
 
-proc calc_part_area_balance_from_solution {solution_file target_base_balance} {
+proc partition_area_balance {parts target_base_balance} {
   set block [ord::get_db_block]
   if {$block eq "NULL"} { utl::error PAR 941 "No db block." }
-
-  array set part {}
-  array set part [read_solution_part_map_kv $solution_file]
 
   set a0 0.0
   set a1 0.0
 
   foreach inst [odb::dbBlock_getInsts $block] {
-    set iname [odb::dbInst_getName $inst]
-    if {![info exists part($iname)]} { continue }
-    set pid $part($iname)
+    set name [::pin3d::normalize_name [odb::dbInst_getName $inst]]
+    if {![dict exists $parts $name]} { continue }
+    set pid [dict get $parts $name]
     set area [_inst_area_dbu2 $inst]
     if {$pid == 0} {
       set a0 [expr {$a0 + $area}]
@@ -398,151 +263,122 @@ proc calc_part_area_balance_from_solution {solution_file target_base_balance} {
     balance_err $balance_err]
 }
 
-# ------------------------------------------------------------
-# Candidate comparison
-#
-# BB_SWEEP:
-#   prefer feasible
-#   among feasible: minimize target_balance_err, then cut, then ub
-#   among infeasible: minimize target_balance_err, then abs_diff, then cut, then ub
-#
-# UB_SWEEP:
-#   prefer feasible
-#   among feasible: minimize cut, then ub
-#   among infeasible: minimize abs_diff, then cut, then ub
-# ------------------------------------------------------------
+# In BB mode the legacy IO side follows the larger realized partition.
+# Break a tie using the requested split, then partition zero.
+proc partition_pin_side {point ratios} {
+  set left [dict get $ratios ratio0]
+  set right [dict get $ratios ratio1]
+  if {$left == $right} { lassign [dict get $point base_balance] left right }
+  return [expr {$right > $left}]
+}
+
+# One traversal scores both IO policies. The multi-seed experiment counts
+# internal cuts only. Each bit in the mask represents one occupied tier.
+proc partition_cut_counts {parts policy {pin_side 0}} {
+  if {$policy ni {internal legacy assigned}} { error "Unknown partition cut policy '$policy'" }
+  if {$pin_side ni {0 1}} { error "Invalid IO partition '$pin_side'" }
+  set block [ord::get_db_block]
+  set internal 0
+  set legacy 0
+  set assigned 0
+  set missing_ports {}
+  foreach net [$block getNets] {
+    if {[$net getSigType] in {POWER GROUND}} { continue }
+    set mask 0
+    foreach iterm [$net getITerms] {
+      set name [[$iterm getInst] getName]
+      if {![dict exists $parts $name]} { set name [::pin3d::normalize_name $name] }
+      if {![dict exists $parts $name]} { continue }
+      set mask [expr {$mask | (1 << [dict get $parts $name])}]
+      if {$mask == 3} { break }
+    }
+    if {$policy eq "internal"} {
+      if {$mask == 3} { incr internal }
+      continue
+    }
+    set ports [$net getBTerms]
+    set legacy_mask $mask
+    if {[llength $ports]} { set legacy_mask [expr {$mask | (1 << $pin_side)}] }
+    foreach port $ports {
+      set name [::pin3d::normalize_name [$port getName]]
+      if {![dict exists $parts $name]} {
+        lappend missing_ports $name
+        continue
+      }
+      set mask [expr {$mask | (1 << [dict get $parts $name])}]
+    }
+    if {$legacy_mask == 3} { incr legacy }
+    if {$mask == 3} { incr assigned }
+  }
+  if {$policy eq "internal"} { return [dict create internal $internal] }
+  if {[llength $missing_ports]} {
+    if {$policy eq "assigned"} {
+      error "Missing port assignments: [lrange $missing_ports 0 7]"
+    }
+    set assigned N/A
+  }
+  return [dict create legacy $legacy assigned $assigned]
+}
+
+proc partition_feasibility {cut budget} {
+  set target [dict get $budget target]
+  return [dict create cut $cut feasible [expr {$cut <= $target + [dict get $budget tol]}] \
+    abs_diff [expr {abs($cut - $target)}]]
+}
+
+# Feasibility wins first. BB then minimizes area error. For infeasible
+# points compare excess next, then cuts and UB. Keep the first exact tie.
 proc candidate_better {cur best mode} {
-  set cfeas [dict get $cur feasible]
-  set bfeas [dict get $best feasible]
+  if {$best eq ""} { return 1 }
+  if {[dict get $cur feasible] != [dict get $best feasible]} {
+    return [dict get $cur feasible]
+  }
+  set keys {}
+  if {$mode eq "BB_SWEEP"} { lappend keys balance_err }
+  if {![dict get $cur feasible]} { lappend keys abs_diff }
+  lappend keys cut ub
+  foreach key $keys {
+    set a [dict get $cur $key]
+    set b [dict get $best $key]
+    if {$a != $b} { return [expr {$a < $b}] }
+  }
+  return 0
+}
 
-  if {$cfeas && !$bfeas} { return 1 }
-  if {!$cfeas && $bfeas} { return 0 }
-
-  if {$mode eq "BB_SWEEP"} {
-    if {$cfeas && $bfeas} {
-      set cbal [dict get $cur balance_err]
-      set bbal [dict get $best balance_err]
-      if {$cbal < $bbal} { return 1 }
-      if {$cbal > $bbal} { return 0 }
-
-      set cc [dict get $cur cut]
-      set bc [dict get $best cut]
-      if {$cc < $bc} { return 1 }
-      if {$cc > $bc} { return 0 }
-
-      set cub [dict get $cur ub]
-      set bub [dict get $best ub]
-      if {$cub < $bub} { return 1 }
-      return 0
-    } else {
-      set cbal [dict get $cur balance_err]
-      set bbal [dict get $best balance_err]
-      if {$cbal < $bbal} { return 1 }
-      if {$cbal > $bbal} { return 0 }
-
-      set cd [dict get $cur abs_diff]
-      set bd [dict get $best abs_diff]
-      if {$cd < $bd} { return 1 }
-      if {$cd > $bd} { return 0 }
-
-      set cc [dict get $cur cut]
-      set bc [dict get $best cut]
-      if {$cc < $bc} { return 1 }
-      if {$cc > $bc} { return 0 }
-
-      set cub [dict get $cur ub]
-      set bub [dict get $best ub]
-      if {$cub < $bub} { return 1 }
-      return 0
-    }
-  } else {
-    if {$cfeas && $bfeas} {
-      set cc [dict get $cur cut]
-      set bc [dict get $best cut]
-      if {$cc < $bc} { return 1 }
-      if {$cc > $bc} { return 0 }
-
-      set cub [dict get $cur ub]
-      set bub [dict get $best ub]
-      if {$cub < $bub} { return 1 }
-      return 0
-    } else {
-      set cd [dict get $cur abs_diff]
-      set bd [dict get $best abs_diff]
-      if {$cd < $bd} { return 1 }
-      if {$cd > $bd} { return 0 }
-
-      set cc [dict get $cur cut]
-      set bc [dict get $best cut]
-      if {$cc < $bc} { return 1 }
-      if {$cc > $bc} { return 0 }
-
-      set cub [dict get $cur ub]
-      set bub [dict get $best ub]
-      if {$cub < $bub} { return 1 }
-      return 0
-    }
+proc partition_log_candidate {candidate budget} {
+  dict with candidate {
+    puts "INFO: policy=$pin_cut_policy legacy_cut=[dict get $cut_counts legacy] assigned_cut=[dict get $cut_counts assigned]"
+    puts [format {INFO %s: STAT tag=%s ub=%.6f base_balance=%s pin_partition=%d target_balance=%s cut=%d target=%d tol=%d feasible=%s abs_diff=%d area_ratio={%.6f %.6f} target_balance_err=%.6f seed=%d} \
+      [_ts] $tag $ub $base_balance $pin_partition $target_balance $cut [dict get $budget target] \
+      [dict get $budget tol] $feasible $abs_diff $ratio0 $ratio1 $balance_err $seed]
   }
 }
 
-# ------------------------------------------------------------
-# TritonPart runner (timing-aware)
-# ------------------------------------------------------------
-proc run_triton_part {solution_file ub seed base_balance} {
-  puts [format {INFO %s: triton_part_design ub=%.6f seed=%d timing_aware=true base_balance=%s pin_constraints=disabled -> %s} \
-    [_ts] $ub $seed $base_balance $solution_file]
-  flush stdout
-
-  triton_part_design \
-    -num_parts 2 \
-    -balance_constraint $ub \
-    -base_balance $base_balance \
-    -seed $seed \
-    -solution_file $solution_file \
-    -timing_aware_flag true
-}
-
-proc evaluate_candidate {point mode target_balance target_cut out_dir} {
-  set ub [dict get $point ub]
-  set base_balance [dict get $point base_balance]
-  set tag [dict get $point tag]
-  set sol [file join $out_dir [format {part.%s.seed%d.txt} $tag $::PAR_FIXED_SEED]]
-
-  run_triton_part $sol $ub $::PAR_FIXED_SEED $base_balance
-
-  set bal_stats [calc_part_area_balance_from_solution $sol $target_balance]
-  set ratio0 [dict get $bal_stats ratio0]
-  set ratio1 [dict get $bal_stats ratio1]
-  set balance_err [dict get $bal_stats balance_err]
-  set pin_partition [choose_pin_partition_for_cut $mode $base_balance $ratio0 $ratio1]
-
-  set dump_file ""
-  if {$::DUMP_CUT_NETS} {
-    set dump_file [file join $out_dir [format {cut_nets.%s.seed%d.list} $tag $::PAR_FIXED_SEED]]
+# Map the winning assignment in the live partition database. A separate
+# technology name keeps tier routing layers out of the original 2D tech.
+proc partition_map_views {solution def_out v_out} {
+  set cell_map_path [file join $::env(MAPPING_PLATFORM_DIR) map.json]
+  set impl [_get PIN3D_VIEW_IMPL tcl]
+  if {$impl eq "python"} {
+    # Retain the explicit file-based baseline for comparison experiments.
+    ::pin3d::warn "Python baseline selected. Only the Tcl mapper localizes tie nets."
+    set stem [file join $::env(RESULTS_DIR) [_get ORD_PARTITION_INPUT 2_3_physical_synth]]
+    exec python3 [file join $::env(OPENROAD_SCRIPTS_DIR) generate_3d_views.py] \
+      --def-in $stem.def --v-in $stem.v --partition $solution --cell-map $cell_map_path \
+      --def-out $def_out --v-out $v_out >@stdout 2>@stderr
+    return [dict create implementation python]
   }
+  if {$impl ni {tcl ""}} { error "Unsupported PIN3D_VIEW_IMPL '$impl'" }
 
-  set cut [calc_cut_nets_from_solution $sol $::IGNORE_NET_NAMES $dump_file $pin_partition]
-  set feasible [expr {$cut <= ($target_cut + $::CUT_TOL)}]
-  set abs_diff [expr {abs($cut - $target_cut)}]
-
-  puts [format {INFO %s: STAT tag=%s ub=%.6f base_balance=%s pin_partition=%d target_balance=%s cut=%d target=%d tol=%d feasible=%s abs_diff=%d area_ratio={%.6f %.6f} target_balance_err=%.6f} \
-    [_ts] $tag $ub $base_balance $pin_partition $target_balance $cut $target_cut $::CUT_TOL $feasible $abs_diff $ratio0 $ratio1 $balance_err]
-  flush stdout
-
-  return [dict create \
-    tag $tag \
-    ub $ub \
-    base_balance $base_balance \
-    target_balance $target_balance \
-    pin_partition $pin_partition \
-    cut $cut \
-    feasible $feasible \
-    abs_diff $abs_diff \
-    ratio0 $ratio0 \
-    ratio1 $ratio1 \
-    balance_err $balance_err \
-    solution_file $sol \
-    mode $mode]
+  set inputs [_get MAPPING_INPUTS]
+  set lefs [lindex $inputs 0]
+  if {[llength $lefs] < 2} { error "Missing 3D technology or cell LEFs for mapping" }
+  log_cmd read_lef -tech -tech_name pin3d [lindex $lefs 0]
+  foreach lef [lrange $lefs 1 end] {
+    log_cmd read_lef -library -tech_name pin3d $lef
+  }
+  set paths [dict create partition_path $solution def_out $def_out v_out $v_out]
+  set parts [::pin3d::parse_partition_file $solution]
+  set cell_map [::pin3d::parse_cell_map $cell_map_path]
+  return [::pin3d::map_and_write $paths $parts $cell_map [lrange $inputs 1 end]]
 }
-
-# ------------------------------------------------------------

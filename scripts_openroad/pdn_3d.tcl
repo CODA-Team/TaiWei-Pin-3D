@@ -1,0 +1,95 @@
+# ============================================================
+# pdn_3d.tcl
+# Generate bottom, then upper PDN using one full-stack database.
+# Input:  2_5_place_macro_bottom.def, 1_synth.sdc.
+# Output: 2_floorplan.def/.v/.sdc; one image after each die.
+# PDN_ONLY_TIER selects both (default), bottom, or upper. Standalone bottom
+# writes 2_6_floorplan_pdn_bottom.def/.v as the standalone upper input.
+# PDN_ARGS extends pdngen. Check, report, reset and ripup modes cannot
+# produce this stage's checkpoint. Platforms supply the grid geometry.
+# ============================================================
+
+# 1. Load utilities
+source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/floorplan_utils.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/tier_view.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/stage_image_utils.tcl
+
+# Use the same option parser as pdngen, including unambiguous prefixes.
+proc validate_pdn_args {args} {
+  sta::parse_key_args "PDN_ARGS" args keys {-failed_via_report} \
+    flags {-skip_trim -dont_add_pins -reset -ripup -report_only -verbose -check_only}
+  sta::check_argc_eq0 "PDN_ARGS" $args
+  foreach mode {-reset -ripup -report_only -check_only} {
+    if {[info exists flags($mode)]} {
+      error "PDN_ARGS cannot include $mode when generating the power grid"
+    }
+  }
+}
+
+# 2. Define stage files and the requested die sequence.
+# In the normal flow no intermediate DEF/Verilog is needed between dies.
+set RESULTS_DIR [_get RESULTS_DIR]
+set IMAGES_DIR  [file join [_get REPORTS_DIR] images]
+set DEF_IN      [file join $RESULTS_DIR 2_5_place_macro_bottom.def]
+set SDC_IN      [file join $RESULTS_DIR 1_synth.sdc]
+set DEF_OUT     [file join $RESULTS_DIR 2_floorplan.def]
+set V_OUT       [file join $RESULTS_DIR 2_floorplan.v]
+set SDC_OUT     [file join $RESULTS_DIR 2_floorplan.sdc]
+set pdn_args    [get_env_args PDN_ARGS]
+validate_pdn_args {*}$pdn_args
+set pdn_tiers   {bottom upper}
+switch -- [_get PDN_ONLY_TIER both] {
+  both {}
+  bottom {
+    set pdn_tiers {bottom}
+    set DEF_OUT [file join $RESULTS_DIR 2_6_floorplan_pdn_bottom.def]
+    set V_OUT   [file join $RESULTS_DIR 2_6_floorplan_pdn_bottom.v]
+    set SDC_OUT $SDC_IN
+  }
+  upper {
+    set pdn_tiers {upper}
+    set DEF_IN [file join $RESULTS_DIR 2_6_floorplan_pdn_bottom.def]
+  }
+  default { error "PDN_ONLY_TIER must be both, bottom or upper" }
+}
+
+# 3. Generate each die's grid, capturing it before switching views.
+load_design $DEF_IN $SDC_IN "Starting 3D PDN generation"
+foreach active_tier $pdn_tiers {
+  set stage_name pdn-${active_tier}
+  puts "\n===== PDN tier: $active_tier ====="
+  pin3d_with_tier_view $active_tier {
+    # Select the site and construct rows once, before the platform defines
+    # the grid and any tapcells. PDN does not optimize the signal netlist.
+    log_cmd apply_tier_policy $active_tier -fixlib 1 -netlist_mask 0 -rebuild_rows 0
+    log_cmd or_rebuild_rows_for_site $::env(PLACE_SITE) $active_tier
+    set pdn_script [_get PDN_TCL_[string toupper $active_tier]]
+    if {$pdn_script eq "" || ![file isfile $pdn_script]} {
+      error "Missing PDN_TCL_[string toupper $active_tier]: $pdn_script"
+    }
+    log_cmd source $pdn_script
+    log_cmd cut_rows
+    log_cmd pdngen {*}$pdn_args
+    if {$active_tier eq "upper" && [env_var_exists_and_non_empty POST_PDN_TCL]} {
+      log_cmd source $::env(POST_PDN_TCL)
+    }
+
+    pin3d_save_stage_image \
+      [file join $IMAGES_DIR "2_6_floorplan_pdn_${active_tier}.webp"] pdn $active_tier
+  }
+  # Clear the generator's domains/grids before the next die. -reset does
+  # not rip up the special wires already written into the database.
+  if {$active_tier eq "bottom" && [llength $pdn_tiers] == 2} {
+    log_cmd pdngen -reset
+  }
+}
+
+# 4. Publish the complete floorplan after restoring the full master view.
+pin3d_clear_macro_halos
+log_cmd write_def $DEF_OUT
+log_cmd write_verilog $V_OUT
+if {$SDC_OUT ne $SDC_IN} { file copy -force $SDC_IN $SDC_OUT }
+exit

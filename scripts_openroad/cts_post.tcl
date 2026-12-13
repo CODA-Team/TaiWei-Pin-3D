@@ -1,132 +1,135 @@
 # ============================================================
 # cts_post.tcl
-# Run the receive-tier OpenROAD post-CTS optimization stage.
+# Repair the receive side of the owner-built clock tree and data timing.
+# Input:  4_0_cts.def, 4_0_cts.sdc.
+# Output: 4_cts.odb, 4_cts.def, 4_cts.v, 4_cts.sdc.
+# Repair the receive tier, opposite CTS_LAYER. CTS_POST_DPL_ARGS appends DPL
+# options. SKIP_CTS_POST_REPAIR=1 skips receive clock-net and data repair.
+# CLOCK_NETS and TIMING can also be skipped separately. Only an enabled
+# timing repair adds a second legalization pass.
+# PIN3D_CTS_POST_DPL_MAX_DISPLACEMENT applies to both passes unless
+# PIN3D_CTS_POST_TIMING_DPL_MAX_DISPLACEMENT overrides the second.
+# No second clock_tree_synthesis call: optimize the existing clock tree.
 # ============================================================
 
-# Core setup
+# 1. Load utilities
 source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
-source $::env(OPENROAD_SCRIPTS_DIR)/handoff_manager.tcl
-
-# Environment directories
-set LOG_DIR       [_get LOG_DIR]
-set RESULTS_DIR   [_get RESULTS_DIR]
-set REPORTS_DIR   [_get REPORTS_DIR]
-set OBJECTS_DIR   [_get OBJECTS_DIR]
-
-# Stage handoff
-set stage_name "cts-post"
-# Inputs : 4_0_cts.def / 4_0_cts.v / 4_0_cts.sdc / 4_0_cts.odb
-# Outputs: 4_cts.def / 4_cts.v / 4_cts.sdc / 4_cts.odb
-set stage_paths [handoff_stage_paths $stage_name $RESULTS_DIR $OBJECTS_DIR $LOG_DIR]
-handoff_bind_stage_io $stage_paths
-
-proc save_progress {stage_name} {
-  puts "Run 'make gui_${stage_name}.odb' to load progress snapshot"
-  write_db $::env(RESULTS_DIR)/${stage_name}.odb
-  write_sdc -no_timestamp $::env(RESULTS_DIR)/${stage_name}.sdc
-}
-
-# Additional setup
-handoff_log_paths $stage_paths
-utl::set_metrics_stage "cts__{}"
-load_design $DEF_IN $SDC_IN "Starting POST CTS..."
 source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/placement_opt_utils.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/detailed_placement_utils.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/cts_stage_common.tcl
-set before_report [file join $LOG_DIR "cts_post.before.nets"]
-set after_report [file join $LOG_DIR "cts_post.after.nets"]
-set summary_report [file join $LOG_DIR "cts_post.cross_tier.summary.rpt"]
-set mixed_before_report [file join $LOG_DIR "cts_post.mixed_fanout.before.nets"]
-set mixed_after_report [file join $LOG_DIR "cts_post.mixed_fanout.after.nets"]
-set mixed_summary_report [file join $LOG_DIR "cts_post.mixed_fanout.summary.rpt"]
-set split_before_report [file join $LOG_DIR "cts_post.split.before.rpt"]
-set split_after_report [file join $LOG_DIR "cts_post.split.after.rpt"]
-set split_summary_report [file join $LOG_DIR "cts_post.split.summary.rpt"]
-set attribution_report [file join $LOG_DIR "cts_post.cross_tier.delta.rpt"]
-set clock_before_report [file join $LOG_DIR "cts_post.clock.before.nets"]
-set clock_after_report [file join $LOG_DIR "cts_post.clock.after.nets"]
-set clock_summary_report [file join $LOG_DIR "cts_post.clock.cross_tier.summary.rpt"]
+source $::env(OPENROAD_SCRIPTS_DIR)/report_metrics.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/stage_image_utils.tcl
+
+# 2. Define stage files and options
+set LOG_DIR     [_get LOG_DIR]
+set RESULTS_DIR [_get RESULTS_DIR]
+set stage_name  cts-post
+set DEF_IN      [file join $RESULTS_DIR 4_0_cts.def]
+set SDC_IN      [file join $RESULTS_DIR 4_0_cts.sdc]
+set ODB_OUT     [file join $RESULTS_DIR 4_cts.odb]
+set DEF_OUT     [file join $RESULTS_DIR 4_cts.def]
+set V_OUT       [file join $RESULTS_DIR 4_cts.v]
+set SDC_OUT     [file join $RESULTS_DIR 4_cts.sdc]
+set IMAGE_OUT   [file join [_get REPORTS_DIR] images 4_cts_post.webp]
+
+set padding [_get CELL_PAD_IN_SITES_DETAIL_PLACEMENT]
+set dpl_extra_args [get_env_args CTS_POST_DPL_ARGS]
+set clock_limits [_get PIN3D_CTS_POST_DPL_MAX_DISPLACEMENT]
+set timing_limits [_get PIN3D_CTS_POST_TIMING_DPL_MAX_DISPLACEMENT $clock_limits]
+set clock_dpl_args [concat [pin3d_detailed_placement_args $clock_limits] $dpl_extra_args]
+set timing_dpl_args [concat [pin3d_detailed_placement_args $timing_limits] $dpl_extra_args]
+set skip_repair [stage_skip_repair SKIP_CTS_POST_REPAIR]
+set skip_clock_nets [repair_step_skipped SKIP_CTS_POST_REPAIR_CLOCK_NETS $skip_repair]
+set skip_timing [repair_step_skipped SKIP_CTS_POST_REPAIR_TIMING $skip_repair]
+
+# 3. Load the owner-tree checkpoint and select the opposite die.
+utl::set_metrics_stage "cts__{}"
+load_design $DEF_IN $SDC_IN "Starting post-CTS optimization"
+set input_locks [pin3d_capture_placement_locks]
 
 set active_tier [or_cts_receive_tier]
 set fixed_tier [or_cts_owner_tier]
-set requested_allow_net [or_cts_requested_allow_net $active_tier]
-set effective_allow_net [or_cts_effective_allow_net $active_tier]
-or_cts_report_stage_banner "receive-opt" $active_tier $fixed_tier $requested_allow_net $effective_allow_net
-or_cts_set_fixed_tier_status $fixed_tier FIRM
-apply_tier_policy $active_tier -fixlib 1 -allow_net $effective_allow_net \
-  -skip_clock_nets 1 -inactive_cell_mask 0
-report_cross_tier_snapshot $before_report -label "cts_post before"
-report_mixed_fanout_snapshot $mixed_before_report -label "cts_post before"
-report_split_structure_snapshot $split_before_report -label "cts_post before"
-report_cross_tier_snapshot $clock_before_report -label "cts_post clock before" -clock_only 1
+set allow_net [pin3d_resolve_allow_net $active_tier]
+or_cts_report_stage_banner "receive-opt" $active_tier $fixed_tier $allow_net
+set frozen_cells [or_cts_freeze_tier $fixed_tier]
 
-utl::push_metrics_stage "cts__{}__pre_repair_timing"
-estimate_parasitics -placement
-utl::pop_metrics_stage
+# 4. Repair the receive tier of the existing tree.
+# Allow both dies' clock ITerms to reconnect while only the receive tier
+# is physically active; restore the inactive-cell mask before data repair.
+set failure_checkpoint ""
+try {
+  pin3d_with_tier_view $active_tier {
+    log_cmd apply_tier_policy $active_tier -fixlib 1 -allow_net $allow_net \
+      -skip_clock_nets 1 -inactive_cell_mask 0 -rebuild_rows 1
+    pin3d_restore_placement_locks $input_locks
+    report_cts_metrics cts_post before
 
-set_placement_padding -global \
-  -left $::env(CELL_PAD_IN_SITES_DETAIL_PLACEMENT) \
-  -right $::env(CELL_PAD_IN_SITES_DETAIL_PLACEMENT)
+    # 4a. Always legalize and check the receive die, even without repair.
+    utl::push_metrics_stage "cts__{}__pre_repair_timing"
+    log_cmd estimate_parasitics -placement
+    utl::pop_metrics_stage
 
-log_cmd repair_clock_nets
-if {[catch {pin3d_detailed_placement} msg options]} {
-  if {[catch {save_progress 4_cts_pre_timing_dpl_error} checkpoint_error]} {
-    puts stderr "WARNING: Could not save pre-timing DPL checkpoint: $checkpoint_error"
+    log_cmd set_placement_padding -global -left $padding -right $padding
+
+    if {!$skip_clock_nets} {
+      log_cmd repair_clock_nets
+    }
+    set failure_checkpoint [file join $RESULTS_DIR 4_cts_pre_timing_dpl_error]
+    log_cmd detailed_placement {*}$clock_dpl_args
+    log_cmd check_placement -verbose
+    set failure_checkpoint ""
+    log_cmd estimate_parasitics -placement
+
+    # 4b. Protect the inactive tier during setup/hold repair.
+    if {!$skip_timing} {
+      _apply_inactive_tier_cell_dont_touch $active_tier 0
+      pin3d_restore_placement_locks $input_locks
+      set failure_checkpoint [file join $RESULTS_DIR 4_cts_post_timing_error]
+      repair_timing_helper
+
+      set failure_checkpoint [file join $RESULTS_DIR 4_cts_error]
+      log_cmd detailed_placement {*}$timing_dpl_args
+      log_cmd check_placement -verbose
+      set failure_checkpoint ""
+    } else {
+      puts "INFO(OR): skipping post-CTS repair_timing by request."
+    }
+
+    # 4c. Restore the owner tier placement status.
+    or_cts_restore_tier $frozen_cells
+    set frozen_cells {}
+    pin3d_restore_placement_locks $input_locks -release_tier_locks
+    report_cts_metrics cts_post after
   }
-  return -options $options $msg
-}
-estimate_parasitics -placement
-
-# repair_clock_nets needs access to clock ITerms on both dies.  Restore the
-# inactive-die lock before allowing data-path repair_timing to run.
-_apply_inactive_tier_cell_dont_touch $active_tier 0
-
-set skip_cts_post_repair 0
-if {[info exists ::env(SKIP_CTS_POST_REPAIR_TIMING)]} {
-  set skip_cts_post_repair $::env(SKIP_CTS_POST_REPAIR_TIMING)
-} elseif {[info exists ::env(SKIP_CTS_REPAIR_TIMING)]} {
-  set skip_cts_post_repair $::env(SKIP_CTS_REPAIR_TIMING)
-}
-if {!$skip_cts_post_repair} {
-  or_cts_repair_timing_with_error_checkpoint 4_cts_post_timing_error
-  set result [catch {pin3d_detailed_placement [_get PIN3D_CTS_POST_TIMING_DPL_MAX_DISPLACEMENT]} msg]
-  if {$result != 0} {
-    save_progress 4_cts_error
-    puts "Detailed placement failed in CTS post: $msg"
-    exit $result
+} on error {message options} {
+  or_cts_restore_tier $frozen_cells
+  pin3d_restore_placement_locks $input_locks -release_tier_locks
+  pin3d_clear_macro_halos
+  # Write diagnostics after the full physical view has been restored.
+  if {$failure_checkpoint ne ""} {
+    if {[catch {or_cts_save_failure_checkpoint $failure_checkpoint} checkpoint_error]} {
+      puts stderr "WARNING: Could not save $failure_checkpoint: $checkpoint_error"
+    }
   }
-  set err [catch {check_placement -verbose} err_message]
-  if {$err} {
-    puts "WARNING: $err_message"
-  }
-} else {
-  puts "INFO(OR): SKIP_CTS_POST_REPAIR_TIMING=$skip_cts_post_repair, skipping post-CTS repair_timing."
+  return -options $options $message
 }
 
-or_cts_set_fixed_tier_status $fixed_tier PLACED
-
-set split_topology_status [pin3d_validate_and_repair_split_topology \
-  "4_1_cts_post" $LOG_DIR $RESULTS_DIR 0]
-if {[dict get $split_topology_status violated] > 0} {
-  error "PIN3D split topology validation failed after CTS receive-tier optimization"
+# 5. Publish the CTS checkpoint for full-stack global routing.
+# The regular QoR report is for the completed full-stack checkpoint.
+if {![env_var_equals SKIP_REPORT_METRICS 1]} {
+  log_cmd estimate_parasitics -placement
+  report_metrics 4 cts_post false true
 }
-pin3d_metrics_invalidate_cache
-report_cross_tier_transition $summary_report $before_report $after_report -label "cts_post"
-report_mixed_fanout_transition $mixed_summary_report $mixed_before_report $mixed_after_report -label "cts_post"
-report_split_structure_transition $split_summary_report $split_before_report $split_after_report -label "cts_post"
-report_cross_tier_delta_attribution $attribution_report $before_report $after_report -label "cts_post"
-report_cross_tier_transition $clock_summary_report $clock_before_report $clock_after_report -label "cts_post clock" -clock_only 1
 
-source $::env(OPENROAD_SCRIPTS_DIR)/report_metrics.tcl
-report_metrics 4 "cts_post" false false
+pin3d_clear_macro_halos
+log_cmd write_db $ODB_OUT
+log_cmd write_def $DEF_OUT
+log_cmd write_verilog $V_OUT
+log_cmd write_sdc $SDC_OUT
+pin3d_append_cts_locks $SDC_OUT
 
-handoff_write_stage_outputs $stage_paths \
-  -write_db 1 \
-  -write_def 1 \
-  -write_verilog 1 \
-  -write_sdc 1 \
-  -write_image 1 \
-  -write_manifest 1
+pin3d_save_tier_image $IMAGE_OUT clock $active_tier
 
 exit

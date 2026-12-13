@@ -92,35 +92,40 @@ def test_cadence_tier_policy_selects_active_tie_cells():
         )
 
 
-def test_cadence_place_common_repairs_tie_cells():
-    place_common = read("scripts_cadence/place_common.tcl")
+def test_cadence_tie_repair_commands():
+    tie_cells = read("scripts_cadence/tie_cells.tcl")
 
-    require("proc pc::repair_tie_cells" in place_common, "place_common must define a tie repair helper")
-    require("setTieHiLoMode" in place_common, "tie repair helper must configure Innovus tie mode")
-    require("addTieHiLo" in place_common, "tie repair helper must insert tie cells")
+    require("proc pc::repair_tie_cells" in tie_cells, "tie_cells must define a tie repair helper")
+    require("setTieHiLoMode" in tie_cells, "tie repair helper must configure Innovus tie mode")
+    require("addTieHiLo" in tie_cells, "tie repair helper must insert tie cells")
+    for entry in ("innovus_3d_global_place", "innovus_3d_design_opt", "innovus_2d_flow"):
+        require(
+            "pc::repair_tie_cells" in read(f"scripts_cadence/{entry}.tcl"),
+            f"{entry} must dispatch tie repair from its placement flow",
+        )
     require(
-        place_common.count("pc::repair_tie_cells") >= 4,
-        "tie repair must be called from setup and post placement optimization stages",
+        "pc::repair_tie_cells" not in read("scripts_cadence/innovus_2d_opt.tcl"),
+        "the partition input must defer tier-specific tie repair",
     )
 
 
 def test_cadence_tie_pg_reconnect_filters_null_handles_and_missing_nets():
-    place_common = read("scripts_cadence/place_common.tcl")
+    tie_cells = read("scripts_cadence/tie_cells.tcl")
 
     require(
-        "proc pc::_valid_db_ptr" in place_common,
+        "proc pc::_valid_db_ptr" in tie_cells,
         "tie PG reconnect must have a helper that rejects Innovus null handles",
     )
     require(
-        'eq "0x0"' in place_common,
+        'eq "0x0"' in tie_cells,
         "tie PG reconnect must explicitly reject Innovus 0x0 handles",
     )
     require(
-        "proc pc::_db_net_exists" in place_common,
+        "proc pc::_db_net_exists" in tie_cells,
         "tie PG reconnect must check that PG nets exist before globalNetConnect",
     )
     require(
-        "skip tie PG reconnect" in place_common,
+        "skip tie PG reconnect" in tie_cells,
         "tie PG reconnect should log an explicit skip when PG nets are unavailable",
     )
 
@@ -128,7 +133,7 @@ def test_cadence_tie_pg_reconnect_filters_null_handles_and_missing_nets():
 def test_cadence_tie_pg_reconnect_runtime_guards():
     run_tcl(
         r"""
-        source scripts_cadence/place_common.tcl
+        source scripts_cadence/tie_cells.tcl
         proc dbGet {query} {
           switch -- $query {
             inst0.term.name { return 0x0 }
@@ -145,7 +150,7 @@ def test_cadence_tie_pg_reconnect_runtime_guards():
 
     run_tcl(
         r"""
-        source scripts_cadence/place_common.tcl
+        source scripts_cadence/tie_cells.tcl
         proc dbGet {query} {
           switch -- $query {
             inst0.name { return {{U0/CK}} }
@@ -161,7 +166,7 @@ def test_cadence_tie_pg_reconnect_runtime_guards():
 
     run_tcl(
         r"""
-        source scripts_cadence/place_common.tcl
+        source scripts_cadence/tie_cells.tcl
         set ::calls {}
         proc dbGet {args} {
           set query [lindex $args 0]
@@ -190,7 +195,7 @@ def test_cadence_tie_pg_reconnect_runtime_guards():
 
     run_tcl(
         r"""
-        source scripts_cadence/place_common.tcl
+        source scripts_cadence/tie_cells.tcl
         set ::calls {}
         proc dbGet {args} {
           set query [lindex $args 0]
@@ -232,7 +237,7 @@ def main():
     tests = [
         test_asap7_nangate45_bottom_tie_polarity,
         test_cadence_tier_policy_selects_active_tie_cells,
-        test_cadence_place_common_repairs_tie_cells,
+        test_cadence_tie_repair_commands,
         test_cadence_tie_pg_reconnect_filters_null_handles_and_missing_nets,
         test_cadence_tie_pg_reconnect_runtime_guards,
     ]

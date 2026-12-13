@@ -21,16 +21,51 @@ export SCRIPTS_3DCTS_DIR    ?= $(FLOW_HOME)/scripts_3dcts
 export SCRIPTS_3DDP_DIR     ?= $(FLOW_HOME)/scripts_3ddp
 export UTILS_DIR            ?= $(FLOW_HOME)/util
 
-# ---------------- Design config ----------------
-# DESIGN_CONFIG ?= ./designs/nangate45_3D/gcd/config.mk
+# ---------------- Configuration precedence ----------------
+# Use export NAME ?= value for tuning. Command line > environment > design >
+# platform > common defaults. Keep identity and input paths in the design.
+ifneq (,$(filter ord-%,$(MAKECMDGOALS)))
+  ifneq (,$(filter cds-%,$(MAKECMDGOALS)))
+    ifeq (,$(strip $(USE_FLOW)))
+      $(error Set USE_FLOW explicitly for a mix of ord-* and cds-* targets)
+    endif
+  endif
+  export USE_FLOW ?= openroad
+else ifneq (,$(filter cds-%,$(MAKECMDGOALS)))
+  export USE_FLOW ?= cadence
+endif
+
+ifneq (,$(filter ord-show-config cds-show-config,$(MAKECMDGOALS)))
+  ifeq (,$(strip $(DESIGN_CONFIG)))
+    $(error Set DESIGN_CONFIG=designs/<platform>/<case>/config.mk or config2d.mk)
+  endif
+  config_before_design := $(.VARIABLES)
+endif
+
 include $(DESIGN_CONFIG)
 
-# Preserve the generic route setting unless a design defines a 3D-CTS override.
+ifneq (,$(filter ord-show-config cds-show-config,$(MAKECMDGOALS)))
+  # Automatic variables include %D and %F. Treat their names literally,
+  # otherwise filter-out also drops settings like TECH_LEF and PAR_BAL_REF.
+  export CONFIG_DESIGN_KEYS := $(filter-out $(subst %,\%,$(config_before_design)),$(.VARIABLES))
+endif
+
+# Explicit legacy experiments may replace a case default. Leave the canonical
+# switch empty for Tcl to parse the legacy boolean. A caller's SKIP_GRT_REPAIR
+# always wins. Keep the native 3D-CTS override local to its route target.
 export CTS3D_SKIP_INCREMENTAL_REPAIR ?= $(SKIP_INCREMENTAL_REPAIR)
+ifeq ($(origin SKIP_GRT_REPAIR),file)
+  ifneq (,$(strip $(SKIP_INCREMENTAL_REPAIR)))
+    SKIP_GRT_REPAIR :=
+  endif
+  ifneq (,$(strip $(CTS3D_SKIP_INCREMENTAL_REPAIR)))
+    ord-route-3d-cts: export SKIP_GRT_REPAIR :=
+  endif
+endif
 
 # ---------------- Platform names ----------------
-export 2D_PLATFORM ?= $(PLATFORM)
-export 3D_PLATFORM ?= $(PLATFORM)_3D
+export 2D_PLATFORM ?= $(patsubst %_3D,%,$(PLATFORM))
+export 3D_PLATFORM ?= $(2D_PLATFORM)_3D
 export 2D_PLATFORM_DIR ?= $(PLATFORM_HOME)/$(2D_PLATFORM)
 export 3D_PLATFORM_DIR ?= $(PLATFORM_HOME)/$(3D_PLATFORM)
 
@@ -54,13 +89,98 @@ ifeq ($(MAKELEVEL),0)
 $(info [INFO][FLOW] Using platform directory $(PLATFORM_DIR))
 endif
 
+ifneq (,$(filter ord-show-config cds-show-config,$(MAKECMDGOALS)))
+  config_before_platform := $(.VARIABLES)
+endif
 include $(PLATFORM_DIR)/config.mk
+# Partition the 2D database with the destination stack's bond geometry.
+# Never include the other dimension's full config.mk in this Make process.
+PARTITION_TECH_FILE := $(wildcard $(3D_PLATFORM_DIR)/partition.mk)
+ifneq ($(PARTITION_TECH_FILE),)
+  include $(PARTITION_TECH_FILE)
+endif
+export PARTITION_TECH_FILE
+
+ifneq (,$(filter ord-show-config cds-show-config,$(MAKECMDGOALS)))
+  export CONFIG_PLATFORM_KEYS := $(filter-out $(subst %,\%,$(config_before_platform)),$(.VARIABLES))
+  # Capture caller overrides before adding any platform route options.
+  export CONFIG_COMMAND_KEYS := $(foreach v,$(.VARIABLES),$(if $(filter command,$(origin $(v))),$(v)))
+  export CONFIG_ENV_KEYS := $(foreach v,$(.VARIABLES),$(if $(filter environment,$(origin $(v))),$(v)))
+endif
+
+# ---------------- Shared flow defaults ----------------
+# Explicit NUM_CORES and case settings precede the launcher fallback.
+# Direct Make runs without env.sh retain their historical 32 threads.
+export NUM_CORES ?= $(or $(FLOW_DEFAULT_NUM_CORES),32)
+export GEN_EFF ?= medium
+export MAP_EFF ?= high
+# The physical node stays in PROCESS. A LEF-only RC corner uses the
+# legacy Innovus process setting for extraction, never for verification.
+export CDS_RC_MODE ?= qrc
+export CDS_PROCESS_NODE ?= $(if $(filter lef,$(CDS_RC_MODE)),45,$(PROCESS))
+export CDS_DRC_NODE ?= $(if $(filter 7,$(PROCESS)),N7,unspecified)
+export CDS_GENERATE_VIAS ?= 1
+export CORE_ASPECT_RATIO ?= $(or $(ASPECT_RATIO),1.0)
+export DETAILED_ROUTE_END_ITERATION ?= 20
+ifneq (,$(filter %_3D,$(PLATFORM)))
+  export PIN3D_INACTIVE_TIER_DONT_TOUCH ?= 1
+  export TNS_END_PERCENT ?= 100
+  export SKIP_GATE_CLONING ?= 0
+  # DesignOpt groups high-fanout port loads separately on each tier.
+  export PIN3D_LOCAL_TREE_ENABLE ?= 1
+  export PIN3D_LOCAL_TREE_MIN_FANOUT ?= 32
+  export PIN3D_PORT_ROOT_MIN_FANOUT ?= $(PIN3D_LOCAL_TREE_MIN_FANOUT)
+  export PIN3D_LOCAL_TREE_BRANCH_FACTOR ?= 32
+  export PIN3D_LOCAL_TREE_FANOUT_PER_DRIVE ?= 24
+endif
+
+# Tier partition. The default sweep varies imbalance. PAR_SCALE_FACTOR
+# selects a sweep of target area ratios using the BB parameters instead.
+export PAR_BAL_ITERATION ?= 11
+export PAR_BAL_LO ?= 1.0
+export PAR_BAL_HI ?= 6.0
+export PAR_SCALE_FACTOR
+export PAR_BB_DELTA_LO ?= 0.01
+export PAR_BB_DELTA_HI ?= 0.06
+export PAR_BB_UB ?= 1.0
+export PIN_PARTITION_MODE_B ?= 0
+export TIER_PARTITION_ARGS ?=
+# One solve per balance point. PAR_JOBS includes the coordinator.
+export PAR_JOBS ?= 2
+export PAR_SEED
+# Only the dedicated ord-test-partition experiment repeats seeds.
+export PAR_FIXED_SEED PAR_SEEDS_PER_POINT PAR_BAL_REF PAR_BAL_HALFSPAN PAR_LOG_ONLY
+export HB_CUT_LAYER ?= hb_layer
+# Compatibility defaults for external platforms without partition.mk.
+export HB_LAYER_WIDTH_UM ?= 0.5
+export HB_LAYER_SPACING_UM ?= 0.5
+export HB_VIA_DENSITY ?= 0.5
+export CUTS_PER_NET ?= 1
+export CUT_TOL ?= 0
+
+# GLOBAL_ROUTE_ARGS replaces the flow defaults. A platform grid still applies
+# to command-line overrides unless the caller selected a grid explicitly.
+export GLOBAL_ROUTE_ARGS ?= -verbose -congestion_iterations 30
+ifneq (,$(strip $(PLATFORM_GCELL_SIZE_UM)))
+  ifeq (,$(filter -gcell_size,$(GLOBAL_ROUTE_ARGS)))
+    override export GLOBAL_ROUTE_ARGS := $(GLOBAL_ROUTE_ARGS) -gcell_size $(PLATFORM_GCELL_SIZE_UM)
+    ord-show-config: private export CONFIG_GRID_FROM_PLATFORM := 1
+  endif
+endif
 
 # ---------------- Work dirs ----------------
 export DESIGN_NICKNAME ?= $(DESIGN_NAME)
 # can be openroad / cadence / hybrid
 export FLOW_VARIANT    ?= base
 export PIN3D_VIEW_IMPL ?= tcl
+# The partitioner and both mapping implementations must use the same netlist.
+# Both standard flows partition the post-optimization checkpoint.
+export ORD_PARTITION_INPUT ?= 2_3_physical_synth
+export PIN3D_PARTITION_IO_POLICY ?= legacy
+export PIN3D_IO_FEEDBACK ?= 0
+export PIN3D_PARTITION_ESTIMATE_RC ?= 0
+# Batch OpenROAD stage snapshots; use 1 to skip all new stage images.
+export SKIP_STAGE_IMAGES ?= 0
 # 3D frontend targets load config2d.mk but publish into the 3D experiment tree.
 export WORK_PLATFORM   ?= $(if $(filter cds-coarse-synth cds-coarse-partition ord-coarse-partition cds-per-tier-synth cds-3dsyn-handoff ord-3dsyn-handoff,$(MAKECMDGOALS)),$(3D_PLATFORM),$(PLATFORM))
 
@@ -79,62 +199,81 @@ ifeq (, $(strip $(TIME_TEST)))
   TIME_CMD = /usr/bin/time
 endif
 
-# Detect CPU core count (portable fallbacks)
-ifndef NUM_CORES
-	NPROC := $(shell nproc 2>/dev/null)
-
-	ifeq (, $(strip $(NPROC)))
-		# Linux (generic)
-		NPROC := $(shell grep -c ^processor /proc/cpuinfo 2>/dev/null)
-	endif
-	ifeq (, $(strip $(NPROC)))
-		# BSD / macOS
-		NPROC := $(shell sysctl -n hw.ncpu 2>/dev/null)
-	endif
-	ifeq (, $(strip $(NPROC)))
-		# Fallback
-		NPROC := 1
-	endif
-endif
-export NUM_CORES
-
 # ---------------- Tools ----------------
 # OpenROAD toolchain
-export OPENROAD_EXE ?= $(shell which openroad)
-export YOSYS_EXE    ?= $(shell which yosys)
-export STA_EXE      ?= $(shell which sta)
-export PYTHON_EXE   ?= $(shell which python3)
+export OPENROAD_EXE ?= $(shell command -v openroad)
+export YOSYS_EXE    ?= $(shell command -v yosys)
+export STA_EXE      ?= $(shell command -v sta)
+export PYTHON_EXE   ?= $(shell command -v python3)
 export EXTRACT_EVAL_METRICS_PY ?= $(UTILS_DIR)/extract_eval_metrics.py
 
 OPENROAD_ARGS = -no_init -threads ${NUM_CORES} -exit
-OPENROAD_CMD  = $(OPENROAD_EXE) $(OPENROAD_ARGS)
+override OPENROAD_CMD = $(OPENROAD_EXE) $(OPENROAD_ARGS)
 YOSYS_FLAGS  += -v 3
 export YOSYS_FLAGS
 
 # Cadence toolchain
-export GENUS_EXE   ?= $(shell which genus)
-export INNOVUS_EXE ?= $(shell which innovus)
+export GENUS_EXE   ?= $(shell command -v genus)
+export INNOVUS_EXE ?= $(shell command -v innovus)
 
 GENUS_CMD   = $(GENUS_EXE)
 INNOVUS_CMD = $(INNOVUS_EXE) -64 -abort_on_error
 export OPEN_GUI ?= 0
-override OPENROAD_CMD = $(OPENROAD_EXE) $(OPENROAD_ARGS)
 
 # ---------------- Helpers ----------------
 define _mkstdirs
-	mkdir -p $(RESULTS_DIR) $(LOG_DIR) $(REPORTS_DIR) $(OBJECTS_DIR)
+	mkdir -p -- "$(RESULTS_DIR)" "$(LOG_DIR)" "$(REPORTS_DIR)" "$(OBJECTS_DIR)"
+endef
+
+# Placement and CTS export portable checkpoints. Block consumers while
+# a producer runs, including any older downstream checkpoint from this variant.
+define _require_checkpoint
+	@test ! -e "$(RESULTS_DIR)/$(1).incomplete" || { echo "[ERROR] $@ needs a complete $(1) checkpoint" >&2; exit 1; }
+endef
+
+define _start_checkpoint
+	$(call _require_checkpoint,$(1))
+	@touch "$(RESULTS_DIR)/$(2).incomplete"
+	@for stem in $(3); do \
+	  if [[ -e "$(RESULTS_DIR)/$$stem.def" || -e "$(RESULTS_DIR)/$$stem.odb" ]]; then \
+	    touch "$(RESULTS_DIR)/$$stem.incomplete" || exit 1; \
+	  fi; \
+	done
+endef
+
+# The Tcl completion line also catches an early exit with a zero process status.
+define _finish_cds_checkpoint
+	@grep -Fxq '$(3) $(1)' "$(LOG_DIR)/$(2).log" || { echo "[ERROR][CDS] $@ did not publish $(1)" >&2; exit 1; }
+	@rm -f -- "$(RESULTS_DIR)/$(1).incomplete"
 endef
 
 # Unified log runner:
 # - write to a temporary log first
 # - atomically replace the final log with mv
 # - preserve the real command exit status under pipefail + tee
+# Innovus can print **ERROR and still exit successfully (e.g. an off-grid DEF).
+# A publisher can clear its marker before the final process status or log
+# is known. Keep a failed checkpoint blocked on a later START_FROM retry.
+cds-synth:     private cds_checkpoint := 1_synth
+cds-floorplan: private cds_checkpoint := 2_1_floorplan
+cds-io:        private cds_checkpoint := 2_2_floorplan_io
+cds-2d-opt:    private cds_checkpoint := 2_3_physical_synth
+cds-route:     private cds_checkpoint := 5_route
+
 define _run_with_tmp_log
 	@tmp_log="$(1).tmp"; \
 	rm -f "$$tmp_log"; \
 	{ $(2); } 2>&1 | tee "$$tmp_log"; \
-	cmd_status=$${PIPESTATUS[0]}; \
-	mv -f "$$tmp_log" "$(1)"; \
+	statuses=("$${PIPESTATUS[@]}"); \
+	cmd_status=$${statuses[0]}; \
+	if (( cmd_status == 0 )); then cmd_status=$${statuses[1]}; fi; \
+	mv -f "$$tmp_log" "$(1)" || cmd_status=1; \
+	if [[ "$@" == cds-* && "$$cmd_status" == 0 ]] && grep -Eq '^\*\*ERROR(:|[[:space:]])' "$(1)"; then \
+	  echo "[ERROR][CDS] $@ logged a tool error. See $(1)" >&2; cmd_status=1; \
+	fi; \
+	if [[ "$$cmd_status" != 0 && -n "$(cds_checkpoint)" ]]; then \
+	  touch "$(RESULTS_DIR)/$(cds_checkpoint).incomplete"; \
+	fi; \
 	exit $$cmd_status
 endef
 
@@ -157,7 +296,6 @@ export DONT_USE_SC_LIB ?= $(firstword $(DONT_USE_LIBS))
 # Fallbacks: if LIB_DIR / LEF_DIR are not provided by platform config, infer them safely.
 export LIB_DIR ?= $(firstword $(sort $(dir $(LIB_FILES))))
 export LEF_DIR ?= $(dir $(TECH_LEF))
-ALLOW_NET_TAG := $(if $(strip $(TIER_ALLOW_NET)),.$(TIER_ALLOW_NET),)
 
 .SECONDEXPANSION:
 $(DONT_USE_LIBS): $$(filter %$$(@F) %$$(@F).gz,$(LIB_FILES))
@@ -183,16 +321,10 @@ export RESYNTH_AREA_RECOVER ?= 0
 export RESYNTH_TIMING_RECOVER ?= 0
 export ABC_AREA ?= 0
 
-# Global synthesis args
-# export SYNTH_ARGS ?= -flatten
+# Optional argument lists. Leave unset to use each stage's native defaults.
+export SYNTH_ARGS PLACE_PINS_ARGS RTLMP_ARGS CTS_ARGS DETAILED_ROUTE_ARGS
 
-# Global floorplan args
-export PLACE_PINS_ARGS
-
-export GPL_TIMING_DRIVEN ?= 1
-export GPL_ROUTABILITY_DRIVEN ?= 1
-
-export ENABLE_DPO ?= 1
+# Displacement defaults for the standalone native 3D detailed placer.
 export DPO_MAX_DISPLACEMENT ?= 5 1
 export DP_3D_MAX_DISPLACEMENT ?= $(DPO_MAX_DISPLACEMENT)
 export DP_3D_MARGIN ?= $(CORE_MARGIN)
@@ -207,15 +339,50 @@ else ifeq ($(CTS_LAYER),bottom)
   export COVER_LAYER ?= upper
 endif
 
-# 3D flow config consolidation:
-# Keep only config2d.mk + config.mk, and derive cover LEF variants at runtime.
+# Both tools follow the active tier by default. TIER_ALLOW_NET overrides
+# the net class per experiment. PIN3D_ALLOW_NET_FLOW=off forces all.
 export OUTER_ITERATIONS ?= 1
+export PIN3D_ALLOW_NET_FLOW TIER_ALLOW_NET PIN3D_METRIC_REPORT_MODE
+
+# Tcl lists of extra options for the default OpenROAD stages.
+export PDN_ARGS                ?=
+export INITIAL_PLACE_ARGS      ?=
+export GLOBAL_PLACE_ARGS       ?=
+export LEGALIZE_ARGS           ?=
+export DESIGN_OPT_IMPROVE_ARGS ?=
+export DESIGN_OPT_DPL_ARGS     ?=
+export REPAIR_DESIGN_ARGS      ?=
+export CTS_DPL_ARGS            ?=
+export CTS_POST_DPL_ARGS       ?=
+export RCX_ARGS                ?=
+
+# Stage-local repair switches. Leave unset for the existing design defaults.
+# Tcl checks 0/1 and logs the effective setting before running each stage.
+export SKIP_FLOORPLAN_REPAIR SKIP_FLOORPLAN_REPAIR_DESIGN SKIP_FLOORPLAN_REPAIR_TIMING
+export SKIP_2D_OPT_REPAIR SKIP_2D_OPT_REPAIR_DESIGN SKIP_2D_OPT_REPAIR_TIMING SKIP_2D_OPT_REPAIR_TIE_FANOUT
+export SKIP_DESIGN_OPT_REPAIR SKIP_DESIGN_OPT_REPAIR_DESIGN SKIP_DESIGN_OPT_REPAIR_TIE_FANOUT
+export SKIP_CTS_OWNER_REPAIR SKIP_CTS_OWNER_REPAIR_CLOCK_INVERTERS SKIP_CTS_OWNER_REPAIR_CLOCK_NETS SKIP_CTS_OWNER_REPAIR_TIMING
+export SKIP_CTS_POST_REPAIR SKIP_CTS_POST_REPAIR_CLOCK_NETS SKIP_CTS_POST_REPAIR_TIMING
+export SKIP_GRT_REPAIR SKIP_GRT_REPAIR_DESIGN SKIP_GRT_REPAIR_TIMING SKIP_GRT_REPAIR_SETUP SKIP_GRT_REPAIR_HOLD
+export SKIP_DRT_REPAIR SKIP_DRT_REPAIR_PDN_VIAS SKIP_DRT_REPAIR_ANTENNAS
+
+# Native and legacy placement / clock targets.
+export SKIP_DESIGN_OPT_REPAIR_TIMING
+export SKIP_3D_DP_REPAIR SKIP_3D_DP_REPAIR_TIMING SKIP_3D_DP_REPAIR_TIE_FANOUT
+export SKIP_CTS_3D_REPAIR SKIP_CTS_3D_REPAIR_CLOCK_INVERTERS SKIP_CTS_3D_REPAIR_CLOCK_NETS
+export SKIP_CTS_3D_REPAIR_TIMING SKIP_CTS_3D_REPAIR_HOLD
 export SKIP_2D_PART ?= 0
 SC_LEF_UPPER_COVER ?= $(SC_LEF)
 SC_LEF_BOTTOM_COVER ?= $(SC_LEF)
 ADDITIONAL_LEFS_DEFAULT ?= $(ADDITIONAL_LEFS)
-ADDITIONAL_LEFS_UPPER_COVER ?=
-ADDITIONAL_LEFS_BOTTOM_COVER ?=
+# Preserve order and opposite-tier files. A design with a different naming
+# scheme can provide either list explicitly. OpenROAD switches views in memory.
+ifneq (,$(filter %_3D,$(PLATFORM)))
+  cover_path = $(subst /fakeram_block/,/fakeram_cover/,$(patsubst %.$(2).lef,%.$(2).cover.lef,$(1)))
+  cover_lef = $(if $(filter %.$(2).lef,$(1)),$(call cover_path,$(1),$(2)),$(1))
+  export ADDITIONAL_LEFS_UPPER_COVER ?= $(foreach lef,$(ADDITIONAL_LEFS),$(call cover_lef,$(lef),upper))
+  export ADDITIONAL_LEFS_BOTTOM_COVER ?= $(foreach lef,$(ADDITIONAL_LEFS),$(call cover_lef,$(lef),bottom))
+endif
 ADDITIONAL_LEFS_CTS ?=
 
 LEF_FILES_UPPER_COVER ?= $(TECH_LEF) $(SC_LEF_UPPER_COVER) $(ADDITIONAL_LEFS_UPPER_COVER)
@@ -238,7 +405,6 @@ endif
 LEF_FILES_CTS_OWNER ?= $(LEF_FILES_CTS)
 LEF_FILES_CTS_RECEIVE ?= $(LEF_FILES_NONE_CTS)
 LEF_FILES_CTS_FINALIZE ?= $(LEF_FILES_NONE_CTS)
-LEF_FILES_SPLIT ?= $(LEF_FILES)
 LEF_FILES_ROUTE_ONLY ?= $(LEF_FILES)
 LEF_FILES_ROUTE ?= $(LEF_FILES)
 LEF_FILES_POSTROUTE_RECEIVE ?= $(LEF_FILES_NONE_CTS)
@@ -252,6 +418,12 @@ ord-versions:
 	@echo "[ORD] Tool versions"
 	@$(call _mkstdirs)
 	@{ $(YOSYS_EXE) -V; echo openroad $$($(OPENROAD_CMD) -version); } > $(LOG_DIR)/versions.txt 2>&1 || true
+
+# Print this Make invocation's effective options without creating run directories.
+.PHONY: ord-show-config
+ord-show-config: private export CONFIG_FILE := $(DESIGN_CONFIG)
+ord-show-config:
+	@tclsh "$(OPENROAD_SCRIPTS_DIR)/show_config.tcl"
 
 .PHONY: ord-2d_flow
 ord-2d_flow:
@@ -295,8 +467,7 @@ ord-synth: prep-libs
 	  CLKGATE_MAP_FILE="$(CLKGATE_MAP_FILE)" \
 	  MAX_UNGROUP_SIZE="$(MAX_UNGROUP_SIZE)" \
 	  $(TIME_CMD) $(YOSYS_EXE) $(YOSYS_FLAGS) -c $(OPENROAD_SCRIPTS_DIR)/synth.tcl)
-	@# Keep historical artifact names aligned
-	@cp -f $(SDC_FILE) $(RESULTS_DIR)/1_synth.sdc 2>/dev/null || true
+	@test -s "$(RESULTS_DIR)/1_synth.sdc"
 
 # ----- Floorplan / IO -----
 .PHONY: ord-floorplan
@@ -315,9 +486,9 @@ ord-io:
 ord-2d-opt:
 	@echo "[ORD] Technology-dependent 2D optimization"
 	@$(call _mkstdirs)
-	@mkdir -p "$(LOG_DIR)/2_2_floorplan_io_opt"
-	$(call _run_with_tmp_log,$(LOG_DIR)/2_2_floorplan_io_opt/1_synthesis_input.log,TECH_OPT_MODE=baseline $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/technology_dependent_optimization.tcl)
-	$(call _run_with_tmp_log,$(LOG_DIR)/2_2_floorplan_io_opt/2_optimize.log,TECH_OPT_MODE=optimize $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/technology_dependent_optimization.tcl)
+	@mkdir -p "$(LOG_DIR)/2_3_physical_synth"
+	$(call _run_with_tmp_log,$(LOG_DIR)/2_3_physical_synth/1_synthesis_input.log,TECH_OPT_MODE=baseline $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/technology_dependent_optimization.tcl)
+	$(call _run_with_tmp_log,$(LOG_DIR)/2_3_physical_synth/2_optimize.log,TECH_OPT_MODE=optimize $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/technology_dependent_optimization.tcl)
 
 # ----- 2Dpre: floorplan + IO + technology-dependent optimization -----
 .PHONY: ord-preplace
@@ -327,33 +498,64 @@ ord-preplace:
 	@$(MAKE) --no-print-directory ord-io
 	@$(MAKE) --no-print-directory ord-2d-opt
 
+# Most variants keep the 2D and 3D artifacts together. A separate 2D
+# results tree needs a handoff only when a partition was actually published.
+define _copy_partition_results
+	@if [[ "$(abspath $(RESULTS_DIR))" != "$(abspath $(WORK_HOME)/results/$(3D_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT))" ]]; then \
+	  echo "[ORD] Copy 2D artifacts to $(3D_PLATFORM)"; \
+	  dest="$(WORK_HOME)/results/$(3D_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT)"; \
+	  mkdir -p "$$dest" && cp -R "$(RESULTS_DIR)/." "$$dest/"; \
+	fi
+endef
+
+# Read the destination case in isolation. Inheriting 2D TECH_LEF, SC_LEF or
+# ADDITIONAL_LEFS here would silently select the wrong masters. No tool runs.
+.PHONY: _mapping-inputs
+_mapping-inputs:
+	@printf '{%s} {%s} {%s} {%s} {%s}\n' "$(LEF_FILES)" \
+	  "$(UPPER_TIEHI_CELL_AND_PORT)" "$(BOTTOM_TIEHI_CELL_AND_PORT)" \
+	  "$(UPPER_TIELO_CELL_AND_PORT)" "$(BOTTOM_TIELO_CELL_AND_PORT)"
+
+ifneq (,$(filter ord-tier-partition ord-test-partition,$(MAKECMDGOALS)))
+ifneq ($(MAKECMDGOALS):$(PAR_LOG_ONLY),ord-test-partition:1)
+export MAPPING_INPUTS := $(shell env -i PATH="$(PATH)" HOME="$$HOME" MAKELEVEL=1 \
+  $(MAKE) --no-print-directory -s _mapping-inputs USE_FLOW="$(USE_FLOW)" \
+  DESIGN_CONFIG="$(dir $(DESIGN_CONFIG))config.mk" DESIGN_NICKNAME="$(DESIGN_NICKNAME)" \
+  FLOW_HOME="$(FLOW_HOME)" PLATFORM_HOME="$(PLATFORM_HOME)" DESIGN_HOME="$(DESIGN_HOME)")
+export MAPPING_PLATFORM_DIR := $(3D_PLATFORM_DIR)
+endif
+endif
+
 .PHONY: ord-tier-partition
 ord-tier-partition:
 	@echo "[ORD] Tier partition"
 	@$(call _mkstdirs)
 	$(call _run_with_tmp_log,$(LOG_DIR)/2_tritonpart.log,$(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/tier_partition.tcl)
-	@if [[ "$(abspath $(RESULTS_DIR))" == "$(abspath $(WORK_HOME)/results/$(3D_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT))" ]]; then \
-	  echo "[ORD] Results already use the $(3D_PLATFORM) directory"; \
-	else \
-	  echo "[ORD] Copy 2D artifacts to $(3D_PLATFORM)"; \
-	  mkdir -p $(WORK_HOME)/results/$(3D_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT); \
-	  cp -rf $(RESULTS_DIR)/* $(WORK_HOME)/results/$(3D_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT)/ || true; \
-	fi
+	$(call _copy_partition_results)
 
 .PHONY: ord-test-partition
 ord-test-partition:
 	@echo "[ORD] Tier partition experiment"
 	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/2_tritonpart.log,$(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/tier_partition_experiment.tcl)
-	@if [[ "$(abspath $(RESULTS_DIR))" == "$(abspath $(WORK_HOME)/results/$(3D_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT))" ]]; then \
-	  echo "[ORD] Results already use the $(3D_PLATFORM) directory"; \
-	else \
-	  echo "[ORD] Copy 2D artifacts to $(3D_PLATFORM)"; \
-	  mkdir -p $(WORK_HOME)/results/$(3D_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT); \
-	  cp -rf $(RESULTS_DIR)/* $(WORK_HOME)/results/$(3D_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT)/ || true; \
-	fi
+ifeq ($(strip $(PAR_LOG_ONLY)),1)
+	@log=$$(mktemp "$(LOG_DIR)/2_tritonpart_experiment.XXXXXXXX.log") || exit 1; \
+	  echo "[ORD] Experiment log $$log"; \
+	  set -o pipefail; $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/tier_partition_experiment.tcl 2>&1 | tee "$$log"
+else
+	$(call _run_with_tmp_log,$(LOG_DIR)/2_tritonpart_experiment.log,$(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/tier_partition_experiment.tcl)
+	$(call _copy_partition_results)
+endif
 
 # ----- 3D init -----
+# A failed sweep can share a directory with a previous partition.txt.
+.PHONY: check-partition-ready
+check-partition-ready:
+	@if [[ -e "$(RESULTS_DIR)/partition.incomplete" || -e "$(RESULTS_DIR)/$(ORD_PARTITION_INPUT).incomplete" ]]; then \
+	  echo "[ERROR][ORD] Incomplete partition in $(RESULTS_DIR). Rerun ord-tier-partition." >&2; exit 1; \
+	fi
+
+ord-pre-tcl ord-pre-python ord-3d-floorplan cds-3d-floorplan ord-3d-io: check-partition-ready
+
 .PHONY: ord-pre-tcl
 ord-pre-tcl:
 	@echo "[ORD] Generate 3D views (Tcl/ODB)"
@@ -365,8 +567,8 @@ ord-pre-python:
 	@echo "[ORD] Generate 3D views (Python baseline)"
 	@$(call _mkstdirs)
 	@python3 "$(OPENROAD_SCRIPTS_DIR)/generate_3d_views.py" \
-		--def-in    "$(RESULTS_DIR)/2_2_floorplan_io.def" \
-		--v-in      "$(RESULTS_DIR)/2_2_floorplan_io.v" \
+		--def-in    "$(RESULTS_DIR)/$(ORD_PARTITION_INPUT).def" \
+		--v-in      "$(RESULTS_DIR)/$(ORD_PARTITION_INPUT).v" \
 		--def-out   "$(RESULTS_DIR)/$(DESIGN_NAME)_3D.fp.def" \
 		--v-out     "$(RESULTS_DIR)/$(DESIGN_NAME)_3D.fp.v" \
 		--partition "$(RESULTS_DIR)/partition.txt" \
@@ -381,84 +583,190 @@ ord-pre:
 		*) echo "[ERROR][ORD] Unsupported PIN3D_VIEW_IMPL='$(PIN3D_VIEW_IMPL)'"; exit 1 ;; \
 	esac
 
-# ----- Place -----
-.PHONY: ord-place-init
-ord-place-init:
-	@echo "[ORD] Place init"
-	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/3_place_init.log,LEF_FILES="$(LEF_FILES_BOTTOM_COVER)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/place_init.tcl)
-
-.PHONY: ord-place-init-upper
-ord-place-init-upper:
-	@echo "[ORD] Place init upper"
-	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/3_place_init_upper.log,LEF_FILES="$(LEF_FILES_BOTTOM_COVER)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/place_init_upper.tcl)
-
-.PHONY: ord-place-init-bottom
-ord-place-init-bottom:
-	@echo "[ORD] Place init bottom"
-	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/3_place_init_bottom.log,LEF_FILES="$(LEF_FILES_UPPER_COVER)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/place_init_bottom.tcl)
-
-.PHONY: ord-place-upper
-ord-place-upper:
-	@echo "[ORD] Place upper"
-	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/3_place_upper.log,LEF_FILES="$(LEF_FILES_BOTTOM_COVER)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/place_upper.tcl)
-
-.PHONY: ord-place-bottom
-ord-place-bottom:
-	@echo "[ORD] Place bottom"
-	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/3_place_bottom.log,LEF_FILES="$(LEF_FILES_UPPER_COVER)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/place_bottom.tcl)
-
+# ----- 3D floorplan, IO and macro placement -----
 .PHONY: ord-3d-floorplan
 ord-3d-floorplan:
 	@echo "[ORD] 3D floorplan"
 	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/2_3_floorplan_3d.log,LEF_FILES="$(LEF_FILES_SPLIT)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/floorplan_3d.tcl)
+	$(call _run_with_tmp_log,$(LOG_DIR)/2_3_floorplan_3d.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/floorplan_3d.tcl)
 
 .PHONY: ord-3d-io
 ord-3d-io:
 	@echo "[ORD] 3D IO placement"
 	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/2_4_floorplan_io.log,LEF_FILES="$(LEF_FILES_SPLIT)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/io_place_3d.tcl)
-
-.PHONY: ord-3d-split-net
-ord-3d-split-net:
-	@echo "[ORD] 3D split net"
-	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/2_4_floorplan_split.log,LEF_FILES="$(LEF_FILES_SPLIT)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/split_net_stage.tcl)
+	$(call _run_with_tmp_log,$(LOG_DIR)/2_4_floorplan_io.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/io_place_3d.tcl)
 
 .PHONY: ord-place-macro-upper
 ord-place-macro-upper:
 	@echo "[ORD] Macro placement upper"
 	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/2_5_place_macro_upper.log,LEF_FILES="$(LEF_FILES_BOTTOM_COVER)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/place_macro_upper.tcl)
+	$(call _run_with_tmp_log,$(LOG_DIR)/2_5_place_macro_upper.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/place_macro_upper.tcl)
 
 .PHONY: ord-place-macro-bottom
 ord-place-macro-bottom:
 	@echo "[ORD] Macro placement bottom"
 	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/2_5_place_macro_bottom.log,LEF_FILES="$(LEF_FILES_UPPER_COVER)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/place_macro_bottom.tcl)
+	$(call _run_with_tmp_log,$(LOG_DIR)/2_5_place_macro_bottom.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/place_macro_bottom.tcl)
 
-.PHONY: ord-3d-pdn-only-bottom
+# Default PDN is one process; single-die targets are explicit debug entries.
+.PHONY: ord-3d-pdn-only ord-3d-pdn-only-bottom ord-3d-pdn-only-upper
+ord-3d-pdn-only:
+	@echo "[ORD] 3D PDN (bottom then upper)"
+	@$(call _mkstdirs)
+	$(call _run_with_tmp_log,$(LOG_DIR)/2_6_floorplan_pdn.log,PDN_ONLY_TIER=both LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/pdn_3d.tcl)
+
 ord-3d-pdn-only-bottom:
 	@echo "[ORD] 3D PDN only bottom"
 	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/2_6_floorplan_pdn_bottom.log,LEF_FILES="$(LEF_FILES_UPPER_COVER)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/pdn_only_bottom.tcl)
+	$(call _run_with_tmp_log,$(LOG_DIR)/2_6_floorplan_pdn_bottom.log,PDN_ONLY_TIER=bottom LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/pdn_3d.tcl)
 
-.PHONY: ord-3d-pdn-only-upper
 ord-3d-pdn-only-upper:
 	@echo "[ORD] 3D PDN only upper"
 	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/2_6_floorplan_pdn_upper.log,LEF_FILES="$(LEF_FILES_BOTTOM_COVER)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/pdn_only_upper.tcl)
+	$(call _run_with_tmp_log,$(LOG_DIR)/2_6_floorplan_pdn_upper.log,PDN_ONLY_TIER=upper LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/pdn_3d.tcl)
 
-.PHONY: ord-3d-pdn-only
-ord-3d-pdn-only:
-	@echo "[ORD] 3D PDN only"
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-3d-pdn-only-bottom
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-3d-pdn-only-upper
+# ----- Pre-CTS 3D placement (full LEF, in-memory die switching) -----
+# All OpenROAD physical stages after 2_floorplan load LEF_FILES, not COVER LEFs.
+.PHONY: ord-global-place ord-legalize ord-design-opt ord-placement
+ord-global-place:
+	@echo "[ORD] 3D global placement"
+	@$(call _mkstdirs)
+	$(call _start_checkpoint,2_floorplan,3_global_place,3_legalize 3_place)
+	$(call _run_with_tmp_log,$(LOG_DIR)/3_global_place.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/global_place_3d.tcl)
+	@rm -f -- "$(RESULTS_DIR)/3_global_place.incomplete"
+
+ord-legalize:
+	@echo "[ORD] 3D legalization"
+	@$(call _mkstdirs)
+	$(call _start_checkpoint,3_global_place,3_legalize,3_place)
+	$(call _run_with_tmp_log,$(LOG_DIR)/3_legalize.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/legalize_3d.tcl)
+	@rm -f -- "$(RESULTS_DIR)/3_legalize.incomplete"
+
+ord-design-opt:
+	@echo "[ORD] 3D design optimization and legalization"
+	@$(call _mkstdirs)
+	$(call _start_checkpoint,3_legalize,3_place)
+	$(call _run_with_tmp_log,$(LOG_DIR)/3_design_opt.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/design_opt_3d.tcl)
+	@rm -f -- "$(RESULTS_DIR)/3_place.incomplete"
+
+# Aggregate the independent placement stages in checkpoint order.
+ord-placement:
+	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-global-place
+	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-legalize
+	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-design-opt
+
+# ----- CTS / Route / Finish -----
+.PHONY: ord-cts
+ord-cts:
+	$(call _require_checkpoint,3_place)
+	@echo "[ORD] CTS owner-tree"
+	@$(call _mkstdirs)
+	$(call _run_with_tmp_log,$(LOG_DIR)/4_0_cts.log,LEF_FILES="$(LEF_FILES)" COVER_LAYER="$(COVER_LAYER)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/cts.tcl)
+
+.PHONY: ord-cts-post
+ord-cts-post:
+	@echo "[ORD] CTS receive-opt"
+	@$(call _mkstdirs)
+	$(call _run_with_tmp_log,$(LOG_DIR)/4_1_cts_post.log,LEF_FILES="$(LEF_FILES)" COVER_LAYER="$(COVER_LAYER)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/cts_post.tcl)
+
+.PHONY: ord-cts-3d
+ord-cts-3d:
+	$(call _require_checkpoint,3_place)
+	@echo "[ORD] True 3D CTS"
+	@$(call _mkstdirs)
+	@mkdir -p "$(CTS3D_WORK_DIR)"
+	$(call _run_with_tmp_log,$(LOG_DIR)/4_cts_3d.log,. "$(SCRIPTS_3DCTS_DIR)/cts_params.env"; LEF_FILES="$(LEF_FILES)" COVER_LAYER="$(COVER_LAYER)" $(TIME_CMD) $(OPENROAD_CMD) $(SCRIPTS_3DCTS_DIR)/cts_3d.tcl)
+	$(call _run_with_tmp_log,$(LOG_DIR)/4_cts_3d_owner_legalize.log,LEF_FILES="$(LEF_FILES)" COVER_LAYER="$(COVER_LAYER)" CTS3D_ACTIVE_TIER="$(CTS_LAYER)" CTS3D_LEGALIZE_INPUT_DEF="$(RESULTS_DIR)/4_cts_3d_raw.def" CTS3D_LEGALIZE_OUTPUT_DEF="$(RESULTS_DIR)/4_cts_3d_owner_legal.def" CTS3D_LEGALIZE_DIRTY_FILE="$(CTS3D_WORK_DIR)/dirty_$(CTS_LAYER).tcl" CTS3D_WRITE_CANONICAL=0 $(TIME_CMD) $(OPENROAD_CMD) $(SCRIPTS_3DCTS_DIR)/cts_3d_finalize_tier.tcl)
+	$(call _run_with_tmp_log,$(LOG_DIR)/4_cts_3d_receive_legalize.log,LEF_FILES="$(LEF_FILES)" COVER_LAYER="$(COVER_LAYER)" CTS3D_ACTIVE_TIER="$(COVER_LAYER)" CTS3D_LEGALIZE_INPUT_DEF="$(RESULTS_DIR)/4_cts_3d_owner_legal.def" CTS3D_LEGALIZE_OUTPUT_DEF="$(RESULTS_DIR)/4_cts.def" CTS3D_LEGALIZE_DIRTY_FILE="$(CTS3D_WORK_DIR)/dirty_$(COVER_LAYER).tcl" CTS3D_WRITE_CANONICAL=1 $(TIME_CMD) $(OPENROAD_CMD) $(SCRIPTS_3DCTS_DIR)/cts_3d_finalize_tier.tcl)
+
+.PHONY: ord-route-global
+ord-route-global:
+	@echo "[ORD] Global route"
+	@$(call _mkstdirs)
+	$(call _run_with_tmp_log,$(LOG_DIR)/5_1_grt.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/global_route.tcl)
+
+.PHONY: ord-route-detail
+ord-route-detail:
+	@echo "[ORD] Detailed route"
+	@$(call _mkstdirs)
+	$(call _run_with_tmp_log,$(LOG_DIR)/5_2_route.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/detail_route.tcl)
+
+.PHONY: ord-route
+ord-route:
+	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) SKIP_INCREMENTAL_REPAIR="$(SKIP_INCREMENTAL_REPAIR)" ord-route-global
+	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-route-detail
+
+.PHONY: ord-route-3d-cts
+ord-route-3d-cts: export SKIP_INCREMENTAL_REPAIR := $(CTS3D_SKIP_INCREMENTAL_REPAIR)
+ord-route-3d-cts: ord-route
+
+.PHONY: ord-final
+ord-final:
+	@echo "[ORD] final_report ..."
+	@$(call _mkstdirs)
+	$(call _run_with_tmp_log,$(LOG_DIR)/6_report.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/final_report.tcl)
+ifneq ($(SKIP_REPORT_METRICS),1)
+	@echo "[ORD] Extract eval JSON"
+	@$(PYTHON_EXE) "$(EXTRACT_EVAL_METRICS_PY)" \
+		--openroad-log-dir "$(LOG_DIR)" \
+		--openroad-report-dir "$(REPORTS_DIR)" \
+		--openroad-result-dir "$(RESULTS_DIR)" \
+		--openroad-output "$(REPORTS_DIR)/openroad_eval.json"
+endif
+
+.PHONY: ord-3d-flow-2dpart
+ord-3d-flow-2dpart:
+	@echo "[ORD] 3D flow bootstrap (2D partition)"
+	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-synth
+	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-preplace
+	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-tier-partition
+
+.PHONY: ord-3d-flow
+ord-3d-flow:
+	@echo "[ORD] Full 3D flow from the mapped partition"
+	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-3d-floorplan
+	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-3d-io
+	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-place-macro-upper
+	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-place-macro-bottom
+	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-3d-pdn-only
+	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-global-place
+	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-legalize
+	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-design-opt
+	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-cts
+	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-cts-post
+	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-route
+	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-final
+
+# ----- Legacy per-die placement (native 3D DP / mixed-flow experiments) -----
+.PHONY: ord-place-init
+ord-place-init:
+	@echo "[ORD] Place init"
+	@$(call _mkstdirs)
+	$(call _run_with_tmp_log,$(LOG_DIR)/3_place_init.log,LEGACY_PLACE_STAGE=$(@:ord-%=%) LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/legacy_place.tcl)
+
+.PHONY: ord-place-init-upper
+ord-place-init-upper:
+	@echo "[ORD] Place init upper"
+	@$(call _mkstdirs)
+	$(call _run_with_tmp_log,$(LOG_DIR)/3_place_init_upper.log,LEGACY_PLACE_STAGE=$(@:ord-%=%) LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/legacy_place.tcl)
+
+.PHONY: ord-place-init-bottom
+ord-place-init-bottom:
+	@echo "[ORD] Place init bottom"
+	@$(call _mkstdirs)
+	$(call _run_with_tmp_log,$(LOG_DIR)/3_place_init_bottom.log,LEGACY_PLACE_STAGE=$(@:ord-%=%) LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/legacy_place.tcl)
+
+.PHONY: ord-place-upper
+ord-place-upper:
+	@echo "[ORD] Place upper"
+	@$(call _mkstdirs)
+	$(call _run_with_tmp_log,$(LOG_DIR)/3_place_upper.log,LEGACY_PLACE_STAGE=$(@:ord-%=%) LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/legacy_place.tcl)
+
+.PHONY: ord-place-bottom
+ord-place-bottom:
+	@echo "[ORD] Place bottom"
+	@$(call _mkstdirs)
+	$(call _run_with_tmp_log,$(LOG_DIR)/3_place_bottom.log,LEGACY_PLACE_STAGE=$(@:ord-%=%) LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/legacy_place.tcl)
 
 .PHONY: ord-3d-pdn
 ord-3d-pdn:
@@ -473,7 +781,11 @@ ord-3d-pdn:
 ord-gp2lg:
 	@echo "[ORD] GP2LG handoff copy"
 	@$(call _mkstdirs)
-	$(call _or,$(OPENROAD_SCRIPTS_DIR)/handoff_copy_gp2lg.tcl,$(LOG_DIR)/3_3_gp2lg.log)
+	@set -eu; prefix="$$RESULTS_DIR/$${DESIGN_NAME}_3D"; \
+	test -s "$$prefix.tmp.def" && test -s "$$prefix.tmp.v" || \
+	  { echo "Missing $$prefix.tmp.def or .v" >&2; exit 1; }; \
+	cp -- "$$prefix.tmp.def" "$$prefix.lg.def"; \
+	cp -- "$$prefix.tmp.v" "$$prefix.lg.v"
 
 .PHONY: ord-detail-place-3d
 ord-detail-place-3d:
@@ -483,95 +795,22 @@ ord-detail-place-3d:
 	$(call _run_with_tmp_log,$(LOG_DIR)/3_detail_place_3d.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(SCRIPTS_3DDP_DIR)/detail_place_3d.tcl)
 
 .PHONY: ord-legalize-upper
+ifneq (,$(PIN3D_DPL_MAX_DISPLACEMENT_UPPER))
+ord-legalize-upper: private export PIN3D_DPL_MAX_DISPLACEMENT := $(PIN3D_DPL_MAX_DISPLACEMENT_UPPER)
+endif
 ord-legalize-upper:
 	@echo "[ORD] Legalize upper"
 	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/3_5_lg_upper.log,LEF_FILES="$(LEF_FILES_BOTTOM_COVER)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/opt_lg_upper.tcl)
+	$(call _run_with_tmp_log,$(LOG_DIR)/3_5_lg_upper.log,LEGACY_LEGALIZE_TIER=upper LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/legacy_legalize.tcl)
 
 .PHONY: ord-legalize-bottom
+ifneq (,$(PIN3D_DPL_MAX_DISPLACEMENT_BOTTOM))
+ord-legalize-bottom: private export PIN3D_DPL_MAX_DISPLACEMENT := $(PIN3D_DPL_MAX_DISPLACEMENT_BOTTOM)
+endif
 ord-legalize-bottom:
 	@echo "[ORD] Legalize bottom"
 	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/3_4_lg_bottom.log,LEF_FILES="$(LEF_FILES_UPPER_COVER)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/opt_lg_bottom.tcl)
-
-# ----- CTS / Route / Finish -----
-.PHONY: ord-cts
-ord-cts:
-	@echo "[ORD] CTS owner-tree"
-	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/4_0_cts.log,LEF_FILES="$(LEF_FILES_CTS_OWNER)" COVER_LAYER="$(COVER_LAYER)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/cts.tcl)
-
-.PHONY: ord-cts-post
-ord-cts-post:
-	@echo "[ORD] CTS receive-opt"
-	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/4_1_cts_post.log,LEF_FILES="$(LEF_FILES_CTS_RECEIVE)" COVER_LAYER="$(COVER_LAYER)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/cts_post.tcl)
-
-.PHONY: ord-cts-3d
-ord-cts-3d:
-	@echo "[ORD] True 3D CTS"
-	@$(call _mkstdirs)
-	@mkdir -p "$(CTS3D_WORK_DIR)"
-	$(call _run_with_tmp_log,$(LOG_DIR)/4_cts_3d.log,. "$(SCRIPTS_3DCTS_DIR)/cts_params.env"; LEF_FILES="$(LEF_FILES_CTS_OWNER)" COVER_LAYER="$(COVER_LAYER)" $(TIME_CMD) $(OPENROAD_CMD) $(SCRIPTS_3DCTS_DIR)/cts_3d.tcl)
-	$(call _run_with_tmp_log,$(LOG_DIR)/4_cts_3d_owner_legalize.log,LEF_FILES="$(LEF_FILES_CTS_OWNER)" COVER_LAYER="$(COVER_LAYER)" CTS3D_ACTIVE_TIER="$(CTS_LAYER)" CTS3D_LEGALIZE_INPUT_DEF="$(RESULTS_DIR)/4_cts_3d_raw.def" CTS3D_LEGALIZE_OUTPUT_DEF="$(RESULTS_DIR)/4_cts_3d_owner_legal.def" CTS3D_LEGALIZE_DIRTY_FILE="$(CTS3D_WORK_DIR)/dirty_$(CTS_LAYER).tcl" CTS3D_WRITE_CANONICAL=0 $(TIME_CMD) $(OPENROAD_CMD) $(SCRIPTS_3DCTS_DIR)/cts_3d_finalize_tier.tcl)
-	$(call _run_with_tmp_log,$(LOG_DIR)/4_cts_3d_receive_legalize.log,LEF_FILES="$(LEF_FILES_CTS_RECEIVE)" COVER_LAYER="$(COVER_LAYER)" CTS3D_ACTIVE_TIER="$(COVER_LAYER)" CTS3D_LEGALIZE_INPUT_DEF="$(RESULTS_DIR)/4_cts_3d_owner_legal.def" CTS3D_LEGALIZE_OUTPUT_DEF="$(RESULTS_DIR)/4_cts.def" CTS3D_LEGALIZE_DIRTY_FILE="$(CTS3D_WORK_DIR)/dirty_$(COVER_LAYER).tcl" CTS3D_WRITE_CANONICAL=1 $(TIME_CMD) $(OPENROAD_CMD) $(SCRIPTS_3DCTS_DIR)/cts_3d_finalize_tier.tcl)
-
-.PHONY: ord-route
-ord-route:
-	@echo "[ORD] Route"
-	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/5_1_grt.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/global_route.tcl)
-	$(call _run_with_tmp_log,$(LOG_DIR)/5_2_route.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/detail_route.tcl)
-
-.PHONY: ord-route-3d-cts
-ord-route-3d-cts: export SKIP_INCREMENTAL_REPAIR := $(CTS3D_SKIP_INCREMENTAL_REPAIR)
-ord-route-3d-cts: ord-route
-
-.PHONY: ord-final
-ord-final:
-	@echo "[ORD] final_report ..."
-	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/6_report.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/final_report.tcl)
-	@echo "[ORD] Extract eval JSON"
-	@$(PYTHON_EXE) "$(EXTRACT_EVAL_METRICS_PY)" \
-		--openroad-log-dir "$(LOG_DIR)" \
-		--openroad-report-dir "$(REPORTS_DIR)" \
-		--openroad-result-dir "$(RESULTS_DIR)" \
-		--openroad-output "$(REPORTS_DIR)/openroad_eval.json"
-
-.PHONY: ord-3d-flow-2dpart
-ord-3d-flow-2dpart:
-	@echo "[ORD] 3D flow bootstrap (2D partition)"
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-synth
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-preplace
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-tier-partition
-
-.PHONY: ord-3d-flow
-ord-3d-flow:
-	@echo "[ORD] Full 3D flow"
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-pre
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-3d-floorplan
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-3d-io
-# Skip splitting in the default flow; retain ord-3d-split-net for explicit use.
-#	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-3d-split-net
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-place-macro-upper
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-place-macro-bottom
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-3d-pdn-only
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-place-init
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-place-init-upper
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-place-init-bottom
-	@for i in $$(seq 1 $(OUTER_ITERATIONS)); do \
-		echo "Iteration: $$i"; \
-		$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-place-upper; \
-		$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-place-bottom; \
-	done
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-gp2lg
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-legalize-upper
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-legalize-bottom
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-cts
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-cts-post
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-route
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-final
+	$(call _run_with_tmp_log,$(LOG_DIR)/3_4_lg_bottom.log,LEGACY_LEGALIZE_TIER=bottom LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/legacy_legalize.tcl)
 
 # ----- HotSpot -----
 export FINAL_DEF ?= $(RESULTS_DIR)/6_final.def
@@ -660,13 +899,29 @@ ord-hotspot:
 # =========================================
 export GENUS_SYNTHESIS_TIMING_MARGIN_ENABLE ?= 1
 export GENUS_SYNTHESIS_MAX_FANOUT ?= 64
+export GENUS_GENERIC_ARGS GENUS_MAP_ARGS GENUS_OPT_ARGS
+export GENUS_SETUP_UNCERTAINTY_RATIO ?= 0.50
+export GENUS_TNS_CRITICAL_RANGE_RATIO ?= 0.10
+export CDS_PREPLACE_FLOORPLAN_ARGS CDS_2D_OPT_ARGS
+# Accept existing preplace case settings at the Make boundary.
+export CDS_2D_OPT_PLACE_ARGS ?= $(CDS_PREPLACE_ARGS)
+export SKIP_CDS_2D_OPT_REPAIR ?= $(or $(SKIP_CDS_PREPLACE_REPAIR),$(SKIP_2D_OPT_REPAIR),0)
+
+# Inspect the actual config without starting an EDA tool.
+.PHONY: cds-show-config
+cds-show-config: private export CONFIG_FILE := $(DESIGN_CONFIG)
+cds-show-config:
+	@tclsh "$(CADENCE_SCRIPTS_DIR)/show_config.tcl"
 
 .PHONY: cds-synth
 cds-synth:
 	@echo "[CDS] Genus synthesis"
 	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/1_genus.log,$(TIME_CMD) $(GENUS_CMD) -overwrite -log $(LOG_DIR)/cadence_1_genus.log -f $(CADENCE_SCRIPTS_DIR)/run_genus.tcl)
-	@cp -f $(SDC_FILE) $(RESULTS_DIR)/1_synth.sdc 2>/dev/null || true
+	@touch "$(RESULTS_DIR)"/{1_synth,2_1_floorplan,2_2_floorplan_io,2_3_physical_synth,partition}.incomplete
+	$(call _run_with_tmp_log,$(LOG_DIR)/1_genus.log,$(TIME_CMD) $(GENUS_CMD) -overwrite -log $(LOG_DIR)/cadence_1_genus.log -f $(CADENCE_SCRIPTS_DIR)/run_genus.tcl </dev/null)
+	@[[ ! -e "$(RESULTS_DIR)/1_synth.incomplete" && -s "$(RESULTS_DIR)/1_synth.v" && -s "$(RESULTS_DIR)/1_synth.sdc" ]] || { \
+	  echo "[ERROR][CDS] Genus did not publish a complete netlist and SDC. See $(LOG_DIR)/1_genus.log" >&2; exit 1; \
+	}
 
 # ----- 3D-Syn coarse-grained synthesis -----
 export SYN3D_COARSE_UNIT_KEEP_MODE ?= all
@@ -761,17 +1016,48 @@ ord-3dsyn-handoff: prep-libs
 	  SYN3D_BACKEND_PREPLACE_OPT="$(SYN3D_BACKEND_PREPLACE_OPT)" \
 	  $(TIME_CMD) bash $(SCRIPTS_3DSYN_DIR)/handoff/run_ord_handoff.sh)
 
-.PHONY: cds-preplace
-cds-preplace:
-	@echo "[CDS] Innovus pre-place"
+# Each 2D target owns its checkpoint. An interrupted retry invalidates
+# every downstream result, even when a previous run used the same variant.
+.PHONY: cds-floorplan cds-io cds-2d-opt cds-preplace
+cds-floorplan:
+	@echo "[CDS] 2D floorplan"
 	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/2_innovus_preplace.log,$(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_2_innovus_preplace.log -files $(CADENCE_SCRIPTS_DIR)/innovus_preplace.tcl)
+	@touch "$(RESULTS_DIR)"/{2_1_floorplan,2_2_floorplan_io,2_3_physical_synth,partition}.incomplete
+	@test ! -e "$(RESULTS_DIR)/1_synth.incomplete" || { echo "[ERROR][CDS] Rerun cds-synth" >&2; exit 1; }
+	$(call _run_with_tmp_log,$(LOG_DIR)/2_1_floorplan.log,DESIGN_DIMENSION=2D $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_2_1_floorplan.log -files $(CADENCE_SCRIPTS_DIR)/innovus_2d_floorplan.tcl)
+	@test ! -e "$(RESULTS_DIR)/2_1_floorplan.incomplete" || { echo "[ERROR][CDS] Incomplete pre-placement at cds-floorplan" >&2; exit 1; }
+
+cds-io:
+	@echo "[CDS] 2D IO placement"
+	@$(call _mkstdirs)
+	@touch "$(RESULTS_DIR)"/{2_2_floorplan_io,2_3_physical_synth,partition}.incomplete
+	@test ! -e "$(RESULTS_DIR)/2_1_floorplan.incomplete" || { echo "[ERROR][CDS] Rerun cds-floorplan" >&2; exit 1; }
+	$(call _run_with_tmp_log,$(LOG_DIR)/2_2_floorplan_io.log,DESIGN_DIMENSION=2D $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_2_2_floorplan_io.log -files $(CADENCE_SCRIPTS_DIR)/innovus_2d_io_place.tcl)
+	@test ! -e "$(RESULTS_DIR)/2_2_floorplan_io.incomplete" || { echo "[ERROR][CDS] Incomplete IO placement" >&2; exit 1; }
+
+cds-2d-opt:
+	@echo "[CDS] 2D physical synthesis through preCTS"
+	@$(call _mkstdirs)
+	@touch "$(RESULTS_DIR)"/{2_3_physical_synth,partition}.incomplete
+	@test ! -e "$(RESULTS_DIR)/2_2_floorplan_io.incomplete" || { echo "[ERROR][CDS] Rerun cds-io" >&2; exit 1; }
+	$(call _run_with_tmp_log,$(LOG_DIR)/2_3_physical_synth.log,DESIGN_DIMENSION=2D $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_2_3_physical_synth.log -files $(CADENCE_SCRIPTS_DIR)/innovus_2d_opt.tcl)
+	@grep -Fxq 'CDS_2D_OPT_COMPLETE' "$(LOG_DIR)/2_3_physical_synth.log" || { echo "[ERROR][CDS] Incomplete 2D physical synthesis" >&2; exit 1; }
+	@rm -f -- "$(RESULTS_DIR)/2_3_physical_synth.incomplete"
+
+cds-preplace:
+	@$(MAKE) --no-print-directory cds-floorplan
+	@$(MAKE) --no-print-directory cds-io
+	@$(MAKE) --no-print-directory cds-2d-opt
 
 .PHONY: cds-2d_flow
+cds-2d_flow: private export DESIGN_DIMENSION := 2D
 cds-2d_flow:
 	@echo "[CDS] Innovus 2D flow"
 	@$(call _mkstdirs)
+	@test ! -e "$(RESULTS_DIR)/2_2_floorplan_io.incomplete" || { echo "[ERROR][CDS] Rerun cds-io" >&2; exit 1; }
+	@touch "$(RESULTS_DIR)/5_route.incomplete"
 	$(call _run_with_tmp_log,$(LOG_DIR)/innovus_2d_flow.log,$(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_2d_flow.log -files $(CADENCE_SCRIPTS_DIR)/innovus_2d_flow.tcl)
+	$(call _finish_cds_checkpoint,5_route,innovus_2d_flow,CDS_2D_COMPLETE)
 
 .PHONY: cds-3d-flow-2dpart
 cds-3d-flow-2dpart:
@@ -784,20 +1070,17 @@ cds-3d-flow-2dpart:
 cds-tier-partition:
 	@echo "[CDS] Build OpenDB handoff for TritonPart"
 	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/2_2_cds_partition_handoff.log,$(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/cds_partition_handoff.tcl)
+	@[[ ! -e "$(RESULTS_DIR)/$(ORD_PARTITION_INPUT).incomplete" ]] || { echo "[ERROR][CDS] Rerun cds-preplace before partitioning" >&2; exit 1; }
+	@touch "$(RESULTS_DIR)/partition.incomplete"
+	$(call _run_with_tmp_log,$(LOG_DIR)/2_3_cds_partition_handoff.log,$(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/cds_partition_handoff.tcl)
 	@echo "[CDS] Tier partition via OpenROAD/TritonPart"
 	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-tier-partition
 
 .PHONY: cds-pre
 cds-pre:
 	@echo "[CDS] Generate 3D views via OpenROAD ord-pre"
+	@[[ ! -e "$(RESULTS_DIR)/$(ORD_PARTITION_INPUT).incomplete" ]] || { echo "[ERROR][CDS] Rerun cds-preplace and cds-tier-partition before 3D mapping" >&2; exit 1; }
 	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-pre
-
-.PHONY: cds-3d-pdn
-cds-3d-pdn:
-	@echo "[CDS] 3D PDN"
-	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/2_pdn.log,$(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_3d_pdn.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_pdn.tcl)
 
 .PHONY: cds-3d-floorplan
 cds-3d-floorplan:
@@ -811,12 +1094,6 @@ cds-3d-io:
 	@$(call _mkstdirs)
 	$(call _run_with_tmp_log,$(LOG_DIR)/2_4_floorplan_io.log,$(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_2_4_floorplan_io.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_io_place.tcl)
 
-.PHONY: cds-3d-split-net
-cds-3d-split-net:
-	@echo "[CDS] 3D mixed-tier split net"
-	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/2_4_floorplan_split.log,LEF_FILES="$(LEF_FILES_SPLIT)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_2_4_floorplan_split.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_split_net.tcl)
-
 .PHONY: cds-place-macro-upper
 cds-place-macro-upper:
 	@echo "[CDS] Macro placement upper"
@@ -829,71 +1106,61 @@ cds-place-macro-bottom:
 	@$(call _mkstdirs)
 	$(call _run_with_tmp_log,$(LOG_DIR)/2_5_place_macro_bottom.log,LEF_FILES="$(LEF_FILES_UPPER_COVER)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_2_5_place_macro_bottom.log -files $(CADENCE_SCRIPTS_DIR)/innovus_placeMacro_bottom.tcl)
 
+# Cadence-native options. Case settings and environment values are optional.
+export CDS_FLOORPLAN_ARGS CDS_MACRO_PLACE_ARGS
+export CDS_PDN_UPPER_TCL ?= $(PLATFORM_DIR)/util/pdn_config_upper.tcl
+export CDS_PDN_BOTTOM_TCL ?= $(PLATFORM_DIR)/util/pdn_config_bottom.tcl
+export CDS_INITIAL_PLACE_ARGS CDS_GLOBAL_PLACE_ARGS CDS_GLOBAL_PLACE_NO_REPAIR_ARGS
+export CDS_DESIGN_OPT_ARGS
+export CDS_CTS_RECEIVE_ROOTS
+export CDS_CTS_SPEC_ARGS CDS_CTS_ARGS CDS_CTS_OWNER_OPT_ARGS CDS_CTS_RECEIVE_OPT_ARGS
+export CDS_ROUTE_ARGS CDS_POSTROUTE_OPT_ARGS
+export CDS_TIER_FOOTPRINT_FILE CDS_PLACE_MODE_ARGS
+export CDS_BUF_FOOTPRINT_UPPER CDS_INV_FOOTPRINT_UPPER
+export CDS_BUF_FOOTPRINT_BOTTOM CDS_INV_FOOTPRINT_BOTTOM
+export SKIP_CDS_INITIAL_PLACE_REPAIR ?= 0
+export SKIP_CDS_GLOBAL_PLACE_REPAIR ?= 0
+export SKIP_CDS_DESIGN_OPT_REPAIR ?= 0
+export SKIP_CDS_DESIGN_OPT_REPAIR_DESIGN ?= 0
+export SKIP_CDS_CTS_OWNER_REPAIR ?= 0
+export SKIP_CDS_CTS_OWNER_REPAIR_POSTCTS ?= 0
+export SKIP_CDS_CTS_RECEIVE_REPAIR ?= 0
+export SKIP_CDS_POSTROUTE_REPAIR ?= 0
+
 .PHONY: cds-3d-pdn-only
 cds-3d-pdn-only:
-	@echo "[CDS] 3D PDN only"
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) cds-3d-pdn-only-bottom
-	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) cds-3d-pdn-only-upper
-
-.PHONY: cds-3d-pdn-only-bottom
-cds-3d-pdn-only-bottom:
-	@echo "[CDS] 3D PDN only bottom"
+	@echo "[CDS] 3D PDN (bottom then upper)"
 	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/2_6_floorplan_pdn_bottom.log,LEF_FILES="$(LEF_FILES_UPPER_COVER)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_2_6_floorplan_pdn_bottom.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_pdn-only-bottom.tcl)
+	$(call _run_with_tmp_log,$(LOG_DIR)/2_6_floorplan_pdn.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_2_6_floorplan_pdn.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_pdn.tcl)
 
-.PHONY: cds-3d-pdn-only-upper
-cds-3d-pdn-only-upper:
-	@echo "[CDS] 3D PDN only upper"
-	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/2_6_floorplan_pdn_upper.log,LEF_FILES="$(LEF_FILES_BOTTOM_COVER)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_2_6_floorplan_pdn_upper.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_pdn-only-upper.tcl)
+# Each stage uses one Innovus session. The grouped target also serves hybrid runs.
+.PHONY: cds-global-place cds-place-init cds-global-place-rounds
+cds-global-place:
+	@$(MAKE) --no-print-directory DESIGN_CONFIG="$(DESIGN_CONFIG)" cds-place-init
+	@$(MAKE) --no-print-directory DESIGN_CONFIG="$(DESIGN_CONFIG)" cds-global-place-rounds
 
-.PHONY: cds-place-init
 cds-place-init:
-	@echo "[CDS] Place init"
+	@echo "[CDS] Initial placement (bottom, upper, bottom)"
 	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/3_place_init.log,LEF_FILES="$(LEF_FILES_UPPER_COVER)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_place_init.log -files $(CADENCE_SCRIPTS_DIR)/innovus_place3D_init.tcl)
+	$(call _start_checkpoint,2_floorplan,3_place_init,3_legalize 3_place)
+	$(call _run_with_tmp_log,$(LOG_DIR)/3_place_init.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_place_init.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_initial_place.tcl)
+	$(call _finish_cds_checkpoint,3_place_init,3_place_init,CDS_PLACEMENT_COMPLETE)
 
-.PHONY: cds-place-init-upper
-cds-place-init-upper:
-	@echo "[CDS] Place init upper"
+cds-global-place-rounds:
+	@echo "[CDS] Global placement ($(OUTER_ITERATIONS) upper/bottom rounds)"
 	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/3_place_init_upper.log,LEF_FILES="$(LEF_FILES_BOTTOM_COVER)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_place_init_upper.log -files $(CADENCE_SCRIPTS_DIR)/innovus_place3D_init_upper.tcl)
+	$(call _start_checkpoint,3_place_init,3_legalize,3_place)
+	$(call _run_with_tmp_log,$(LOG_DIR)/3_global_place.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_global_place.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_global_place.tcl)
+	$(call _finish_cds_checkpoint,3_legalize,3_global_place,CDS_PLACEMENT_COMPLETE)
 
-.PHONY: cds-place-init-bottom
-cds-place-init-bottom:
-	@echo "[CDS] Place init bottom"
+# Either tool can run DesignOpt from the same legalized placement.
+.PHONY: cds-design-opt
+cds-design-opt:
+	@echo "[CDS] Design optimization (upper then bottom)"
 	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/3_place_init_bottom.log,LEF_FILES="$(LEF_FILES_UPPER_COVER)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_place_init_bottom.log -files $(CADENCE_SCRIPTS_DIR)/innovus_place3D_init_bottom.tcl)
-
-.PHONY: cds-place-upper
-cds-place-upper:
-	@echo "[CDS] Loop preCTS opt upper (allow net: $${TIER_ALLOW_NET:-all})"
-	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/3_place_upper$(ALLOW_NET_TAG).log,LEF_FILES="$(LEF_FILES_BOTTOM_COVER)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_place_upper$(ALLOW_NET_TAG).log -files $(CADENCE_SCRIPTS_DIR)/innovus_place3D_upper.tcl)
-
-.PHONY: cds-place-bottom
-cds-place-bottom:
-	@echo "[CDS] Loop preCTS opt bottom (allow net: $${TIER_ALLOW_NET:-all})"
-	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/3_place_bottom$(ALLOW_NET_TAG).log,LEF_FILES="$(LEF_FILES_UPPER_COVER)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_place_bottom$(ALLOW_NET_TAG).log -files $(CADENCE_SCRIPTS_DIR)/innovus_place3D_bottom.tcl)
-
-.PHONY: cds-gp2lg
-cds-gp2lg:
-	@echo "[CDS] GP2LG handoff copy"
-	@$(call _mkstdirs)
-	@tclsh "$(CADENCE_SCRIPTS_DIR)/handoff_copy_gp2lg.tcl"
-
-.PHONY: cds-legalize-upper
-cds-legalize-upper:
-	@echo "[CDS] Legalize upper"
-	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/3_5_lg_upper.log,LEF_FILES="$(LEF_FILES_BOTTOM_COVER)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_opt_lg_upper.log -files $(CADENCE_SCRIPTS_DIR)/innovus_opt_lg_upper.tcl)
-
-.PHONY: cds-legalize-bottom
-cds-legalize-bottom:
-	@echo "[CDS] Legalize bottom"
-	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/3_4_lg_bottom.log,LEF_FILES="$(LEF_FILES_UPPER_COVER)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_opt_lg_bottom.log -files $(CADENCE_SCRIPTS_DIR)/innovus_opt_lg_bottom.tcl)
+	$(call _start_checkpoint,3_legalize,3_place)
+	$(call _run_with_tmp_log,$(LOG_DIR)/3_design_opt.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_3d_design_opt.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_design_opt.tcl)
+	$(call _finish_cds_checkpoint,3_place,3_design_opt,CDS_PLACEMENT_COMPLETE)
 
 .PHONY: cds-cts
 cds-cts:
@@ -902,70 +1169,123 @@ cds-cts:
 	@$(MAKE) --no-print-directory DESIGN_CONFIG="$(DESIGN_CONFIG)" cds-cts-owner-tree
 	@$(MAKE) --no-print-directory DESIGN_CONFIG="$(DESIGN_CONFIG)" cds-cts-receive-opt
 	@$(MAKE) --no-print-directory DESIGN_CONFIG="$(DESIGN_CONFIG)" cds-cts-finalize
-	@cat $(LOG_DIR)/4_0_cts_owner_tree.log $(LOG_DIR)/4_1_cts_receive_opt.log $(LOG_DIR)/4_3_cts_finalize.log > $(LOG_DIR)/4_1_cts.log
-	@cat $(LOG_DIR)/cadence_innovus_3d_cts_owner_tree.log $(LOG_DIR)/cadence_innovus_3d_cts_receive_opt.log $(LOG_DIR)/cadence_innovus_3d_cts_finalize.log > $(LOG_DIR)/cadence_innovus_3d_cts.log
+	@$(MAKE) --no-print-directory DESIGN_CONFIG="$(DESIGN_CONFIG)" cds-cts-logs
 
-# Explicit legacy CTS target for robustness comparison.
-.PHONY: cds-cts-legacy
-cds-cts-legacy:
-	@echo "[CDS] Legacy CTS"
-	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/4_1_cts.log,SC_FILE="$(SC_LEF_CTS)" SC_LEF="$(SC_LEF_CTS)" LEF_FILES="$(LEF_FILES_CTS)" ADDITIONAL_LEFS="$(ADDITIONAL_LEFS_CTS)" COVER_LAYER="$(COVER_LAYER)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_3d_cts.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_cts_legacy.tcl)
+.PHONY: cds-cts-logs
+cds-cts-logs:
+	@set -e; cd "$(LOG_DIR)"; \
+	for log in 4_0_cts_owner_tree.log 4_1_cts_receive_opt.log 4_3_cts_finalize.log; do \
+		if [[ -f "$$log" ]]; then cat "$$log"; fi; \
+	done > 4_1_cts.log
+	@set -e; cd "$(LOG_DIR)"; \
+	for stage in owner_tree receive_opt finalize; do \
+		log="cadence_innovus_3d_cts_$$stage.log"; \
+		if [[ -f "$$log" ]]; then cat "$$log"; fi; \
+	done > cadence_innovus_3d_cts.log
 
 # Internal staged CTS targets. The public interface should stay cds-cts.
 .PHONY: cds-cts-owner-tree
 cds-cts-owner-tree:
 	@echo "[CDS] CTS owner-tree (LEF/COVER: LEF_FILES_CTS_OWNER)"
 	@$(call _mkstdirs)
+	$(call _start_checkpoint,3_place,4_0_cts_owner_tree,4_1_cts_receive_opt 4_cts)
 	$(call _run_with_tmp_log,$(LOG_DIR)/4_0_cts_owner_tree.log,LEF_FILES="$(LEF_FILES_CTS_OWNER)" COVER_LAYER="$(COVER_LAYER)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_3d_cts_owner_tree.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_cts_owner_tree.tcl)
+	$(call _finish_cds_checkpoint,4_0_cts_owner_tree,4_0_cts_owner_tree,CDS_CTS_COMPLETE)
 
 .PHONY: cds-cts-receive-opt
 cds-cts-receive-opt:
 	@echo "[CDS] CTS receive-opt (LEF/COVER: LEF_FILES_CTS_RECEIVE)"
 	@$(call _mkstdirs)
+	$(call _start_checkpoint,4_0_cts_owner_tree,4_1_cts_receive_opt,4_cts)
 	$(call _run_with_tmp_log,$(LOG_DIR)/4_1_cts_receive_opt.log,LEF_FILES="$(LEF_FILES_CTS_RECEIVE)" COVER_LAYER="$(COVER_LAYER)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_3d_cts_receive_opt.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_cts_receive_opt.tcl)
+	$(call _finish_cds_checkpoint,4_1_cts_receive_opt,4_1_cts_receive_opt,CDS_CTS_COMPLETE)
 
 .PHONY: cds-cts-finalize
 cds-cts-finalize:
 	@echo "[CDS] CTS finalize (LEF/COVER: LEF_FILES_CTS_FINALIZE)"
 	@$(call _mkstdirs)
+	$(call _start_checkpoint,4_1_cts_receive_opt,4_cts)
 	$(call _run_with_tmp_log,$(LOG_DIR)/4_3_cts_finalize.log,LEF_FILES="$(LEF_FILES_CTS_FINALIZE)" COVER_LAYER="$(COVER_LAYER)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_3d_cts_finalize.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_cts_finalize.tcl)
+	$(call _finish_cds_checkpoint,4_cts,4_3_cts_finalize,CDS_CTS_COMPLETE)
 
-.PHONY: cds-route-new
-cds-route-new:
-	@echo "[CDS] Route (route-only -> postroute-receive -> postroute-owner)"
+.PHONY: cds-tiered-postroute-eco
+cds-tiered-postroute-eco:
+	@echo "[CDS] Route and tiered postRoute ECO (receive -> owner -> full-stack ENC)"
 	@$(call _mkstdirs)
 	@$(MAKE) --no-print-directory DESIGN_CONFIG="$(DESIGN_CONFIG)" cds-route-only
 	@$(MAKE) --no-print-directory DESIGN_CONFIG="$(DESIGN_CONFIG)" cds-postroute-receive
 	@$(MAKE) --no-print-directory DESIGN_CONFIG="$(DESIGN_CONFIG)" cds-postroute-owner
-	@cat $(LOG_DIR)/5_0_route.log $(LOG_DIR)/5_1_postroute_receive.log $(LOG_DIR)/5_2_postroute_owner.log > $(LOG_DIR)/5_route.log
+	@cat $(LOG_DIR)/5_0_route.log $(LOG_DIR)/5_1_postroute_receive.log $(LOG_DIR)/5_2_postroute_owner.log $(LOG_DIR)/5_3_postroute_finalize.log > $(LOG_DIR)/5_route.log
 	@cat $(LOG_DIR)/cadence_innovus_3d_route_only.log $(LOG_DIR)/cadence_innovus_3d_postroute_receive.log $(LOG_DIR)/cadence_innovus_3d_postroute_owner.log > $(LOG_DIR)/cadence_innovus_3d_route.log
 
-# Explicit legacy route target for robustness comparison.
+# A platform with paired masters and validated via tables can select two passes.
+export CDS_CELL_FLIP_PIN_ACCESS ?= 0
+export CDS_PIN_ACCESS_PROFILE ?= $(PLATFORM_DIR)/pin_access/profile.json
+export CDS_ROUTE_USE_AUTO_VIA ?= 1
+export CDS_ROUTE_TIMING_DRIVEN ?= 1
+export CDS_ROUTE_SI_DRIVEN ?= 1
+export CDS_PIN_ACCESS_ITERATIONS ?= 6
+export CDS_PIN_ACCESS_REROUTE_CLOCKS ?= 0
+export CDS_PIN_ACCESS_ROUTE_ARGS
+export SKIP_CDS_ROUTE_REPAIR ?= 0
+export CDS_ROUTE_DRC_ECO ?= 1
 .PHONY: cds-route
 cds-route:
-	@echo "[CDS] Legacy route"
+	$(call _require_checkpoint,4_cts)
+ifeq ($(CDS_CELL_FLIP_PIN_ACCESS),1)
+	@echo "[CDS] Upper-tier pin access, anchor mapping and full routing"
 	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/5_route.log,LEF_FILES="$(LEF_FILES_ROUTE)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_3d_route.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_route_legacy.tcl)
+	$(call _run_with_tmp_log,$(LOG_DIR)/5_route.log,LEF_FILES="$(LEF_FILES_ROUTE)" $(TIME_CMD) bash "$(CADENCE_SCRIPTS_DIR)/pin_access/run.sh")
+else ifeq ($(CDS_CELL_FLIP_PIN_ACCESS),0)
+	@echo "[CDS] Single-pass route"
+	@$(call _mkstdirs)
+	@touch "$(RESULTS_DIR)/5_route.incomplete"
+	$(call _run_with_tmp_log,$(LOG_DIR)/5_route.log,CDS_ROUTE_OUTPUT=final LEF_FILES="$(LEF_FILES_ROUTE)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_3d_route.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_route.tcl)
+	$(call _finish_cds_checkpoint,5_route,5_route,CDS_ROUTE_COMPLETE)
+else
+	@echo "[ERROR][CDS] CDS_CELL_FLIP_PIN_ACCESS must be 0 or 1" >&2; exit 1
+endif
 
-# Internal staged route targets. The public interface should stay cds-route.
+# Staged routing starts from 4_cts. It cannot preserve the Cell-Flip anchors.
 .PHONY: cds-route-only
 cds-route-only:
+ifneq ($(CDS_CELL_FLIP_PIN_ACCESS),0)
+	@echo "[ERROR][CDS] Tiered postRoute ECO requires CDS_CELL_FLIP_PIN_ACCESS=0. Use cds-route for Cell-Flip." >&2; exit 1
+endif
 	@echo "[CDS] Route only (LEF/COVER: LEF_FILES_ROUTE_ONLY)"
 	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/5_0_route.log,LEF_FILES="$(LEF_FILES_ROUTE_ONLY)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_3d_route_only.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_route_only.tcl)
+	$(call _start_checkpoint,4_cts,5_0_route,5_1_postroute_receive)
+	@touch "$(RESULTS_DIR)/5_route.incomplete" "$(RESULTS_DIR)/5_2_postroute_owner.incomplete"
+	$(call _run_with_tmp_log,$(LOG_DIR)/5_0_route.log,CDS_ROUTE_OUTPUT=staged LEF_FILES="$(LEF_FILES_ROUTE_ONLY)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_3d_route_only.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_route.tcl)
+	$(call _finish_cds_checkpoint,5_0_route,5_0_route,CDS_ROUTE_COMPLETE)
 
 .PHONY: cds-postroute-receive
 cds-postroute-receive:
 	@echo "[CDS] PostRoute receive (LEF/COVER: LEF_FILES_POSTROUTE_RECEIVE)"
 	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/5_1_postroute_receive.log,LEF_FILES="$(LEF_FILES_POSTROUTE_RECEIVE)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_3d_postroute_receive.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_postroute_receive.tcl)
+	$(call _start_checkpoint,5_0_route,5_1_postroute_receive)
+	@touch "$(RESULTS_DIR)/5_route.incomplete" "$(RESULTS_DIR)/5_2_postroute_owner.incomplete"
+	$(call _run_with_tmp_log,$(LOG_DIR)/5_1_postroute_receive.log,CDS_POSTROUTE_ROLE=receive LEF_FILES="$(LEF_FILES_POSTROUTE_RECEIVE)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_3d_postroute_receive.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_postroute.tcl)
+	$(call _finish_cds_checkpoint,5_1_postroute_receive,5_1_postroute_receive,CDS_ROUTE_COMPLETE)
 
 .PHONY: cds-postroute-owner
 cds-postroute-owner:
 	@echo "[CDS] PostRoute owner (LEF/COVER: LEF_FILES_POSTROUTE_OWNER)"
 	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/5_2_postroute_owner.log,LEF_FILES="$(LEF_FILES_POSTROUTE_OWNER)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_3d_postroute_owner.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_postroute_owner.tcl)
+	$(call _start_checkpoint,5_1_postroute_receive,5_2_postroute_owner)
+	@touch "$(RESULTS_DIR)/5_route.incomplete"
+	$(call _run_with_tmp_log,$(LOG_DIR)/5_2_postroute_owner.log,CDS_POSTROUTE_ROLE=owner LEF_FILES="$(LEF_FILES_POSTROUTE_OWNER)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_3d_postroute_owner.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_postroute.tcl)
+	$(call _finish_cds_checkpoint,5_2_postroute_owner,5_2_postroute_owner,CDS_ROUTE_COMPLETE)
+	@$(MAKE) --no-print-directory DESIGN_CONFIG="$(DESIGN_CONFIG)" cds-postroute-finalize
+
+.PHONY: cds-postroute-finalize
+cds-postroute-finalize:
+	@echo "[CDS] Publish the post-route ENC with both tiers visible"
+	@$(call _mkstdirs)
+	$(call _require_checkpoint,5_2_postroute_owner)
+	@touch "$(RESULTS_DIR)/5_route.incomplete"
+	$(call _run_with_tmp_log,$(LOG_DIR)/5_3_postroute_finalize.log,LEF_FILES="$(LEF_FILES_ROUTE)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_3d_postroute_finalize.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_postroute_finalize.tcl)
+	$(call _finish_cds_checkpoint,5_route,5_3_postroute_finalize,CDS_ROUTE_COMPLETE)
 
 .PHONY: cds-final
 cds-final:
@@ -978,23 +1298,46 @@ cds-final:
 	$(call _run_with_tmp_log,$(LOG_DIR)/6_final.log,$(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_3d_final.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_final.tcl)
 	@echo "[CDS] Extract eval JSON"
 	@$(PYTHON_EXE) "$(EXTRACT_EVAL_METRICS_PY)" \
-		--innovus-summary "$(LOG_DIR)/final_summary.txt" \
+		--innovus-summary "$(LOG_DIR)/innovus_final_summary.txt" \
 		--innovus-output "$(REPORTS_DIR)/innovus_eval.json"
 
+# cds-final can evaluate an external SPEF. cds-restore uses the native RC corners.
+export CDS_FINAL_SPEF
+export CDS_SI_AWARE ?= 1
+export CDS_FINAL_RC_MODE ?= native
+# Never consume a previous 5_route checkpoint after a failed retry.
+.PHONY: cds-check-route
+cds-check-route:
+	@[[ ! -e "$(RESULTS_DIR)/5_route.incomplete" ]] || { echo "[ERROR][CDS] Rerun cds-route before evaluating the route" >&2; exit 1; }
+
+cds-restore cds-final: cds-check-route
 .PHONY: cds-restore
 cds-restore:
 	@echo "[CDS] Restore"
 	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/6_final-re.log,$(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_3d_final-re.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_final-re.tcl)
+	$(call _run_with_tmp_log,$(LOG_DIR)/6_final-re.log,$(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_3d_restore.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_restore.tcl)
 	@echo "[CDS] Extract eval JSON"
 	@$(PYTHON_EXE) "$(EXTRACT_EVAL_METRICS_PY)" \
-		--innovus-summary "$(LOG_DIR)/final_summary.txt" \
+		--innovus-summary "$(LOG_DIR)/innovus_final_summary.txt" \
 		--innovus-output "$(REPORTS_DIR)/innovus_eval.json"
 
 .PHONY: clean_all
 clean_all:
-	@echo "[ORD] Cleaning results, logs, objects, reports for $(DESIGN_NAME) on $(PLATFORM)/$(FLOW_VARIANT)"
-	@rm -rf $(RESULTS_DIR) $(LOG_DIR) $(OBJECTS_DIR) $(REPORTS_DIR)
+	@set -eu; \
+	for component in "$$WORK_PLATFORM" "$$DESIGN_NICKNAME" "$$FLOW_VARIANT"; do \
+	  [[ "$$component" =~ ^[[:alnum:]_][[:alnum:]_.+-]*$$ ]] || \
+	    { echo "Invalid clean_all path component '$$component'" >&2; exit 1; }; \
+	done; \
+	check_dir() { \
+	  local base="$$WORK_HOME/$$1" expected; \
+	  expected="$$base/$$WORK_PLATFORM/$$DESIGN_NICKNAME/$$FLOW_VARIANT"; \
+	  [[ "$$2" == "$$expected" && ! -L "$$base/$$WORK_PLATFORM" && ! -L "$${expected%/*}" ]] || \
+	    { echo "Refusing clean_all outside $$expected ($$2)" >&2; exit 1; }; \
+	}; \
+	check_dir results "$$RESULTS_DIR"; check_dir logs "$$LOG_DIR"; \
+	check_dir objects "$$OBJECTS_DIR"; check_dir reports "$$REPORTS_DIR"; \
+	echo "[flow] Cleaning $$WORK_PLATFORM/$$DESIGN_NICKNAME/$$FLOW_VARIANT"; \
+	rm -rf -- "$$RESULTS_DIR" "$$LOG_DIR" "$$OBJECTS_DIR" "$$REPORTS_DIR"
 
 # -------- HotSpot (reuse the OpenROAD variables) --------
 .PHONY: cds-hotspot

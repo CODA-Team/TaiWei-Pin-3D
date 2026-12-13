@@ -2,37 +2,15 @@
 # commands and reports are copyrighted by Cadence. We thank Cadence for
 # granting permission to share our research to help promote and foster the next
 # generation of innovators.
-# ============================================================
-# cts_stage_common.tcl
-# Shared helpers for staged 3D CTS:
-#   owner-tree -> receive-opt -> finalize
-# Each CTS stage is launched by its own Tcl entry script so the
-# Makefile can bind a stage-specific LEF/COVER view explicitly.
-# Public knobs:
-#   CTS_LAYER
-#   F2F_CTS_MODE
-#   F2F_CTS_HANDOFFS_PER_DOMAIN
-# ============================================================
-
-if {![llength [info commands _get]]} {
-  source $::env(CADENCE_SCRIPTS_DIR)/utils.tcl
-}
-if {![info exists ::lefs]} {
-  source $::env(CADENCE_SCRIPTS_DIR)/lib_setup.tcl
-}
-if {![info exists ::DESIGN]} {
-  source $::env(CADENCE_SCRIPTS_DIR)/design_setup.tcl
-}
-source $::env(CADENCE_SCRIPTS_DIR)/handoff_manager.tcl
-
-set LOG_DIR       [_get LOG_DIR]
-set RESULTS_DIR   [_get RESULTS_DIR]
-set REPORTS_DIR   [_get REPORTS_DIR]
-set OBJECTS_DIR   [_get OBJECTS_DIR]
+# Shared clock ownership, optional pre-CTS receive roots and CCOpt setup.
 
 proc cts_owner_tier {} {
   if {[info exists ::env(CTS_LAYER)] && $::env(CTS_LAYER) ne ""} {
-    return [string tolower $::env(CTS_LAYER)]
+    set tier [string tolower $::env(CTS_LAYER)]
+    if {$tier ni {upper bottom}} {
+      error "CTS_LAYER must be upper or bottom, got '$tier'"
+    }
+    return $tier
   }
   return "bottom"
 }
@@ -42,45 +20,6 @@ proc cts_receive_tier {} {
     return "bottom"
   }
   return "upper"
-}
-
-proc cts_owner_allow_net {} {
-  return [_effective_allow_net_class [cts_owner_requested_allow_net] 1]
-}
-
-proc cts_receive_allow_net {} {
-  return [_effective_allow_net_class [cts_receive_requested_allow_net] 1]
-}
-
-proc cts_owner_requested_allow_net {} {
-  if {[cts_owner_tier] eq "upper"} {
-    return [_normalize_allow_net_class "upper-only"]
-  }
-  return [_normalize_allow_net_class "bottom-only"]
-}
-
-proc cts_receive_requested_allow_net {} {
-  if {[cts_receive_tier] eq "upper"} {
-    return [_normalize_allow_net_class "upper-only"]
-  }
-  return [_normalize_allow_net_class "bottom-only"]
-}
-
-proc cts_semantic_allow_net {semantic_name} {
-  switch -- $semantic_name {
-    owner_only {
-      return [cts_owner_requested_allow_net]
-    }
-    receive_only {
-      return [cts_receive_requested_allow_net]
-    }
-    all {
-      return "all"
-    }
-    default {
-      error "Unsupported CTS semantic allow_net '$semantic_name'."
-    }
-  }
 }
 
 proc cts_mode {} {
@@ -97,52 +36,13 @@ proc cts_handoffs_per_domain {} {
   return 1
 }
 
-proc cts_stage_paths {stage results_dir objects_dir} {
-  set log_dir [_get LOG_DIR]
-  switch -- $stage {
-    owner-tree {
-      return [handoff_stage_paths "cts-owner-tree" $results_dir $objects_dir $log_dir]
-    }
-    receive-opt {
-      return [handoff_stage_paths "cts-receive-opt" $results_dir $objects_dir $log_dir]
-    }
-    finalize {
-      return [handoff_stage_paths "cts-finalize" $results_dir $objects_dir $log_dir]
-    }
-    default {
-      error "Unsupported staged CTS stage '$stage'."
-    }
-  }
-}
-
-proc cts_copy_file_if_exists {src dst} {
-  handoff_copy_file_if_exists $src $dst
-}
-
-proc cts_init_design_from_paths {stage_paths} {
-  handoff_init_design_from_paths $stage_paths
-  if {[info exists ::env(MAX_ROUTING_LAYER)]} {
-    setDesignMode -topRoutingLayer $::env(MAX_ROUTING_LAYER)
-  }
-  if {[info exists ::env(MIN_ROUTING_LAYER)]} {
-    setDesignMode -bottomRoutingLayer $::env(MIN_ROUTING_LAYER)
-  }
-}
-
+# Apply CCOpt routing settings and keep placed macros fixed during repair.
 proc cts_apply_common_ccopt_setup {} {
-  set_ccopt_property post_conditioning_enable_routing_eco 1
-  set_ccopt_property -cts_def_lock_clock_sinks_after_routing true
-  setOptMode -unfixClkInstForOpt false
-  cts_lock_all_macros
-}
-
-proc cts_lock_all_macros {} {
-  if {![llength [info commands pmu::set_tier_macro_status]]} {
-    puts "INFO: CTS macro lock skipped because pmu::set_tier_macro_status is unavailable."
-    return
-  }
+  cds::log_cmd set_ccopt_property post_conditioning_enable_routing_eco 1
+  cds::log_cmd set_ccopt_property -cts_def_lock_clock_sinks_after_routing true
+  cds::log_cmd setOptMode -unfixClkInstForOpt false
   foreach tier {upper bottom} {
-    pmu::set_tier_macro_status $tier fixed
+    cds::log_cmd pmu::set_tier_macro_status $tier fixed
   }
 }
 
@@ -158,29 +58,93 @@ proc cts_write_handoff_manifest {path label} {
   close $fh
 }
 
-proc cts_write_wrapper_artifacts {stage_paths} {
-  dict with stage_paths {
-    if {$wrapper_v ne ""} {
-      cts_copy_file_if_exists $v_in $wrapper_v
+# Optional pre-CTS topology for flat port clocks. The case supplies a Tcl
+# dictionary of source net -> non-inverting buffer master on the receive die.
+proc cts_receive_roots {} {
+  set roots [cds_args CDS_CTS_RECEIVE_ROOTS]
+  if {[llength $roots] % 2 || 2 * [dict size $roots] != [llength $roots]} {
+    error "CDS_CTS_RECEIVE_ROOTS expects unique source_net buffer_master pairs"
+  }
+  dict for {net master} $roots {
+    if {$net eq "" || ![string match "*_[cts_receive_tier]" $master]} {
+      error "Invalid receive clock root $net $master for [cts_receive_tier]"
     }
-    if {$wrapper_sdc ne ""} {
-      cts_copy_file_if_exists $sdc_in $wrapper_sdc
+  }
+  return $roots
+}
+
+# Check the input DEF before optDesign creates early global route estimates.
+# No receiver ECO should disturb a routed clock imported from another stage.
+proc cts_check_receive_clocks {roots} {
+  set clocks [cds::clock_source_names]
+  foreach name [dict keys $roots] {
+    set source [dbGet -e -p top.nets.name $name]
+    if {$name ni $clocks || [llength $source] != 1 || [dbGet $source.name] ne $name
+        || [dbGet -e $source.terms.isInput] ne "1"} {
+      error "Expected an SDC clock with one input port, got $name (sources=$clocks)"
     }
-    set legacy_manifest [file join $results_dir "4_0_cts_handoff.manifest"]
-    cts_write_handoff_manifest $legacy_manifest "owner-tree"
+    if {[llength [dbGet -e $source.wires]] || [llength [dbGet -e $source.vias]]} {
+      error "Clock $name is already routed. Start from 3_legalize"
+    }
   }
 }
 
-proc cts_write_stage_outputs {stage_paths} {
-  handoff_write_stage_outputs $stage_paths \
-    -def_args {-floorplan -routing} \
-    -copy_sdc 1 \
-    -save_design 1 \
-    -write_png 1 \
-    -write_manifest 1 \
-    -extra_manifest [list \
-      cts_mode [cts_mode] \
-      owner_tier [cts_owner_tier] \
-      receive_tier [cts_receive_tier] \
-      handoffs_per_domain [cts_handoffs_per_domain]]
+# Only split a direct port clock shared by both dies. A gated or buffered
+# tree needs its own sink grouping. Never unlock an existing clock route.
+proc cts_insert_receive_root {name master tier index} {
+  set source [dbGet -e -p top.nets.name $name]
+  set cell [dbGet -e -p head.libCells.name $master]
+  if {[llength $cell] != 1 || [dbGet $cell.name] ne $master || ![dbGet $cell.isBuffer]} {
+    error "Expected a receive buffer master, got $master"
+  }
+  if {[llength $source] != 1 || "fixed" in [dbGet -e -u $source.wires.status]
+      || "fixed" in [dbGet -e -u $source.vias.status]} {
+    error "Clock $name is missing or locked after preCTS"
+  }
+  set root CTS_RECEIVER_$index
+  set branch CTS_RECEIVER_NET_$index
+  if {[llength [dbGet -e -p top.insts.name $root]] || [llength [dbGet -e -p top.nets.name $branch]]} {
+    error "Clock root name collision on $root or $branch"
+  }
+
+  set pins {}
+  set xs {}
+  set ys {}
+  set owner_sinks 0
+  set owner [cts_owner_tier]
+  foreach term [dbGet -e $source.instTerms] {
+    set inst [dbGet $term.inst]
+    if {![dbGet $term.isInput] || ![dbGet $term.cellTerm.isClk]} {
+      error "$name has a non-clock or indirect load [dbGet $term.name]"
+    }
+    set type [dbGet $inst.cell.name]
+    if {[string match "*_$owner" $type]} {
+      incr owner_sinks
+      continue
+    }
+    set pin [lindex [dbGet $term.name] 0]
+    if {![string match "*_$tier" $type] || [regexp {\s} $pin]} {
+      error "Cannot assign $pin ($type) to the receive tier"
+    }
+    lappend pins $pin
+    lappend xs [dbGet $inst.pt_x]
+    lappend ys [dbGet $inst.pt_y]
+  }
+  if {!$owner_sinks || ![llength $pins]} { error "Clock $name must have sinks on both dies" }
+
+  # Seed near the median of the receiving sinks. Innovus legalizes the cell.
+  # The legacy -term parser expects space-separated names, including bus bits.
+  set mid [expr {[llength $pins] / 2}]
+  set loc [list [lindex [lsort -real $xs] $mid] [lindex [lsort -real $ys] $mid]]
+  cds::log_cmd ecoAddRepeater -term [join $pins " "] -cell $master -loc $loc \
+    -name $root -newNetName $branch
+  set net [dbGet -e -p top.nets.name $branch]
+  set sinks {}
+  if {[llength $net] == 1} {
+    foreach term [dbGet -e $net.instTerms] {
+      if {[dbGet $term.isInput]} { lappend sinks [lindex [dbGet $term.name] 0] }
+    }
+  }
+  if {[lsort $sinks] ne [lsort $pins]} { error "Incorrect receive sinks on $branch" }
+  puts "INFO(CDS): Clock $name owner_sinks=$owner_sinks receive_sinks=[llength $pins] root=$root tier=$tier"
 }

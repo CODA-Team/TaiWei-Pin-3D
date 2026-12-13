@@ -3,95 +3,76 @@
 # Shared helpers for staged OpenROAD CTS:
 #   ord-cts      -> owner-tree construction
 #   ord-cts-post -> receive-tier post-CTS optimization
-# Public target names and handoff filenames stay unchanged.
+# Stage entrypoints declare their own paths; these helpers do not schedule CTS.
 # ============================================================
 
-if {![llength [info commands or_cts_owner_tier]] || ![llength [info commands apply_tier_policy]] || ![llength [info commands mark_insts_by_master]]} {
+if {![llength [info commands or_cts_owner_tier]] || ![llength [info commands apply_tier_policy]]} {
   source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
-}
-
-# Preserve the physical state at a Tcl timing-repair error for diagnosis.
-proc or_cts_repair_timing_with_error_checkpoint {checkpoint_name} {
-  set code [catch {pin3d_repair_timing_helper} result options]
-  if {$code != 0} {
-    if {[catch {save_progress $checkpoint_name} checkpoint_error]} {
-      puts stderr "WARNING: Could not save $checkpoint_name: $checkpoint_error"
-    }
-    return -options $options $result
-  }
-  return $result
 }
 
 proc or_cts_receive_tier {} {
   return [or_cts_fix_tier]
 }
 
-proc or_cts_requested_allow_net {tier} {
-  switch -- $tier {
-    upper {
-      return "upper-only"
-    }
-    bottom {
-      return "bottom-only"
-    }
-    default {
-      error "Unsupported CTS tier '$tier'"
-    }
-  }
-}
-
-proc or_cts_effective_allow_net {tier} {
-  return [_effective_allow_net_class [or_cts_requested_allow_net $tier] 1]
-}
-
-proc or_cts_tier_master_pattern {tier} {
-  switch -- $tier {
-    upper {
-      return "*_upper"
-    }
-    bottom {
-      return "*_bottom"
-    }
-    default {
-      return ""
-    }
-  }
-}
-
-proc or_cts_set_fixed_tier_status {tier status {quiet 0}} {
-  set pattern [or_cts_tier_master_pattern $tier]
-  if {$pattern eq ""} {
-    return
-  }
-  if {!$quiet} {
-    puts "INFO(OR): CTS staged placement status tier=$tier pattern=$pattern status=$status"
-  }
-  mark_insts_by_master $pattern $status
-}
-
-proc or_cts_report_stage_banner {stage_label active_tier fixed_tier requested_allow_net effective_allow_net} {
-  puts "INFO(OR): staged CTS stage='$stage_label' owner_tier=[or_cts_owner_tier] receive_tier=[or_cts_receive_tier] active_tier=$active_tier fixed_tier=$fixed_tier requested_allow_net=$requested_allow_net effective_allow_net=$effective_allow_net"
-}
-
-proc or_cts_common_args {} {
-  set cts_args [list -sink_clustering_enable]
-  append_env_var cts_args CTS_BUF_DISTANCE -distance_between_buffers 1
-  append_env_var cts_args CTS_BUF_LIST -buf_list 1
-  append_env_var cts_args CTS_LIB_NAME -library 1
-
-  if {[env_var_exists_and_non_empty CTS_ARGS]} {
-    set cts_args $::env(CTS_ARGS)
-  } else {
-    # Let TritonCTS auto-pick clustering when the user does not force it.
-    append_env_var cts_args CTS_CLUSTER_SIZE -sink_clustering_size 1
-    append_env_var cts_args CTS_CLUSTER_DIAMETER -sink_clustering_max_diameter 1
-    if {[info exists ::env(OPENROAD_CTS_REPAIR_CLOCK_NETS_IN_CTS)]} {
-      if {$::env(OPENROAD_CTS_REPAIR_CLOCK_NETS_IN_CTS)} {
-        lappend cts_args -repair_clock_nets
+# The next stage reads DEF + SDC. Neither write_def nor OpenSTA write_sdc
+# includes OpenROAD's dont_touch flags. Export the surviving input and hook
+# locks only after the caller has removed all temporary optimization masks.
+proc pin3d_append_cts_locks {sdc_path} {
+  set locks [pin3d_capture_placement_locks]
+  set file [open $sdc_path a]
+  try {
+    foreach {kind command} {instances get_cells nets get_nets} {
+      set names [lsort [dict keys [dict get $locks $kind]]]
+      if {![llength $names]} { continue }
+      # Quote each name once. Passing a nested Tcl list through OpenSTA's
+      # pattern parser doubles the backslashes in escaped bus indices.
+      foreach name $names {
+        puts $file [format {set_dont_touch [%s %s]} $command [list $name]]
       }
-    } else {
-      lappend cts_args -repair_clock_nets
+      puts "INFO(OR): preserved [llength $names] locked $kind in $sdc_path"
     }
+  } finally {
+    close $file
   }
-  return $cts_args
+}
+
+# Fix only movable cells on the inactive die. DEF FIXED cells, macros and
+# COVER cells must retain their input status even when the stage fails.
+proc or_cts_freeze_tier {tier} {
+  if {$tier ni {upper bottom}} { error "Unsupported CTS tier '$tier'" }
+  set pattern "*_$tier"
+  set saved {}
+  foreach inst [[ord::get_db_block] getInsts] {
+    set master [$inst getMaster]
+    if {![string match -nocase $pattern [$master getName]] ||
+        [$master getType] in {BLOCK COVER} || ![master_has_site $master]} {
+      continue
+    }
+    set status [$inst getPlacementStatus]
+    if {$status in {FIRM LOCKED COVER}} { continue }
+    dict set saved [$inst getName] $status
+    $inst setPlacementStatus FIRM
+  }
+  puts "INFO(OR): CTS temporarily fixed [dict size $saved] cells on $tier"
+  return $saved
+}
+
+proc or_cts_restore_tier {saved} {
+  set block [ord::get_db_block]
+  dict for {name status} $saved {
+    set inst [$block findInst $name]
+    if {$inst ni {"" NULL}} { $inst setPlacementStatus $status }
+  }
+}
+
+proc or_cts_report_stage_banner {stage_label active_tier fixed_tier allow_net} {
+  puts "INFO(OR): staged CTS stage='$stage_label' owner_tier=[or_cts_owner_tier] receive_tier=[or_cts_receive_tier] active_tier=$active_tier fixed_tier=$fixed_tier allow_net=$allow_net"
+}
+
+# Save a failure checkpoint at the caller's explicit prefix.
+# Called after leaving the tier view, so both real master sets are present.
+proc or_cts_save_failure_checkpoint {prefix} {
+  puts "INFO(OR): Saving CTS failure checkpoint ${prefix}.odb / ${prefix}.sdc"
+  write_db ${prefix}.odb
+  write_sdc -no_timestamp ${prefix}.sdc
 }

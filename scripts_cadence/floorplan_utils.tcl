@@ -3,13 +3,10 @@
 # commands and reports are copyrighted by Cadence. We thank Cadence for
 # granting permission to share our research to help promote and foster the next
 # generation of innovators.
-# tier_floorplan_utils.tcl
-#   - Tier-aware instance area and core sizing helpers
+# floorplan_utils.tcl
+#   - Tier-aware area, core sizing and RDL track generation
 #   - Assumes master name suffix: *_upper or *_bottom
 # ============================================================
-# Ensure namespace exists
-namespace eval tier {}
-
 namespace eval tier {
 
   # Sum a list of numeric values (ignore empty)
@@ -74,87 +71,24 @@ namespace eval tier {
   }
 }
 
-proc _mt_layer_exists {layer} {
-  if {![catch {dbGet head.layers.name} layers] && $layers ne ""} {
-    return [expr {[lsearch -exact $layers $layer] >= 0}]
-  }
-  return 1
-}
-
-proc _mt_box4 {use_core} {
-  # Return {lx ly ux uy} as a Tcl list of 4 numbers (microns)
-  set r [expr {$use_core ? [dbGet top.fPlan.coreBox] : [dbGet top.fPlan.box]}]
-  set r [string trim $r]
-  # 1) Normal case: r itself is a 4-element Tcl list
-  if {[llength $r] == 4} { return $r }
-  # 2) Some cases: r is a 1-element list whose element is the 4-element list
-  if {[llength $r] == 1} {
-    set r1 [lindex $r 0]
-    if {[llength $r1] == 4} { return $r1 }
-  }
-  # 3) Last resort: strip braces and re-parse
-  set r2 $r
-  regsub -all {[{}]} $r2 "" r2
-  set r2 [string trim $r2]
-  if {[llength $r2] == 4} { return $r2 }
-
-  error "make_tracks: cannot parse box (expect 4 numbers), got: '$r'"
-}
-
-proc _mt_num_tracks {start step lo hi} {
-  if {$step <= 0} { return 0 }
-  if {$start < $lo} {
-    set start [expr {$start + ceil( ($lo - $start)/$step )*$step}]
-  }
-  set span [expr {$hi - $start}]
-  if {$span < 0} { return 0 }
-  return [expr {int(floor($span/$step)) + 1}]
-}
-
-proc make_tracks {layer args} {
-  array set opt {
-    -x_offset ""
-    -x_pitch  ""
-    -y_offset ""
-    -y_pitch  ""
-    -use_core 0
-    -quiet    0
-  }
-
-  if {[llength $args] % 2} {
-    error "make_tracks $layer: args must be key-value pairs, got: $args"
-  }
-  foreach {k v} $args {
-    if {![info exists opt($k)]} { error "make_tracks $layer: unknown option $k" }
-    set opt($k) $v
-  }
-
-  if {![llength [info commands createTrack]]} {
-    error "make_tracks: createTrack not found."
-  }
-
-  if {![_mt_layer_exists $layer]} {
-    if {!$opt(-quiet)} { puts "INFO(make_tracks): skip $layer (layer not in tech DB)" }
-    return
-  }
-
-  lassign [_mt_box4 $opt(-use_core)] lx ly ux uy
-
-  if {$opt(-x_offset) ne "" && $opt(-x_pitch) ne ""} {
-    set startX [expr {double($lx) + double($opt(-x_offset))}]
-    set stepX  [expr {double($opt(-x_pitch))}]
-    set numX   [_mt_num_tracks $startX $stepX $lx $ux]
-    if {$numX > 0 && [catch {createTrack -dir X -layer $layer -num $numX -start $startX -step $stepX} e] && !$opt(-quiet)} {
-      puts "WARN(make_tracks): createTrack failed ($layer X). Err: $e"
+# Innovus generateTracks can shift the origin and borrow the pitch of a
+# neighboring metal. Rebuild only the platform's RDL layers on the LEF grid.
+# The floorplan starts at (0,0). Count tracks in integer DBU across the die.
+proc tier::create_rdl_tracks {layer} {
+  set ptr [lindex [dbGet -e -p head.layers.name $layer] 0]
+  if {$ptr eq ""} { error "Missing RDL layer $layer in the loaded technology" }
+  set dbu [dbGet head.dbUnits]
+  lassign [lindex [dbGet -d top.fPlan.box] 0] lx ly ux uy
+  cds::log_cmd deleteTrack -layer $layer
+  foreach axis {X Y} lower [list $lx $ly] upper [list $ux $uy] {
+    set pitch [dbGet -d $ptr.pitch$axis]
+    set offset [dbGet -d $ptr.offset$axis]
+    set start [expr {$lower + $offset}]
+    if {$pitch <= 0 || $offset < 0 || $start >= $upper} {
+      error "Invalid RDL grid on $layer axis=$axis offset=$offset pitch=$pitch die_limit=$upper"
     }
-  }
-
-  if {$opt(-y_offset) ne "" && $opt(-y_pitch) ne ""} {
-    set startY [expr {double($ly) + double($opt(-y_offset))}]
-    set stepY  [expr {double($opt(-y_pitch))}]
-    set numY   [_mt_num_tracks $startY $stepY $ly $uy]
-    if {$numY > 0 && [catch {createTrack -dir Y -layer $layer -num $numY -start $startY -step $stepY} e] && !$opt(-quiet)} {
-      puts "WARN(make_tracks): createTrack failed ($layer Y). Err: $e"
-    }
+    set count [expr {1 + ($upper - $start) / $pitch}]
+    cds::log_cmd createTrack -dir $axis -layer $layer -num $count \
+      -start [expr {double($start) / $dbu}] -step [expr {double($pitch) / $dbu}]
   }
 }

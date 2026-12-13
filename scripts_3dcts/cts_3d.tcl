@@ -11,9 +11,20 @@
 #   Phase 6  — Hold repair (data-path delay insertion)
 # =========================================
 
+# SKIP_CTS_3D_REPAIR also controls the balanced-tree extraction process.
+# CTS itself, buffer sizing and final dirty-cell legalization still run.
 utl::set_metrics_stage "cts_3d__{}"
 source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
+
+set skip_repair [stage_skip_repair SKIP_CTS_3D_REPAIR]
+set skip_inverters [repair_step_skipped SKIP_CTS_3D_REPAIR_CLOCK_INVERTERS $skip_repair]
+set skip_clock_nets [repair_step_skipped SKIP_CTS_3D_REPAIR_CLOCK_NETS $skip_repair]
+set skip_timing [repair_step_skipped SKIP_CTS_3D_REPAIR_TIMING $skip_repair \
+  [legacy_repair_flag SKIP_CTS_REPAIR_TIMING 1]]
+# Phase 6 has its own opt-in, independent of the Phase 4 timing pass.
+set skip_hold [repair_step_skipped SKIP_CTS_3D_REPAIR_HOLD $skip_repair \
+  [expr {![legacy_repair_flag ENABLE_HOLD_REPAIR 1]}]]
 
 foreach required_env {RESULTS_DIR REPORTS_DIR LOG_DIR OBJECTS_DIR CTS3D_WORK_DIR SCRIPTS_3DCTS_DIR} {
   if {![info exists ::env($required_env)] || $::env($required_env) eq ""} {
@@ -54,6 +65,13 @@ source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/floorplan_utils.tcl
 source $::env(SCRIPTS_3DCTS_DIR)/platform_config.tcl
 source $::env(SCRIPTS_3DCTS_DIR)/placement_legalization_utils.tcl
+
+source $::env(OPENROAD_SCRIPTS_DIR)/tier_view.tcl
+
+# The existing native CTS construction/refinement uses the owner's physical
+# view. Reproduce that view in memory, without loading a COVER LEF. The scope
+# ends before the raw handoff is written; both physical tiers remain in it.
+pin3d_with_tier_view [or_cts_owner_tier] {
 
 # 3D Construction Policy Engine (Item 1, ): when CTS_POLICY_ENGINE=1,
 # measure design structure from the loaded ODB and decide the 3D-CTS levers
@@ -412,8 +430,8 @@ proc report_cross_tier_stats {} {
 #   2. estimate_parasitics → set_propagated_clock
 #   3. Re-extract FF→FF + IO timing graphs with propagated-clock slacks
 #
-# CTS_REUSE_TIMING_GRAPH=1: skip Phase 1 sub-OpenROAD if pre-CTS CSVs
-# already exist (e.g., re-running Phase 3+ without re-extracting graphs).
+# CTS_REUSE_TIMING_GRAPH=1 reuses the pair of pre-CTS CSVs only when
+# their balanced-tree repair settings match this run.
 # Useful for large designs (IBEX ~3h, ariane133 ~10h) where Phase 1 is
 # the bottleneck and graphs from a previous run are still valid.
 # =====================================================================
@@ -438,18 +456,25 @@ if {[info exists ::env(ENABLE_PROPAGATED_CTS)] && $::env(ENABLE_PROPAGATED_CTS)}
   set ::env(CTS_TIMING_GRAPH_CSV) $_ff_csv
   set ::env(CTS_IO_TIMING_CSV)    $_io_csv
 
-  # Check CTS_REUSE_TIMING_GRAPH: skip Phase 1 if CSVs already exist.
+  # Older flows always ran both repairs. An interrupted extraction leaves
+  # an empty marker so a partial CSV pair can never count as a cache hit.
+  set repair_marker [file join $::env(CTS3D_WORK_DIR) phase1_repair.txt]
+  set cached_skips {0 0}
+  if {[file isfile $repair_marker]} {
+    set channel [open $repair_marker r]
+    try { set cached_skips [gets $channel] } finally { close $channel }
+  }
   set _reuse_graphs [expr {
-    [info exists ::env(CTS_REUSE_TIMING_GRAPH)] &&
-    $::env(CTS_REUSE_TIMING_GRAPH) &&
-    [file exists $_ff_csv] && [file exists $_io_csv]
+    [_get CTS_REUSE_TIMING_GRAPH 0] &&
+    $cached_skips eq [list $skip_inverters $skip_clock_nets] &&
+    [file isfile $_ff_csv] && [file size $_ff_csv] > 0 &&
+    [file isfile $_io_csv] && [file size $_io_csv] > 0
   }]
 
   if {$_reuse_graphs} {
-    puts "\n========== Phase 1: SKIPPED (CTS_REUSE_TIMING_GRAPH=1, CSVs exist) =========="
+    puts "\n========== Phase 1: SKIPPED (matching repair settings and cached CSVs) =========="
     puts ">>> Reusing: $_ff_csv"
     puts ">>> Reusing: $_io_csv"
-    set _phase1_ok 1
   } else {
     puts "\n========== Phase 1: Balanced CTS + Propagated-Clock Extraction =========="
     set _phase1_t0 [clock seconds]
@@ -457,60 +482,53 @@ if {[info exists ::env(ENABLE_PROPAGATED_CTS)] && $::env(ENABLE_PROPAGATED_CTS)}
     set num_cores $::env(NUM_CORES)
     set phase1a_cmd [list $openroad_exe -threads $num_cores -exit $phase1a_script]
     puts ">>> Sub-OpenROAD: $phase1a_cmd"
-    if {[catch {exec {*}$phase1a_cmd} phase1a_out]} {
-      puts "WARNING: Phase 1 failed:\n$phase1a_out"
-      puts ">>> Skipping Phase 2 (propagated-clock graphs unavailable)"
-      set _phase1_ok 0
-    } else {
-      puts $phase1a_out
-      set _phase1_ok 1
-    }
+    # A failed extraction must not leave the LP or hold budget loader
+    # consuming timing data from a previous experiment.
+    puts [exec {*}$phase1a_cmd 2>@1]
     set _phase1_elapsed [expr {[clock seconds] - $_phase1_t0}]
     puts ">>> Phase 1 elapsed: ${_phase1_elapsed}s ([expr {$_phase1_elapsed/60}]m [expr {$_phase1_elapsed%60}]s)"
   }
 
-  if {$_phase1_ok} {
-    # ==========================================================
-    # Phase 2: C++ LP-TNS Solve (OR-Tools GLOP)
-    # Delivery-constrained, endpoint-TNS, 2-phase (WNS→TNS).
-    # ==========================================================
-    puts "\n========== Phase 2: C++ LP-TNS Solve =========="
-    set _phase2_t0 [clock seconds]
+  # ==========================================================
+  # Phase 2: C++ LP-TNS Solve (OR-Tools GLOP)
+  # Delivery-constrained, endpoint-TNS, 2-phase (WNS→TNS).
+  # ==========================================================
+  puts "\n========== Phase 2: C++ LP-TNS Solve =========="
+  set _phase2_t0 [clock seconds]
 
-    set sigma_local [expr {[info exists ::env(PRE_CTS_SIGMA_LOCAL)] ? $::env(PRE_CTS_SIGMA_LOCAL) : 0.005}]
-    set sigma_pi    [expr {[info exists ::env(PRE_CTS_SIGMA_PI)]    ? $::env(PRE_CTS_SIGMA_PI) : 0.005}]
-    set lambda_reg  [expr {[info exists ::env(PRE_CTS_LAMBDA_REG)]  ? $::env(PRE_CTS_LAMBDA_REG) : 0.01}]
-    set hold_margin [expr {[info exists ::env(PRE_CTS_HOLD_MARGIN)] ? $::env(PRE_CTS_HOLD_MARGIN) : 0.010}]
-    set gamma_wns   [expr {[info exists ::env(PRE_CTS_GAMMA_WNS)]   ? $::env(PRE_CTS_GAMMA_WNS) : 10.0}]
-    set weight_io   [expr {[info exists ::env(PRE_CTS_WEIGHT_IO)]   ? $::env(PRE_CTS_WEIGHT_IO) : 1.0}]
-    set hard_pi_hold [expr {[info exists ::env(PRE_CTS_HARD_PI_HOLD)] ? $::env(PRE_CTS_HARD_PI_HOLD) : 0}]
-    set max_skew    [expr {[info exists ::env(PRE_CTS_MAX_SKEW)]    ? $::env(PRE_CTS_MAX_SKEW) : 0.100}]
+  set sigma_local [expr {[info exists ::env(PRE_CTS_SIGMA_LOCAL)] ? $::env(PRE_CTS_SIGMA_LOCAL) : 0.005}]
+  set sigma_pi    [expr {[info exists ::env(PRE_CTS_SIGMA_PI)]    ? $::env(PRE_CTS_SIGMA_PI) : 0.005}]
+  set lambda_reg  [expr {[info exists ::env(PRE_CTS_LAMBDA_REG)]  ? $::env(PRE_CTS_LAMBDA_REG) : 0.01}]
+  set hold_margin [expr {[info exists ::env(PRE_CTS_HOLD_MARGIN)] ? $::env(PRE_CTS_HOLD_MARGIN) : 0.010}]
+  set gamma_wns   [expr {[info exists ::env(PRE_CTS_GAMMA_WNS)]   ? $::env(PRE_CTS_GAMMA_WNS) : 10.0}]
+  set weight_io   [expr {[info exists ::env(PRE_CTS_WEIGHT_IO)]   ? $::env(PRE_CTS_WEIGHT_IO) : 1.0}]
+  set hard_pi_hold [expr {[info exists ::env(PRE_CTS_HARD_PI_HOLD)] ? $::env(PRE_CTS_HARD_PI_HOLD) : 0}]
+  set max_skew    [expr {[info exists ::env(PRE_CTS_MAX_SKEW)]    ? $::env(PRE_CTS_MAX_SKEW) : 0.100}]
 
-    set verilog_file "$::env(RESULTS_DIR)/[file tail [glob -nocomplain $::env(RESULTS_DIR)/3_place.v]]"
-    if {![file exists $verilog_file]} {
-      set verilog_file [lindex [glob -nocomplain $::env(RESULTS_DIR)/3_*.v] 0]
-      if {$verilog_file eq ""} { set verilog_file "" }
-    }
-
-    set ::env(CTS_FF_TIMING_GRAPH_CSV) $_ff_csv
-    set ::env(CTS_IO_TIMING_EDGES_CSV) $_io_csv
-    set ::env(CTS_SKEW_TARGETS_CSV)    "$::env(CTS3D_WORK_DIR)/pre_cts_skew_targets.csv"
-
-    puts "  LP params: sigma=$sigma_local pi=$sigma_pi lambda=$lambda_reg hold=$hold_margin"
-    puts "             gamma_wns=$gamma_wns io=$weight_io max_skew=$max_skew"
-
-    if {[catch {
-      dcts::solve_skew_lp $verilog_file \
-        $sigma_local $sigma_pi $lambda_reg $hold_margin \
-        $gamma_wns $weight_io $hard_pi_hold $max_skew
-    } lp_err]} {
-      puts "WARNING: Phase 2 LP failed: $lp_err"
-    } else {
-      puts ">>> Phase 2 complete — targets stored in C++ memory"
-    }
-    set _phase2_elapsed [expr {[clock seconds] - $_phase2_t0}]
-    puts ">>> Phase 2 elapsed: ${_phase2_elapsed}s ([expr {$_phase2_elapsed/60}]m [expr {$_phase2_elapsed%60}]s)"
+  set verilog_file "$::env(RESULTS_DIR)/[file tail [glob -nocomplain $::env(RESULTS_DIR)/3_place.v]]"
+  if {![file exists $verilog_file]} {
+    set verilog_file [lindex [glob -nocomplain $::env(RESULTS_DIR)/3_*.v] 0]
+    if {$verilog_file eq ""} { set verilog_file "" }
   }
+
+  set ::env(CTS_FF_TIMING_GRAPH_CSV) $_ff_csv
+  set ::env(CTS_IO_TIMING_EDGES_CSV) $_io_csv
+  set ::env(CTS_SKEW_TARGETS_CSV)    "$::env(CTS3D_WORK_DIR)/pre_cts_skew_targets.csv"
+
+  puts "  LP params: sigma=$sigma_local pi=$sigma_pi lambda=$lambda_reg hold=$hold_margin"
+  puts "             gamma_wns=$gamma_wns io=$weight_io max_skew=$max_skew"
+
+  if {[catch {
+    dcts::solve_skew_lp $verilog_file \
+      $sigma_local $sigma_pi $lambda_reg $hold_margin \
+      $gamma_wns $weight_io $hard_pi_hold $max_skew
+  } lp_err]} {
+    puts "WARNING: Phase 2 LP failed: $lp_err"
+  } else {
+    puts ">>> Phase 2 complete — targets stored in C++ memory"
+  }
+  set _phase2_elapsed [expr {[clock seconds] - $_phase2_t0}]
+  puts ">>> Phase 2 elapsed: ${_phase2_elapsed}s ([expr {$_phase2_elapsed/60}]m [expr {$_phase2_elapsed%60}]s)"
 }
 
 # =====================================================================
@@ -543,7 +561,7 @@ if {[dict size $_stage_entry_snapshot] == 0} {
 set _pre_cts_insts $_stage_entry_snapshot
 puts "  Stage-entry instances: [dict size $_stage_entry_snapshot]"
 
-repair_clock_inverters
+if {!$skip_inverters} { log_cmd repair_clock_inverters }
 
 set buf_list_3d [build_buf_list_3d]
 
@@ -879,9 +897,8 @@ set _phase4_t0 [clock seconds]
 
 estimate_parasitics -placement
 
-# Skip repair_timing (CTS only, not data path optimization)
-if { ![info exists ::env(SKIP_CTS_REPAIR_TIMING)] } { set ::env(SKIP_CTS_REPAIR_TIMING) 1 }
-if { !$::env(SKIP_CTS_REPAIR_TIMING) } {
+# Optional data timing repair is off by default in the native 3D path.
+if {!$skip_timing} {
   repair_timing_helper
   if {[info exists ::env(HETEROGENEOUS_3D)] && $::env(HETEROGENEOUS_3D)} {
     puts "  Skipping repair_timing DPL (heterogeneous 3D)"
@@ -893,75 +910,75 @@ if { !$::env(SKIP_CTS_REPAIR_TIMING) } {
 
 mark_insts_by_master "*${fix_layer}*" PLACED
 
-# Tier-aware repair_clock_nets: fix max-cap/max-slew, swap new buffers to correct tier
-set _pre_repair_insts [dict create]
-set _block [ord::get_db_block]
-foreach _inst [$_block getInsts] { dict set _pre_repair_insts [$_inst getName] 1 }
+# Tier correction applies only to buffers added by clock-net repair.
+if {!$skip_clock_nets} {
+  # Tier-aware repair_clock_nets: fix max-cap/max-slew, swap new buffers to correct tier
+  set _pre_repair_insts [dict create]
+  foreach _inst [$_block getInsts] { dict set _pre_repair_insts [$_inst getName] 1 }
 
-puts ">>> repair_clock_nets (pre-count: [dict size $_pre_repair_insts])"
-# Heterogeneous 3D: force RSZ to use only upper-tier cells for repair buffers.
-# Without this, RSZ picks bottom NG45 cells (higher max-cap) -> cross-tier clock nets.
-# NG45 naming (INV_X8_bottom) != ASAP7 naming (INVx2_ASAP7_75t_R_upper) ->
-# existing string map swap cannot fix the mismatch.
-if {[info exists ::env(HETEROGENEOUS_3D)] && $::env(HETEROGENEOUS_3D)} {
-  set_dont_use "*_bottom"
-  puts "  HETERO: set_dont_use *_bottom -- force upper-only repair buffers"
-}
-if {[catch {repair_clock_nets} err]} {
-  puts "WARNING: repair_clock_nets failed: $err"
-}
-if {[info exists ::env(HETEROGENEOUS_3D)] && $::env(HETEROGENEOUS_3D)} {
-  unset_dont_use "*_bottom"
-  puts "  HETERO: unset_dont_use *_bottom -- restored"
-}
+  puts ">>> repair_clock_nets (pre-count: [dict size $_pre_repair_insts])"
+  # Heterogeneous 3D: force RSZ to use only upper-tier cells for repair buffers.
+  # Without this, RSZ picks bottom NG45 cells (higher max-cap) -> cross-tier clock nets.
+  # NG45 naming (INV_X8_bottom) != ASAP7 naming (INVx2_ASAP7_75t_R_upper) ->
+  # existing string map swap cannot fix the mismatch.
+  if {[info exists ::env(HETEROGENEOUS_3D)] && $::env(HETEROGENEOUS_3D)} {
+    set_dont_use "*_bottom"
+    puts "  HETERO: set_dont_use *_bottom -- force upper-only repair buffers"
+  }
+  try {
+    log_cmd repair_clock_nets
+  } finally {
+    if {[_get HETEROGENEOUS_3D 0]} { unset_dont_use "*_bottom" }
+  }
 
-set _new_bufs 0
-set _swapped 0
-set _db [ord::get_db]
-foreach _inst [$_block getInsts] {
-  set _iname [$_inst getName]
-  if {[dict exists $_pre_repair_insts $_iname]} { continue }
-  incr _new_bufs
-  set _master_name [[$_inst getMaster] getName]
+  set _new_bufs 0
+  set _swapped 0
+  set _db [ord::get_db]
+  foreach _inst [$_block getInsts] {
+    set _iname [$_inst getName]
+    if {[dict exists $_pre_repair_insts $_iname]} { continue }
+    incr _new_bufs
+    set _master_name [[$_inst getMaster] getName]
 
-  # Determine tier from output net sinks (majority vote)
-  set _bottom_sinks 0
-  set _upper_sinks 0
-  foreach _iterm [$_inst getITerms] {
-    set _net [$_iterm getNet]
-    if {$_net == "NULL" || [$_iterm isOutputSignal] == 0} { continue }
-    foreach _sink_iterm [$_net getITerms] {
-      set _sink_inst [$_sink_iterm getInst]
-      if {$_sink_inst == $_inst} { continue }
-      set _sink_master [[$_sink_inst getMaster] getName]
-      if {[string match "*bottom*" $_sink_master]} { incr _bottom_sinks }
-      if {[string match "*upper*" $_sink_master]}  { incr _upper_sinks }
+    # Determine tier from output net sinks (majority vote)
+    set _bottom_sinks 0
+    set _upper_sinks 0
+    foreach _iterm [$_inst getITerms] {
+      set _net [$_iterm getNet]
+      if {$_net == "NULL" || [$_iterm isOutputSignal] == 0} { continue }
+      foreach _sink_iterm [$_net getITerms] {
+        set _sink_inst [$_sink_iterm getInst]
+        if {$_sink_inst == $_inst} { continue }
+        set _sink_master [[$_sink_inst getMaster] getName]
+        if {[string match "*bottom*" $_sink_master]} { incr _bottom_sinks }
+        if {[string match "*upper*" $_sink_master]}  { incr _upper_sinks }
+      }
+    }
+
+    set _target_tier [expr {$_bottom_sinks > $_upper_sinks ? 0 : 1}]
+    set _need_swap 0
+    if {$_target_tier == 0 && [string match "*_upper*" $_master_name]} {
+      set _new_master [string map {_upper _bottom} $_master_name]
+      set _need_swap 1
+    } elseif {$_target_tier == 1 && [string match "*_bottom*" $_master_name]} {
+      set _new_master [string map {_bottom _upper} $_master_name]
+      set _need_swap 1
+    }
+
+    if {$_need_swap} {
+      set _db_master [$_db findMaster $_new_master]
+      if {$_db_master != "NULL"} {
+        $_inst swapMaster $_db_master
+        incr _swapped
+      }
     }
   }
-
-  set _target_tier [expr {$_bottom_sinks > $_upper_sinks ? 0 : 1}]
-  set _need_swap 0
-  if {$_target_tier == 0 && [string match "*_upper*" $_master_name]} {
-    set _new_master [string map {_upper _bottom} $_master_name]
-    set _need_swap 1
-  } elseif {$_target_tier == 1 && [string match "*_bottom*" $_master_name]} {
-    set _new_master [string map {_bottom _upper} $_master_name]
-    set _need_swap 1
-  }
-
-  if {$_need_swap} {
-    set _db_master [$_db findMaster $_new_master]
-    if {$_db_master != "NULL"} {
-      $_inst swapMaster $_db_master
-      incr _swapped
-    }
-  }
+  puts "  Repair: $_new_bufs new buffers, $_swapped tier-swapped"
 }
-puts "  Repair: $_new_bufs new buffers, $_swapped tier-swapped"
 
-# Timing after repair_clock_nets, before DPL
-estimate_parasitics -placement
-report_timing_summary "After repair_clock_nets (before DPL)"
+# DPL also handles cells from CTS itself, even with repair disabled.
+log_cmd estimate_parasitics -placement
+report_timing_summary "Phase 4 before DPL"
 
 # Intermediate owner-view DPL
 # Bug fix: HETEROGENEOUS_3D (asap7_nangate45_3D) has no NG45 ROW in DEF.
@@ -1065,9 +1082,7 @@ puts ">>> Phase 5 elapsed: ${_phase5_elapsed}s ([expr {$_phase5_elapsed/60}]m [e
 # Phase 6: Hold Repair (data-path delay insertion)
 # =====================================================================
 set _phase6_t0 [clock seconds]
-if { ![info exists ::env(ENABLE_HOLD_REPAIR)] } { set ::env(ENABLE_HOLD_REPAIR) 1 }
-
-if { $::env(ENABLE_HOLD_REPAIR) } {
+if {!$skip_hold} {
   puts "\n========== Phase 6: Hold Repair =========="
   estimate_parasitics -placement
   set hold_wns_before [expr {[clamp_wns [sta::worst_slack_cmd "min"]] * 1e12}]
@@ -1154,6 +1169,8 @@ cts3d_place::write_dirty_report \
   [file join $::env(REPORTS_DIR) 4_cts_3d_dirty_instances.tsv] $_final_dirty
 
 puts "CTS3D_DIRTY_SUMMARY bottom=[llength $_dirty_bottom] upper=[llength $_dirty_upper] unknown=0 new=[dict get $_final_dirty new_count] master=[dict get $_final_dirty master_count] position=[dict get $_final_dirty position_count] orientation=[dict get $_final_dirty orientation_count] removed=[dict get $_final_dirty removed_count]"
+
+} ;# end runtime owner view
 
 write_db $::env(RESULTS_DIR)/4_cts_3d_raw.odb
 write_def $::env(RESULTS_DIR)/4_cts_3d_raw.def

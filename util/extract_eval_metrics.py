@@ -15,7 +15,11 @@ COMPARE_BY_METRIC = {
     "finish__timing__setup__ws": ">=",
     "finish__timing__setup__tns": ">=",
     "finish__route__cross_tier_nets__all": "<=",
+    "finish__route__inter_tier_nets": "<=",
     "finish__route__drc_errors": "<=",
+    "finish__route__drc_errors_all_nets": "<=",
+    "finish__route__connectivity_total": "<=",
+    "finish__route__special_net_opens": "<=",
     "finish__design__instance__area__stdcell": "<=",
     "finish__design__core__area": "<=",
     "finish__design__instance__area__macro": "<=",
@@ -33,7 +37,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--openroad-report-dir", type=Path, help="OpenROAD report directory.")
     parser.add_argument("--openroad-result-dir", type=Path, help="OpenROAD result directory.")
     parser.add_argument("--openroad-output", type=Path, help="Output JSON path for OpenROAD.")
-    parser.add_argument("--innovus-summary", type=Path, help="Innovus final_summary.txt path.")
+    parser.add_argument("--innovus-summary", type=Path, help="Innovus summary path (innovus_final_summary.txt).")
     parser.add_argument("--innovus-output", type=Path, help="Output JSON path for Innovus.")
     parser.add_argument(
         "--repo-root",
@@ -66,9 +70,10 @@ def extract_summary_label(summary_path: Path, label: str) -> int | float | None:
     if not summary_path.exists():
         return None
     for raw in summary_path.read_text(encoding="utf-8").splitlines():
-        line = raw.rstrip()
-        if line.startswith(label):
-            return parse_scalar(line.split()[-1])
+        # Match the complete label, e.g. Upper_Bottom and Upper_Bottom_IO.
+        fields = raw.strip().rsplit(None, 1)
+        if len(fields) == 2 and fields[0] == label:
+            return parse_scalar(fields[1])
     return None
 
 
@@ -98,13 +103,44 @@ def add_metric(
     payload[key] = {"value": value, "compare": COMPARE_BY_METRIC[key]}
 
 
+def add_crossings(payload, missing, summary_path: Path, stage_summary: Path | None = None) -> None:
+    """Old 'All' totals also contain local IO. Only recover proven crossings."""
+    count = None
+    for label in ("Cross-Tier Nets", "Inter-Tier Nets", "Cross-Tier Nets (U/B bridge)"):
+        count = extract_summary_label(summary_path, label)
+        if count is not None:
+            break
+    if count is None:
+        direct = extract_summary_label(summary_path, "Upper_Bottom")
+        with_io = extract_summary_label(summary_path, "Upper_Bottom_IO")
+        if direct is not None and with_io is not None:
+            count = int(direct) + int(with_io)
+    if count is None and stage_summary is not None:
+        count = parse_scalar(extract_first_match(stage_summary, r"^inter_tier_nets\s+(\d+)$"))
+    # Keep both published keys as aliases for readers of earlier evaluations.
+    add_metric(payload, missing, "finish__route__cross_tier_nets__all", count)
+    add_metric(payload, missing, "finish__route__inter_tier_nets", count)
+    local = extract_summary_label(summary_path, "Same-Tier IO Nets")
+    if local is not None:
+        payload["_meta"]["same_tier_io_nets"] = local
+
+
 def build_openroad_payload(
     repo_root: Path, log_dir: Path, report_dir: Path, result_dir: Path
 ) -> dict[str, Any]:
-    summary_path = log_dir / "final_summary.txt"
+    summary_path = log_dir / "openroad_final_summary.txt"
+    # Older runs shared one filename. Only trust an identified OpenROAD report.
+    if not summary_path.exists():
+        legacy = log_dir / "final_summary.txt"
+        if read_text(legacy).startswith("=== OpenROAD "):
+            summary_path = legacy
+    elif read_text(summary_path).startswith("=== Cadence "):
+        raise ValueError(f"Expected OpenROAD summary, found Cadence report in {summary_path}")
+
     finish_rpt = report_dir / "6_finish.rpt"
     drc_rpt = report_dir / "5_route_drc.rpt"
-    cross_tier_list = log_dir / "cross_tier_nets.list"
+    # Both tools can write cross_tier_nets.list. Only OpenROAD writes this summary.
+    cross_tier_summary = log_dir / "cross_tier_nets.summary.rpt"
 
     payload: dict[str, Any] = {
         "_meta": {
@@ -135,12 +171,6 @@ def build_openroad_payload(
     if power is None:
         power = parse_scalar(
             extract_first_match(finish_rpt, r"^Total\s+\S+\s+\S+\s+\S+\s+(\S+)")
-        )
-
-    cross_tier = extract_summary_label(summary_path, "Cross-Tier Nets (All)")
-    if cross_tier is None:
-        cross_tier = parse_scalar(
-            extract_first_match(cross_tier_list, r"^Total Cross-Tier Nets:\s+(\d+)")
         )
 
     # Marker reports are capped per type; prefer the complete native count.
@@ -182,7 +212,7 @@ def build_openroad_payload(
     add_metric(payload, missing, "finish__route__hb_via__count__phys", hb_via)
     add_metric(payload, missing, "finish__timing__setup__ws", wns)
     add_metric(payload, missing, "finish__timing__setup__tns", tns)
-    add_metric(payload, missing, "finish__route__cross_tier_nets__all", cross_tier)
+    add_crossings(payload, missing, summary_path, cross_tier_summary)
     add_metric(payload, missing, "finish__route__drc_errors", drc)
     add_metric(payload, missing, "finish__design__instance__area__stdcell", stdcell_area)
     add_metric(payload, missing, "finish__design__core__area", core_area)
@@ -198,6 +228,12 @@ def build_openroad_payload(
 
 
 def build_innovus_payload(summary_path: Path) -> dict[str, Any]:
+    # Explicit paths may refer to an archived report with the old filename.
+    if not summary_path.is_file():
+        raise FileNotFoundError(f"Missing Innovus summary: {summary_path}")
+    if summary_path.name == "openroad_final_summary.txt" or read_text(summary_path).startswith("=== OpenROAD "):
+        raise ValueError(f"Expected Innovus summary, found OpenROAD report in {summary_path}")
+
     payload: dict[str, Any] = {
         "_meta": {
             "tool": "Innovus",
@@ -207,17 +243,6 @@ def build_innovus_payload(summary_path: Path) -> dict[str, Any]:
         }
     }
     missing: list[str] = []
-
-    upper_bottom = extract_summary_label(summary_path, "Upper_Bottom")
-    upper_io = extract_summary_label(summary_path, "Upper_IO")
-    bottom_io = extract_summary_label(summary_path, "Bottom_IO")
-    upper_bottom_io = extract_summary_label(summary_path, "Upper_Bottom_IO")
-    unknown = extract_summary_label(summary_path, "Unknown_Tier")
-    cross_tier = None
-    if None not in (upper_bottom, upper_io, bottom_io, upper_bottom_io, unknown):
-        cross_tier = int(upper_bottom) + int(upper_io) + int(bottom_io) + int(upper_bottom_io) + int(unknown)
-    else:
-        cross_tier = extract_summary_label(summary_path, "Cross-Tier Nets (U/B only)")
 
     add_metric(
         payload,
@@ -237,13 +262,21 @@ def build_innovus_payload(summary_path: Path) -> dict[str, Any]:
         "finish__timing__setup__tns",
         extract_summary_label(summary_path, "TNS (ns)"),
     )
-    add_metric(payload, missing, "finish__route__cross_tier_nets__all", cross_tier)
+    add_crossings(payload, missing, summary_path)
     add_metric(
         payload,
         missing,
         "finish__route__drc_errors",
         extract_summary_label(summary_path, "DRC Violations"),
     )
+    # Older summaries only reported signal DRC. Never infer the all-net count.
+    drc_all = extract_summary_label(summary_path, "DRC All Nets")
+    if drc_all is not None:
+        add_metric(payload, missing, "finish__route__drc_errors_all_nets", drc_all)
+    add_metric(payload, missing, "finish__route__connectivity_total",
+               extract_summary_label(summary_path, "Total (info created)"))
+    add_metric(payload, missing, "finish__route__special_net_opens",
+               extract_summary_label(summary_path, "IMPVFC-200 (Special opens)"))
     add_metric(
         payload,
         missing,

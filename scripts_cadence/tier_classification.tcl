@@ -8,9 +8,9 @@
 # Rules:
 #   - instance tier comes from master / instance suffix naming
 #   - top-level IO term tier comes from actual placed pin routing layers
-#   - layers ending with "_m" belong to upper
-#   - non "_m" routing layers belong to bottom
-#   - hb_layer and ambiguous layer sets are treated as unknown
+#   - HBM_T and layers ending with "_m" belong to upper
+#   - other routing layers, including HBM_B, belong to bottom
+#   - bond cuts and ambiguous layer sets are treated as unknown
 # ============================================================
 
 if {[info exists ::tier_classification_loaded] && $::tier_classification_loaded} {
@@ -26,10 +26,6 @@ proc tier_is_bottom_tag {s} {
   expr {[string match "*_bottom" $s]}
 }
 
-proc tier_is_split_buffer_name {s} {
-  expr {[string match "SPLITBUF*" [string trim $s]]}
-}
-
 proc tier_layer_to_tier {layer_name} {
   set layer_name [string trim $layer_name]
   if {$layer_name eq ""} {
@@ -37,10 +33,10 @@ proc tier_layer_to_tier {layer_name} {
   }
 
   set lname [string tolower $layer_name]
-  if {$lname eq "hb_layer"} {
+  if {$lname in {hb_layer v_hb_b v_hb_t}} {
     return "unknown"
   }
-  if {[string match "*_m" $lname]} {
+  if {$lname eq "hbm_t" || [string match "*_m" $lname]} {
     return "upper"
   }
   return "bottom"
@@ -53,7 +49,7 @@ proc tier_term_routing_layers {term_ptr} {
       continue
     }
     set lname [string tolower $layer]
-    if {$lname eq "hb_layer"} {
+    if {$lname in {hb_layer v_hb_b v_hb_t}} {
       continue
     }
     if {[string match "via*" $lname]} {
@@ -71,10 +67,6 @@ proc tier_classify_inst_ptr {inst_ptr} {
 
   set ref_name [dbGet $inst_ptr.cell.name]
   set inst_name [dbGet $inst_ptr.name]
-
-  if {[tier_is_split_buffer_name $ref_name] || [tier_is_split_buffer_name $inst_name]} {
-    return "split_buffer"
-  }
 
   if {[tier_is_upper_tag $ref_name] || [tier_is_upper_tag $inst_name]} {
     return "upper"
@@ -115,28 +107,6 @@ proc tier_classify_term_ptr {term_ptr} {
   return "unknown"
 }
 
-proc tier_classify_object_ptr {obj_ptr} {
-  if {$obj_ptr eq "" || $obj_ptr eq "0x0"} {
-    return "unknown"
-  }
-
-  set obj_type [dbGet $obj_ptr.objType]
-  switch -- $obj_type {
-    inst {
-      return [tier_classify_inst_ptr $obj_ptr]
-    }
-    instTerm {
-      return [tier_classify_inst_term_ptr $obj_ptr]
-    }
-    term {
-      return [tier_classify_term_ptr $obj_ptr]
-    }
-    default {
-      return "unknown"
-    }
-  }
-}
-
 proc tier_net_presence_counts {net_ptr} {
   lassign [tier_net_presence_detail_counts $net_ptr] upper_count bottom_count _ unknown_count
   return [list $upper_count $bottom_count $unknown_count]
@@ -170,12 +140,6 @@ proc tier_net_presence_detail_counts {net_ptr} {
       }
       bottom {
         incr bottom_count
-      }
-      split_buffer {
-        # The split-net pass inserts a regular buffer interface between tiers.
-        # Downstream tier-only optimization should classify the retained net by
-        # the real retained sinks rather than by this synthetic relay pin.
-        continue
       }
       default {
         incr unknown_count

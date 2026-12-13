@@ -1,16 +1,81 @@
-# Nangate45 3D RC evaluation policy
+# RC evaluation policy
+
+## Platform selection
+
+OpenROAD selects the technology LEF, tracks, wire RC and extraction rules
+together. The three public 3D stacks enable the RCX layer-count check by
+default. Both Innovus and OpenROAD default to the 15-layer ASAP7 RDL view.
+Set `ASAP7_HBT_RDL=0` in both flows for the 13-layer direct-cut comparison. The heterogeneous view has 18 layers.
+An explicit `RCX_RULES` overrides the selected model. A layer count match
+alone cannot establish calibration. Standalone ASAP7 and heterogeneous 2D
+extraction require a matching deck supplied by the caller. The normal 2D
+physical synthesis step uses placement RC.
+
+## Cadence runtime and verification
+
+Keep `PROCESS` equal to the physical platform node. Library units, physical
+verification and the design configuration depend on it. Use
+`bash test/common/run_stage.sh asap7_3D audit cadence gcd cds-show-config`
+to inspect both configuration files without starting Innovus.
+
+- `CDS_RC_MODE=qrc` binds `QRC_FILE` to both RC corners. The runtime
+  `CDS_PROCESS_NODE` defaults to `PROCESS`. A missing requested file is an error.
+- `CDS_RC_MODE=lef` uses native approximate RC from the loaded technology
+  LEF. The runtime defaults to `setDesignMode -process 45`. This setting
+  leaves the physical stack, LEFs, libraries and library units unchanged.
+  It can affect tool defaults beyond RC. Keep the same settings for
+  comparisons and review warnings about missing resistance or capacitance.
+- `cds_verify_drc` saves the current Innovus `-process` and `-node`, applies
+  `PROCESS` and `CDS_DRC_NODE`, runs `verify_drc` and restores both values
+  in `finally`. The default DRC node is `N7` for ASAP7 and `unspecified`
+  otherwise. Resetting only `-process` can leave `N7` active. This covers
+  signal and all-net PinAccess checks, pre-ECO DRC and final reporting.
+- `cds-restore` uses the routed database and native extraction. `cds-final`
+  reads the text checkpoint and accepts an explicitly supplied SPEF. Check
+  `LOG_DIR/extraction_config.txt` and the `CMD(CDS)` lines before comparing
+  results. Restore checkpoints with the same RC model used to write them.
+
+ASAP7 3D and the heterogeneous configurations select LEF RC when no QRC
+file is supplied. An explicit model must match the complete active stack.
+LEF estimates are suitable for controlled experiments. Signoff requires
+a validated model.
+
+## Input-net switching power
+
+Stage power totals include switching on primary input nets, including clock
+roots. The input net ends at its loads. A buffer output already contributes
+to cell switching power and is counted once.
+
+- Innovus `cds-final` and `cds-restore` enable `-enable_input_net_power`
+  before `report_power`. The `Total Input Net Switching Power` line in
+  `power_Final.rpt` is already part of the total. DEF imports must reapply
+  propagated clocks because the text checkpoint carries the original SDC.
+- OpenROAD stage reports list `Input nets` and the native OpenSTA cell
+  subtotal separately. Each uniquely driven input contributes
+  `0.5 × C × V² × transitions/s` using the scene's pin and wire load and
+  OpenSTA activity. The interface uses a single voltage per corner, from
+  the max operating condition or the first Liberty default (bottom tier
+  in the supplied 3D stacks). Check this assumption for multi-voltage IO.
+  The first reported corner supplies the scalar summary and JSON metrics.
+
+The summary and evaluation JSON keep the report units. OpenROAD uses W.
+Check `Power Units` in the Innovus report (mW in the tested configurations)
+before comparing tools. Regenerate earlier reports from the same routed
+checkpoints when comparing clock topologies.
+
+## Nangate45 3D
 
 The bundled models support research comparisons, not calibrated 3D signoff.
 There is no validated `NG45.tch` in this platform. The bundled `typical.captable`
 is a 2D table and must not be silently applied to the mirrored 3D layer stack.
 
-## Configuration
+### Configuration
 
 - `CDS_RC_MODE=lef` explicitly initializes approximate native RC corners. This is
   the Nangate45 3D default for intermediate Cadence stages and is logged as such.
 - `CDS_RC_MODE=qrc QRC_FILE=/validated/model.tch` binds that file to both RC
   corners. Missing files fail instead of silently falling back to LEF RC.
-- `CDS_FINAL_RC_MODE=spef` is the Nangate45 3D default: final Innovus evaluation
+- `CDS_FINAL_RC_MODE=spef` is the Nangate45 3D default for `cds-final`. It
   imports `RESULTS_DIR/6_final.spef` into both corners. Run `ord-final` first.
   A missing SPEF, or one older than its routed DEF/netlist inputs, fails.
   `CDS_FINAL_SPEF` can explicitly select another SPEF; the caller must ensure

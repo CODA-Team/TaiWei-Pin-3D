@@ -47,3 +47,11 @@ platforms/process_scripts
 # temp cases
 work.codex/
 .pbs_*
+
+# EDA session output
+/.metrics
+
+# Install private technology data locally. Design configurations stay tracked.
+/platforms/tsmc28/
+/platforms/tsmc28_3D/
+/pdk_experiments/tsmc28_3D/

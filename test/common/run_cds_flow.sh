@@ -11,12 +11,13 @@ Arguments:
 Options:
   --variant <name>             Flow variant name (default: cadence)
   --start-from <stage>         Resume from a later stage, e.g. cds-place-init / cds-cts
+  --stop-after <stage>         Finish the named stage, e.g. cds-design-opt
   --skip-2d-part               Skip clean_all and cds-3d-flow-2dpart
   --reuse-2dpart <variant>     Reuse 2D-part artifacts from another variant
   --outer-iterations <n>       Override staged preCTS outer-loop iterations
   --num-cores <n>              Export NUM_CORES before launching
+  --tier-allow-net <class>     active (default), all, upper-only or bottom-only
   --allow-net-flow <on|off>    Export PIN3D_ALLOW_NET_FLOW
-  --split-net-flow <on|off>    Export PIN3D_SPLIT_NET_FLOW
   --use-flow <cadence>         Flow selector (default: cadence)
 
 Examples:
@@ -24,9 +25,10 @@ Examples:
   test/common/run_cds_flow.sh test/nangate45_3D/swerv_wrapper/cds --start-from cds-place-init
   test/common/run_cds_flow.sh test/nangate45_3D/swerv_wrapper/cds --reuse-2dpart cadence --start-from cds-pre
 EOF
-  exit 1
+  exit "${1:-1}"
 }
 
+if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then usage 0; fi
 if [[ $# -lt 1 ]]; then
   usage
 fi
@@ -45,8 +47,13 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --start-from)
-      [[ $# -ge 2 ]] || usage
+      [[ -n "${2:-}" ]] || usage
       export START_FROM="$2"
+      shift 2
+      ;;
+    --stop-after)
+      [[ -n "${2:-}" ]] || usage
+      export STOP_AFTER="$2"
       shift 2
       ;;
     --skip-2d-part)
@@ -68,14 +75,14 @@ while [[ $# -gt 0 ]]; do
       export NUM_CORES="$2"
       shift 2
       ;;
+    --tier-allow-net)
+      [[ -n "${2:-}" ]] || usage
+      export TIER_ALLOW_NET="$2"
+      shift 2
+      ;;
     --allow-net-flow)
       [[ $# -ge 2 ]] || usage
       export PIN3D_ALLOW_NET_FLOW="$2"
-      shift 2
-      ;;
-    --split-net-flow)
-      [[ $# -ge 2 ]] || usage
-      export PIN3D_SPLIT_NET_FLOW="$2"
       shift 2
       ;;
     --use-flow)
@@ -84,7 +91,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     -h|--help)
-      usage
+      usage 0
       ;;
     *)
       echo "ERROR: unknown option '$1'" >&2
@@ -119,6 +126,7 @@ echo "[run] case_dir=${CASE_DIR}"
 echo "[run] enablement=${ENABLEMENT} design=${DESIGN_NICKNAME}"
 echo "[run] flow_variant=${FLOW_VARIANT} use_flow=${USE_FLOW}"
 echo "[run] START_FROM=${START_FROM:-}"
+echo "[run] STOP_AFTER=${STOP_AFTER:-}"
 echo "[run] SKIP_2D_PART=${SKIP_2D_PART:-0}"
 echo "[run] REUSE_2DPART_FROM_VARIANT=${REUSE_2DPART_FROM_VARIANT:-}"
 

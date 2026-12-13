@@ -45,7 +45,8 @@ proc build_bottom_pdn {} {
   deselectAll
 
   catch {setAddStripeMode -stacked_via_top_layer M3}
-  catch {setAddStripeMode -stacked_via_bottom_layer M2}
+  # The M2 copy of each follow pin needs a via to its M1 rail.
+  setAddStripeMode -stacked_via_bottom_layer M1
   addStripe -layer M3 \
             -direction vertical \
             -nets {BOT_VDD BOT_VSS} \

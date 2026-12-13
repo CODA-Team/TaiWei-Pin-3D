@@ -1,11 +1,6 @@
 set pin3d_scripts_dir [file dirname [file normalize [info script]]]
 set ::env(OPENROAD_SCRIPTS_DIR) $pin3d_scripts_dir
 
-if {![info exists ::env(HANDOFF_TCL)] || $::env(HANDOFF_TCL) eq ""} {
-  puts stderr "ERROR: HANDOFF_TCL is not set."
-  exit 1
-}
-
 proc pin3d_normalize_optional {path} {
   if {$path eq ""} {
     return ""
@@ -154,37 +149,54 @@ proc pin3d_load_design_for_gui {design_file sdc_file} {
   }
 }
 
-set handoff_tcl [file normalize $::env(HANDOFF_TCL)]
-if {![file exists $handoff_tcl]} {
-  puts stderr "ERROR: handoff manifest not found: $handoff_tcl"
-  exit 1
-}
-
-source $handoff_tcl
-
-if {![info exists ::handoff::record]} {
-  puts stderr "ERROR: handoff manifest did not define ::handoff::record"
-  exit 1
-}
-
-set handoff_record $::handoff::record
-set stage_name [pin3d_dict_get $handoff_record stage]
-set stage_label [pin3d_dict_get $handoff_record stage_label $stage_name]
-
-foreach key {results_dir objects_dir log_dir} {
-  set value [pin3d_dict_get $handoff_record $key]
-  if {$value ne ""} {
-    set ::env([string toupper $key]) [pin3d_normalize_optional $value]
+# Migrated stages can be opened directly from their checkpoint files.
+# Keep manifest support for stages that have not been migrated yet.
+if {[info exists ::env(GUI_DESIGN_FILE)] && $::env(GUI_DESIGN_FILE) ne ""} {
+  set stage_name $::env(GUI_STAGE_NAME)
+  set stage_label "ord-$stage_name"
+  set design_file [file normalize $::env(GUI_DESIGN_FILE)]
+  set sdc_file [file normalize $::env(GUI_SDC_FILE)]
+  if {![file exists $design_file] || ![file exists $sdc_file]} {
+    error "Missing stage checkpoint $design_file or $sdc_file"
   }
-}
+} else {
+  if {![info exists ::env(HANDOFF_TCL)] || $::env(HANDOFF_TCL) eq ""} {
+    puts stderr "ERROR: HANDOFF_TCL is not set."
+    exit 1
+  }
+  set handoff_tcl [file normalize $::env(HANDOFF_TCL)]
+  if {![file exists $handoff_tcl]} {
+    puts stderr "ERROR: handoff manifest not found: $handoff_tcl"
+    exit 1
+  }
 
-set design_file [pin3d_select_design_input $handoff_record]
-if {$design_file eq ""} {
-  puts stderr "ERROR: no existing DEF/ODB found in handoff manifest: $handoff_tcl"
-  exit 1
-}
+  source $handoff_tcl
 
-set sdc_file [pin3d_select_sdc_input $handoff_record]
+  if {![info exists ::handoff::record]} {
+    puts stderr "ERROR: handoff manifest did not define ::handoff::record"
+    exit 1
+  }
+
+  set handoff_record $::handoff::record
+  set stage_name [pin3d_dict_get $handoff_record stage]
+  set stage_label [pin3d_dict_get $handoff_record stage_label $stage_name]
+
+  foreach key {results_dir objects_dir log_dir} {
+    set value [pin3d_dict_get $handoff_record $key]
+    if {$value ne ""} {
+      set ::env([string toupper $key]) [pin3d_normalize_optional $value]
+    }
+  }
+
+  set design_file [pin3d_select_design_input $handoff_record]
+  if {$design_file eq ""} {
+    puts stderr "ERROR: no existing DEF/ODB found in handoff manifest: $handoff_tcl"
+    exit 1
+  }
+
+  set sdc_file [pin3d_select_sdc_input $handoff_record]
+  puts "\[INFO\]\[GUI\] handoff=$handoff_tcl"
+}
 
 unset -nocomplain ::env(DEF_FILE)
 unset -nocomplain ::env(ODB_FILE)
@@ -204,7 +216,6 @@ if {$sdc_file ne ""} {
   set ::env(SDC_FILE) $sdc_file
 }
 
-puts "\[INFO\]\[GUI\] handoff=$handoff_tcl"
 puts "\[INFO\]\[GUI\] stage=$stage_name label=$stage_label"
 puts "\[INFO\]\[GUI\] design_file=$design_file"
 if {$sdc_file ne ""} {

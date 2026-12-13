@@ -9,9 +9,8 @@ runs one incremental global placement, and updates placement parasitics. It
 writes `RESULTS_DIR/io_feedback_assignment.list`, containing each signal port's
 boundary side and normalized coordinate along that side. The partition entrypoint rebuilds placement parasitics in its own OpenROAD
 process; `PIN3D_PARTITION_ESTIMATE_RC=1` provides the same estimation for a
-control with feedback disabled. The partition target
-already copies the results directory to the 3D platform directory, including
-this handoff file.
+control with feedback disabled. The launcher uses the same experiment directory for 2D and 3D.
+A reused variant must include the feedback file when this option is enabled.
 
 The enabled 3D IO stage requires that handoff and the matching partition file.
 It retains the boundary side and along-edge order, scales coordinates to the
@@ -28,14 +27,27 @@ This first experiment uses geometry and connectivity, without a new slack or
 cross-tier weighting objective. The incremental placement is not legalization;
 normal downstream per-tier legalization and routing remain required. The XY
 coordinates are mapped, not copied literally, because 2D and 3D dies differ.
-This path is implemented for the OpenROAD `ord-io` → `ord-pre` →
+This path is implemented for the OpenROAD `ord-io` → `ord-2d-opt` → `ord-tier-partition` → `ord-pre` →
 `ord-3d-floorplan` → `ord-3d-io` pipeline; it does not change Cadence IO placement
 or legacy PDN entrypoints that separately invoke `io_place.tcl`.
 
 With the flag disabled, the original IO/placement operations are retained and
 any stale feedback handoff in the 2D results directory is removed.
 
-Checks without an EDA license:
+`PIN3D_PARTITION_IO_POLICY=assigned` scores each IO using its TritonPart label.
+`legacy` (default) groups IO on a single partition for scoring. Both estimates
+are recorded in `partition.result.tcl`. The scoring choice is independent of
+the feedback switch. To compare IO geometry with the same RC and score policy,
+run both variants from RTL.
+
+```bash
+PIN3D_PARTITION_IO_POLICY=assigned PIN3D_PARTITION_ESTIMATE_RC=1 \
+  bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D control openroad gcd
+PIN3D_PARTITION_IO_POLICY=assigned PIN3D_IO_FEEDBACK=1 \
+  bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D feedback openroad gcd
+```
+
+Checks without an EDA license
 
 ```sh
 python3 tests/unit/test_io_feedback.py

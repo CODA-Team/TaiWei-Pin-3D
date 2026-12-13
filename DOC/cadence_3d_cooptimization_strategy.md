@@ -1,514 +1,278 @@
 # Cadence 3D Commercial Flow and Co-Optimization Strategy
 
-## 1. Scope
+Start with the Bash stage list, then follow each Make target to its entry Tcl. Each entry names the checkpoint files, selects options, runs the solver and saves its outputs. PDN, Init, GP and DesignOpt switch tiers inside one process per stage. Macro placement, CTS and the optional post-route ECO passes use separate processes and their own library views. [Makefile](../Makefile) · [Physical stage helpers](../scripts_cadence/physical_stage.tcl)
 
-This document describes the current commercial 3D flow implemented in the Cadence branch of this repository. It is not a conceptual note only. It is meant to be a code-aligned reference for:
+## Running and resuming the flow
 
-- how the flow is launched today
-- which `make` targets exist
-- which Tcl or Python script each target runs
-- the exact stage input and output handoff files
-- which LEF view is loaded at each stage
-- what tier strategy each stage uses
-- which main tool commands are executed
-- how the optimization strategy is implemented across the whole flow
+Inspect both case files with `bash test/common/run_stage.sh <enablement> <variant> cadence <design> cds-show-config`. A fresh launch checks both configurations before cleaning. Set `NUM_CORES` explicitly to override the case. Without a case setting the launcher defaults to 16 threads and standalone Make defaults to 32.
 
-The authoritative sources are:
+`START_FROM` and `STOP_AFTER` are inclusive. Group names cover both dies. For example, `STOP_AFTER=cds-design-opt` publishes `3_place.{def,v,sdc}` after the bottom pass. Continue the same variant with `START_FROM=cds-cts` or feed that checkpoint to OpenROAD in a fresh variant. The case wrapper accepts `--start-from` and `--stop-after`.
 
-- [Makefile](Makefile)
-- [test/commercial/CDS_3D_NEW_FLOW.sh](test/commercial/CDS_3D_NEW_FLOW.sh)
-- [scripts_cadence/handoff_manager.tcl](scripts_cadence/handoff_manager.tcl)
-
-## 2. How The Current Commercial Flow Runs
-
-### 2.1 Public launchers
-
-The current commercial flow is normally driven by:
-
-- [CDS_3D_NEW_FLOW.sh](test/commercial/CDS_3D_NEW_FLOW.sh)
-- [CDS_3D_ALLOW_NET_MATRIX.sh](test/commercial/CDS_3D_ALLOW_NET_MATRIX.sh)
-
-`CDS_3D_NEW_FLOW.sh` is the single-run launcher. `CDS_3D_ALLOW_NET_MATRIX.sh` wrap it for comparison experiments.
-
-### 2.2 Default target sequence
-
-The current commercial launcher runs the following path by default:
+Run `test/commercial/CDS_3D_NEW_FLOW.sh <enablement> <variant> cadence <design>`. A fresh run cleans the selected variant, then runs 2D synthesis, placement and partitioning with `config2d.mk`. Partition also reads the destination library settings from `config.mk` and exports both 3D views. The remaining targets use `config.mk`.
 
 ```text
-clean_all
-cds-3d-flow-2dpart
-  -> cds-synth
-  -> cds-preplace
-  -> cds-tier-partition
-cds-pre
-cds-3d-floorplan
-cds-3d-io
-cds-3d-split-net
-cds-place-macro-upper
-cds-place-macro-bottom
+cds-3d-floorplan → cds-3d-io
+cds-place-macro-upper → cds-place-macro-bottom
 cds-3d-pdn-only
-  -> cds-3d-pdn-only-bottom
-  -> cds-3d-pdn-only-upper
-cds-place-init
-cds-place-init-upper
-cds-place-init-bottom
-OUTER_ITERATIONS times:
-  cds-place-upper
-  cds-place-bottom
-cds-gp2lg
-cds-legalize-upper
-cds-legalize-bottom
-cds-cts
-  -> cds-cts-owner-tree
-  -> cds-cts-receive-opt
-  -> cds-cts-finalize
-cds-route
-cds-restore
+cds-place-init (bottom → upper → bottom)
+cds-global-place-rounds (upper → bottom, repeated OUTER_ITERATIONS times)
+cds-design-opt (upper → bottom)
+cds-cts-owner-tree → cds-cts-receive-opt → cds-cts-finalize → cds-cts-logs
+cds-route → cds-restore
 ```
 
-Default targets used by the launcher:
+`START_FROM=<target>` resumes from an existing checkpoint in the same run directory. The grouped targets `cds-global-place` and `cds-cts` start at the first pass of each stage. The older name `staged-prects` resumes at the global placement rounds. Use `START_FROM=cds-design-opt` to continue from `3_legalize` produced by either engine.
 
-- CTS: `cds-cts`
-- Route: `cds-route`
-- Final report: `cds-restore`
+`SKIP_2D_PART=1` starts from the existing variant's partition at `cds-pre`. `REUSE_2DPART_FROM_VARIANT=<variant>` checks the source, retains unrelated files in the destination and copies the source 2D DEF, netlist, SDC and partition artifacts into the new variant. `CDS_3D_ALLOW_NET_MATRIX.sh` drives comparisons through the same launcher. [Launcher](../test/commercial/CDS_3D_NEW_FLOW.sh) · [Comparison launcher](../test/commercial/CDS_3D_ALLOW_NET_MATRIX.sh)
 
-### 2.3 Resume and reuse behavior
+### Inspect a case before running it
 
-The launcher also supports:
-
-- `REUSE_2DPART_FROM_VARIANT=<variant>`
-  - copy `1_synth.sdc`, `2_2_floorplan_io.def`, `2_2_floorplan_io.v`, and partition artifacts from an existing variant
-  - then continue from `cds-pre`
-- `START_FROM=<stage>`
-  - resume from a later physical stage without rerunning earlier ones
-
-This is why the physical stage contracts must be explicit and stable.
-
-## 3. Core Flow Architecture
-
-### 3.1 Handoff management
-
-The canonical stage contracts are defined in:
-
-- [handoff_manager.tcl](scripts_cadence/handoff_manager.tcl)
-
-For each stage, `handoff_stage_paths` resolves:
-
-- `def_in`, `v_in`, `sdc_in`, `enc_in`
-- `def_out`, `v_out`, `sdc_out`, `enc_out`
-- aliases such as `2_floorplan.def`, `3_place.def`, `4_cts.def`, `5_route.def`
-- manifest path `results/.../handoffs/<stage>.tcl`
-
-Every handoff-managed stage uses:
-
-```tcl
-set stage_paths [handoff_stage_paths ...]
-handoff_bind_stage_io $stage_paths
-handoff_log_paths $stage_paths
-handoff_write_stage_outputs ...
+```bash
+bash test/common/run_stage.sh asap7_3D trial cadence gcd cds-show-config
+bash test/commercial/CDS_3D_NEW_FLOW.sh asap7_3D trial cadence gcd
+START_FROM=cds-design-opt SKIP_CDS_DESIGN_OPT_REPAIR=1 \
+  bash test/commercial/CDS_3D_NEW_FLOW.sh asap7_3D trial cadence gcd
 ```
 
-This is the basis for restartability and stage-level debugging.
+`cds-show-config` reports values and sources for both `config2d.mk` and
+`config.mk`. Set case-specific options in the corresponding design file.
+Keep libraries, technology, PDN recipes and cell pairing in the platform.
+Check `PROCESS`, `CDS_RC_MODE`, `CDS_PROCESS_NODE` and `CDS_DRC_NODE`
+before comparing runs. See the [runtime and DRC policy](RC-evaluation-policy.md#cadence-runtime-and-verification).
 
-### 3.2 LEF view strategy
+## 2D physical synthesis and partition
 
-The flow uses LEF view switching as a first-class optimization knob. The Makefile derives the active LEF bundles:
+Use `config2d.mk` through partition. `cds-3d-flow-2dpart` runs all five targets.
+`cds-preplace` runs just the middle three. Each target can be restarted separately.
 
-- `LEF_FILES`
-- `LEF_FILES_UPPER_COVER`
-- `LEF_FILES_BOTTOM_COVER`
-- `LEF_FILES_SPLIT`
-- `LEF_FILES_CTS_OWNER`
-- `LEF_FILES_CTS_RECEIVE`
-- `LEF_FILES_CTS_FINALIZE`
-- `LEF_FILES_ROUTE`
-- `LEF_FILES_ROUTE_ONLY`
-- `LEF_FILES_POSTROUTE_RECEIVE`
-- `LEF_FILES_POSTROUTE_OWNER`
-
-The derivation is controlled in [Makefile](Makefile):
-
-```make
-LEF_FILES_UPPER_COVER  = $(TECH_LEF) $(SC_LEF_UPPER_COVER)  $(ADDITIONAL_LEFS_UPPER_COVER)
-LEF_FILES_BOTTOM_COVER = $(TECH_LEF) $(SC_LEF_BOTTOM_COVER) $(ADDITIONAL_LEFS_BOTTOM_COVER)
-LEF_FILES_SPLIT        = $(TECH_LEF) $(SC_LEF) $(ADDITIONAL_LEFS_DEFAULT)
-```
-
-Interpretation:
-
-- `LEF_FILES_UPPER_COVER` means the upper tier is represented as the COVER side, so the bottom tier is the intended active optimization side.
-- `LEF_FILES_BOTTOM_COVER` means the bottom tier is represented as the COVER side, so the upper tier is the intended active optimization side.
-- `LEF_FILES_SPLIT` is the full two-tier view used to classify and split mixed-tier nets.
-
-For CTS and post-route:
-
-- `CTS_LAYER` selects the owner tier
-- `COVER_LAYER` is automatically derived as the opposite tier
-- `LEF_FILES_CTS_OWNER` is the owner-active LEF view
-- `LEF_FILES_CTS_RECEIVE` and `LEF_FILES_CTS_FINALIZE` use the opposite "none-CTS" view
-- `LEF_FILES_POSTROUTE_RECEIVE` follows the receive-side view
-- `LEF_FILES_POSTROUTE_OWNER` follows the owner-side view
-- `F2F_CTS_MODE=single_trunk_handoff` is recorded as the staged CTS policy name; it does not currently select between multiple CTS algorithms
-- `F2F_CTS_HANDOFFS_PER_DOMAIN` is recorded in CTS manifests, but the scripts do not currently enforce an exact handoff count per clock domain
-
-### 3.3 Tier strategy
-
-The tier policy is implemented in:
-
-- [tier_cell_policy.tcl](scripts_cadence/tier_cell_policy.tcl)
-
-The key mechanism is `apply_tier_policy <tier> ...`, which combines:
-
-- opposite-tier library restriction through `set_dont_use`
-- filler/tap/site selection for the active tier
-- optional instance locking by suffix
-- net-class mask through `-allow_net`
-- row rebuilding through `rebuild_rows_for_site`
-
-The important net classes are:
-
-- `upper-only`
-- `bottom-only`
-- `all`
-
-And the flow-level switches are:
-
-- `PIN3D_ALLOW_NET_FLOW=on|off`
-- `PIN3D_SPLIT_NET_FLOW=on|off`
-
-Behavior:
-
-- `PIN3D_ALLOW_NET_FLOW=off`
-  - forces the effective allow-net class to `all`
-- `PIN3D_SPLIT_NET_FLOW=off`
-  - keeps the split stage in the graph, but makes it a pass-through stage
-
-### 3.4 Placement and optimization helpers
-
-Placement-stage optimization is implemented in:
-
-- [place_common.tcl](scripts_cadence/place_common.tcl)
-
-Important commands:
-
-- `pc::setup_basic`
-- `pc::run_place_step`
-  - `place_opt_design`
-- `pc::run_loop_opt_step`
-  - `optDesign -preCTS -incr`
-
-The flow also fixes the inactive tier explicitly with:
-
-- `set_tier_placement_status upper fixed`
-- `set_tier_placement_status bottom fixed`
-
-This is important because LEF view selection alone does not fully prevent the inactive tier from drifting.
-
-### 3.5 Reporting and observability
-
-The shared metric extractor is:
-
-- [extract_report.tcl](scripts_cadence/extract_report.tcl)
-
-Cross-tier reports use the expanded categories:
-
-- `Upper_Bottom`
-- `Upper_IO`
-- `Bottom_IO`
-- `Upper_Bottom_IO`
-- `Unknown_Tier`
-
-This report model is used by:
-
-- split-net before/after reports
-- placement before/after reports
-- CTS clock-only reports
-- route and post-route before/after reports
-- final summary generation
-
-## 4. Make Target Map
-
-### 4.1 Default-path public targets
-
-| Target | Main script | Role |
+| Target | Input | Published result |
 |---|---|---|
-| `cds-synth` | `scripts_cadence/run_genus.tcl` | Genus synthesis |
-| `cds-preplace` | `scripts_cadence/innovus_preplace.tcl` | 2D floorplan and pin placement |
-| `cds-tier-partition` | `scripts_cadence/tritonpart_tier_partition.tcl` | TritonPart partitioning inside Cadence flow |
-| `cds-3d-flow-2dpart` | wrapper target | synth + preplace + partition |
-| `cds-pre` | `scripts_cadence/generate_3d_views.py` | 2D-to-3D view generation |
-| `cds-3d-floorplan` | `scripts_cadence/innovus_3d_floorplan.tcl` | 3D floorplan sizing and HBT-capacity preparation |
-| `cds-3d-io` | `scripts_cadence/innovus_3d_io_place.tcl` | 3D IO placement |
-| `cds-3d-split-net` | `scripts_cadence/innovus_3d_split_net.tcl` | mixed-tier net split or pass-through |
-| `cds-place-macro-upper` | `scripts_cadence/innovus_placeMacro_upper.tcl` | upper macro place |
-| `cds-place-macro-bottom` | `scripts_cadence/innovus_placeMacro_bottom.tcl` | bottom macro place |
-| `cds-3d-pdn-only` | wrapper target | bottom PDN then upper PDN |
-| `cds-place-init` | `scripts_cadence/innovus_place3D_init.tcl` | initial 3D place bootstrap |
-| `cds-place-init-upper` | `scripts_cadence/innovus_place3D_init_upper.tcl` | upper incremental init |
-| `cds-place-init-bottom` | `scripts_cadence/innovus_place3D_init_bottom.tcl` | bottom incremental init |
-| `cds-place-upper` | `scripts_cadence/innovus_place3D_upper.tcl` | upper preCTS optimization loop |
-| `cds-place-bottom` | `scripts_cadence/innovus_place3D_bottom.tcl` | bottom preCTS optimization loop |
-| `cds-gp2lg` | `scripts_cadence/handoff_copy_gp2lg.tcl` | tmp-to-legalize handoff copy |
-| `cds-legalize-upper` | `scripts_cadence/innovus_opt_lg_upper.tcl` | upper final legalize |
-| `cds-legalize-bottom` | `scripts_cadence/innovus_opt_lg_bottom.tcl` | bottom final legalize |
-| `cds-cts` | wrapper target | owner-tree + receive-opt + finalize |
-| `cds-route` | `scripts_cadence/innovus_3d_route_legacy.tcl` | single-pass route (route + postRoute) |
-| `cds-restore` | `scripts_cadence/innovus_3d_final-re.tcl` | final extraction with ENC restore fallback |
+| `cds-synth` | RTL and user SDC | `1_synth.v` and `1_synth.sdc` |
+| [`cds-floorplan`](../scripts_cadence/innovus_2d_floorplan.tcl) | `1_synth` | `2_1_floorplan.def` |
+| [`cds-io`](../scripts_cadence/innovus_2d_io_place.tcl) | `1_synth` and `2_1_floorplan.def` | `2_2_floorplan_io.{def,v}` |
+| [`cds-2d-opt`](../scripts_cadence/innovus_2d_opt.tcl) | IO pair and `1_synth.sdc` | `2_3_physical_synth.{def,v}` after `place_opt_design` |
+| `cds-tier-partition` | physical synthesis pair and `1_synth.sdc` | [Build ODB](../scripts_openroad/cds_partition_handoff.tcl), run TritonPart and publish `partition.txt` and `<design>_3D.fp.{v,def}` |
 
-### 4.2 Available alternative or debug targets
+For partitioning, OpenROAD reads the connected Innovus DEF directly to preserve aliases on multi-port nets. A legacy DEF without signal nets still uses Verilog plus the floorplan overlay. The partition score follows the configured IO policy. Physical stages and final evaluation use the [shared crossing and HB via definitions](../README.md#reading-cross-tier-metrics).
 
-| Target | Main script | Notes |
-|---|---|---|
-| `cds-2d_flow` | `scripts_cadence/innovus_2d_flow.tcl` | one-script 2D baseline |
-| `cds-3d-pdn` | `scripts_cadence/innovus_3d_pdn.tcl` | monolithic 3D PDN handoff, not the default commercial path |
-| `cds-cts-legacy` | `scripts_cadence/innovus_3d_cts_legacy.tcl` | optional CTS baseline |
-| `cds-cts-owner-tree` | `scripts_cadence/innovus_3d_cts_owner_tree.tcl` | internal staged CTS target |
-| `cds-cts-receive-opt` | `scripts_cadence/innovus_3d_cts_receive_opt.tcl` | internal staged CTS target |
-| `cds-cts-finalize` | `scripts_cadence/innovus_3d_cts_finalize.tcl` | internal staged CTS target |
-| `cds-route-new` | wrapper target | route-only + postroute-receive + postroute-owner |
-| `cds-route-only` | `scripts_cadence/innovus_3d_route_only.tcl` | internal staged route target |
-| `cds-postroute-receive` | `scripts_cadence/innovus_3d_postroute_receive.tcl` | internal staged post-route target |
-| `cds-postroute-owner` | `scripts_cadence/innovus_3d_postroute_owner.tcl` | internal staged post-route target |
-| `cds-final` | `scripts_cadence/innovus_3d_final.tcl` | final extraction directly from DEF/netlist |
+The integrated preCTS pass can add, remove or resize cells. Partition and 3D mapping must use the **same** post-optimization pair. Neither consumes a new CTS tree. The original constraints are carried forward. `SKIP_CDS_2D_OPT_REPAIR=1` selects `place_design -noPrePlaceOpt`. Make falls back to `SKIP_CDS_PREPLACE_REPAIR`, then `SKIP_2D_OPT_REPAIR`, then `0`. The fallback placement arguments in `CDS_2D_OPT_PLACE_ARGS` inherit `CDS_PREPLACE_ARGS` for older cases.
 
-## 5. Stage-by-Stage Reference
+The 2D pass leaves Genus tie cells intact and defers Innovus `addTieHiLo` to per-die placement. The [shared partition mapper](openroad_3d_cooptimization_strategy.md#tier-partition) moves ties with only remote loads and duplicates ties with loads on both dies. Inspect `Tie move` and `Tie copy` in `2_tritonpart.log`. The `mapping` entry of `partition.result.tcl` records the totals. On a fresh run `STOP_AFTER=cds-pre` aliases `cds-tier-partition`. Explicit `START_FROM=cds-pre` rebuilds views from a saved partition.
 
-### 5.1 2D bootstrap and partition
+`cds-tier-partition` shares the [balance-point queue](openroad_3d_cooptimization_strategy.md#tier-partition) with OpenROAD. By default two OpenROAD processes share 11 points, solving each point once with the same seed. With `NUM_CORES=8`, each process gets four threads. Innovus keeps its normal `NUM_CORES` setting. Set `PAR_BAL_ITERATION`, `PAR_JOBS` and `PAR_SEED` in the case's `config2d.mk` to override the defaults.
 
-| Target | Input | Output | LEF view | Tier strategy | Main commands | Purpose |
-|---|---|---|---|---|---|---|
-| `clean_all` | Existing `logs/`, `reports/`, `results/`, `objects/` | Clean workspace | N/A | N/A | shell cleanup | Reset a run directory before a fresh experiment |
-| `cds-synth` | RTL + original SDC from `designs/...` | `1_synth.v`, `1_synth.sdc` | `LEF_FILES` via `lib_setup.tcl` | No tiering yet | `read_hdl`, `elaborate`, `read_sdc`, `syn_generic`, `syn_map`, `syn_opt`, `write_hdl`, `write_sdc` | Produce the netlist and SDC consumed by downstream 2D and 3D flow |
-| `cds-preplace` | `1_synth.v`, `1_synth.sdc` | `2_2_floorplan_io.def`, `2_2_floorplan_io.v`, `2_2_floorplan_io.enc` | `LEF_FILES` | No tiering yet; pure 2D bootstrap | `init_design`, `floorPlan`, `generateTracks`, `place_pin.tcl`, `place_design` | Build the 2D floorplan and IO-pinned seed used by partition and later 3D conversion |
-| `cds-tier-partition` | `2_2_floorplan_io.def`, `2_2_floorplan_io.v`, `1_synth.sdc` | `partition.txt`, `partition.result.tcl`, `partition.simple_plan.txt` | OpenROAD side, not Innovus LEF launch | Logical upper/bottom partitioning only; no Cadence placement yet | OpenROAD `tritonpart_tier_partition.tcl` sweep | Generate the 2-way partition used to create 3D views |
-| `cds-3d-flow-2dpart` | RTL + design configs | synth + preplace + partition outputs | Wrapper | Wrapper | invokes `cds-synth`, `cds-preplace`, `cds-tier-partition` | Standard 2D bootstrap for the commercial 3D flow |
-| `cds-2d_flow` | `2_2_floorplan_io.def`, `1_synth.sdc` | `5_route.def`, `5_route.v`, `${DESIGN}_postRoute.enc` | `LEF_FILES` | Single-tier 2D baseline | `place_opt_design`, `ccopt_design`, `routeDesign`, `optDesign -postRoute` | One-script 2D reference flow, mainly for baseline comparison |
+## Switching tools
 
-### 5.2 3D view generation, floorplan, split, macro, and PDN
+The [two launchers](../test/common/flow_env.sh) share `1_synth.sdc`, `2_3_physical_synth.def`, `2_3_physical_synth.v` and `partition.txt`. Pass the producing variant to the receiving launcher. Use the same platform, design, mapping and constraints. The OpenROAD launcher cleans its destination on partition reuse. Use a new variant for each comparison.
 
-| Target | Input | Output | LEF view | Tier strategy | Main commands | Purpose |
-|---|---|---|---|---|---|---|
-| `cds-pre` | `2_2_floorplan_io.def`, `2_2_floorplan_io.v`, `partition.txt`, `map.json` | `${DESIGN}_3D.fp.def`, `${DESIGN}_3D.fp.v` | N/A, Python stage | Partition labels are mapped to upper/bottom. Heterogeneous platforms prefer area-based orientation; homogeneous platforms prefer pin-based orientation. | `generate_3d_views.py` rewrites DEF/Verilog and partition orientation | Convert the 2D preplace result into a tier-tagged 3D seed |
-| `cds-3d-pdn` | `${DESIGN}_3D.fp.def`, `${DESIGN}_3D.fp.v`, `1_synth.sdc` | `2_floorplan.def`, `2_floorplan.v`, `2_floorplan.sdc` | `LEF_FILES` | Monolithic 3D floorplan path; not the default launcher path | `init_design`, `defIn`, tier-aware `floorPlan`, `place_pin.tcl`, platform `pdn_config.tcl` | Build a single combined 3D floorplan+PDN handoff |
-| `cds-3d-floorplan` | `${DESIGN}_3D.fp.v`, `1_synth.sdc` | `2_3_floorplan_3d.def`, `2_3_floorplan_3d.v` | `LEF_FILES` | No movement restriction yet; estimates cross-tier pressure before detailed optimization | `extract_cross_tier_nets`, `tier::core_wh_for_max_tier_util`, optional `create_hb_layer_obs`, `floorPlan`, `generateTracks` | Size the 3D core and optionally reserve HBT capacity before later stages |
-| `cds-3d-io` | `2_3_floorplan_3d.def`, `2_3_floorplan_3d.v`, `1_synth.sdc` | `2_4_floorplan_io.def`, `2_4_floorplan_io.v` | `LEF_FILES` | IO-only update on top of the 3D floorplan | `handoff_init_design_from_paths`, `place_pin.tcl` | Rebuild final 3D IO placement after floorplan sizing |
-| `cds-3d-split-net` | `2_4_floorplan_io.def`, `2_4_floorplan_io.v`, `1_synth.sdc` | updated `2_4_floorplan_io.def`, `2_4_floorplan_io.v`, split reports | `LEF_FILES_SPLIT` | Full two-tier visibility. `PIN3D_SPLIT_NET_FLOW=off` keeps the stage but turns it into pass-through. | `extract_cross_tier_nets`, `split_net.tcl`, in-place handoff overwrite | Reduce mixed-fanout nets before macro placement and detailed optimization |
-| `cds-place-macro-upper` | `2_4_floorplan_io.def`, `2_4_floorplan_io.v`, `1_synth.sdc` | `2_5_place_macro_upper.def`, `2_5_place_macro_upper.v` | `LEF_FILES_BOTTOM_COVER` | Upper tier active, bottom tier treated as cover | `apply_tier_policy upper -fixlib 1`, `pmu::run_tier_macro_place upper` | Place upper macros while protecting bottom-tier visibility |
-| `cds-place-macro-bottom` | `2_5_place_macro_upper.def`, `2_5_place_macro_upper.v`, `1_synth.sdc` | `2_5_place_macro_bottom.def`, `2_5_place_macro_bottom.v` | `LEF_FILES_UPPER_COVER` | Bottom tier active, upper tier treated as cover | `apply_tier_policy bottom -fixlib 1`, `pmu::run_tier_macro_place bottom` | Place bottom macros after upper macros are fixed |
-| `cds-3d-pdn-only-bottom` | `2_5_place_macro_bottom.def`, `2_5_place_macro_bottom.v`, `1_synth.sdc` | `2_6_floorplan_pdn_bottom.def`, `2_6_floorplan_pdn_bottom.v` | `LEF_FILES_UPPER_COVER` | Bottom tier active, upper tier covered; rows rebuilt using `BOTTOM_SITE` or `PLACE_SITE` | `rebuild_rows_for_site`, platform `pdn_config_bottom.tcl` | Build bottom-tier PDN only |
-| `cds-3d-pdn-only-upper` | `2_6_floorplan_pdn_bottom.def`, `2_6_floorplan_pdn_bottom.v`, `1_synth.sdc` | `2_6_floorplan_pdn.def`, `2_6_floorplan_pdn.v`, aliases `2_floorplan.def`, `2_floorplan.v`, `2_floorplan.sdc` | `LEF_FILES_BOTTOM_COVER` | Upper tier active, bottom tier covered; rows rebuilt using `UPPER_SITE` or `PLACE_SITE` | `rebuild_rows_for_site`, platform `pdn_config_upper.tcl` | Build upper-tier PDN and publish the canonical `2_floorplan.*` handoff |
-| `cds-3d-pdn-only` | wrapper | wrapper | wrapper | wrapper | calls bottom then upper PDN-only targets | The default commercial path for 3D PDN handoff construction |
-
-### 5.3 Placement, outer-loop optimization, and legalization
-
-| Target | Input | Output | LEF view | Tier strategy | Main commands | Purpose |
-|---|---|---|---|---|---|---|
-| `cds-place-init` | `2_floorplan.def`, `2_floorplan.v`, `2_floorplan.sdc` | `${DESIGN}_3D.tmp.def`, `${DESIGN}_3D.tmp.v` | `LEF_FILES_UPPER_COVER` | Upper tier fixed. Bottom tier bootstrapped with requested default allow-net `bottom-only`. | `set_tier_placement_status upper fixed`, `apply_tier_policy bottom -fixlib 1 -allow_net ...`, `place_design` | Produce the initial temp placement handoff |
-| `cds-place-init-upper` | `${DESIGN}_3D.tmp.def`, `${DESIGN}_3D.tmp.v`, `2_floorplan.sdc` | updated `${DESIGN}_3D.tmp.def`, `${DESIGN}_3D.tmp.v` | `LEF_FILES_BOTTOM_COVER` | Bottom tier fixed. Upper tier incremental init with default `upper-only`. | `set_tier_placement_status bottom fixed`, `apply_tier_policy upper -fixlib 1 -allow_net ...`, `pc::run_loop_opt_step init_upper` | Give the upper tier one incremental initialization pass |
-| `cds-place-init-bottom` | `${DESIGN}_3D.tmp.def`, `${DESIGN}_3D.tmp.v`, `2_floorplan.sdc` | updated `${DESIGN}_3D.tmp.def`, `${DESIGN}_3D.tmp.v` | `LEF_FILES_UPPER_COVER` | Upper tier fixed. Bottom tier incremental init with default `bottom-only`. | `set_tier_placement_status upper fixed`, `apply_tier_policy bottom -fixlib 1 -allow_net ...`, `pc::run_loop_opt_step init_bottom` | Give the bottom tier one incremental initialization pass |
-| `cds-place-upper` | `${DESIGN}_3D.tmp.def`, `${DESIGN}_3D.tmp.v`, `2_floorplan.sdc` | updated `${DESIGN}_3D.tmp.def`, `${DESIGN}_3D.tmp.v`, `${DESIGN}_3d_after_upper.enc` | `LEF_FILES_BOTTOM_COVER` | Bottom tier fixed. Requested allow-net comes from `TIER_ALLOW_NET`; current launcher sets `upper-only`. | `apply_tier_policy upper -fixlib 1 -allow_net ...`, `pc::run_place_step` | Upper-tier outer-loop preCTS optimization |
-| `cds-place-bottom` | `${DESIGN}_3D.tmp.def`, `${DESIGN}_3D.tmp.v`, `2_floorplan.sdc` | updated `${DESIGN}_3D.tmp.def`, `${DESIGN}_3D.tmp.v`, `${DESIGN}_3d_after_bottom.enc` | `LEF_FILES_UPPER_COVER` | Upper tier fixed. Requested allow-net comes from `TIER_ALLOW_NET`; current launcher sets `bottom-only`. | `apply_tier_policy bottom -fixlib 1 -allow_net ...`, `pc::run_place_step` | Bottom-tier outer-loop preCTS optimization |
-| `cds-gp2lg` | `${DESIGN}_3D.tmp.def`, `${DESIGN}_3D.tmp.v`, `2_floorplan.sdc` | `${DESIGN}_3D.lg.def`, `${DESIGN}_3D.lg.v` | N/A, Tcl copy stage | No optimization; handoff normalization only | `handoff_copy_gp2lg.tcl` | Publish the legalize-stage input names cleanly |
-| `cds-legalize-upper` | `${DESIGN}_3D.lg.def`, `${DESIGN}_3D.lg.v`, `2_floorplan.sdc` | updated `${DESIGN}_3D.lg.def`, `${DESIGN}_3D.lg.v`, aliases `3_place.def`, `3_place.v`, `3_place.sdc` | `LEF_FILES_BOTTOM_COVER` | Bottom tier fixed. Default requested allow-net is forced to `upper-only`. | `apply_tier_policy upper -fixlib 1 -allow_net ...`, `pc::run_loop_opt_step legalize_upper`, `checkPlace` | Final upper-tier incremental legalization and polish |
-| `cds-legalize-bottom` | `${DESIGN}_3D.lg.def`, `${DESIGN}_3D.lg.v`, `2_floorplan.sdc` | updated `${DESIGN}_3D.lg.def`, `${DESIGN}_3D.lg.v`, aliases `3_place.def`, `3_place.v`, `3_place.sdc` | `LEF_FILES_UPPER_COVER` | Upper tier fixed. Default requested allow-net is forced to `bottom-only`. | `apply_tier_policy bottom -fixlib 1 -allow_net ...`, `pc::run_loop_opt_step legalize_bottom`, `checkPlace` | Final bottom-tier incremental legalization and polish |
-
-### 5.4 Clock tree synthesis
-
-| Target | Input | Output | LEF view | Tier strategy | Main commands | Purpose |
-|---|---|---|---|---|---|---|
-| `cds-cts` | `3_place.def`, `3_place.v`, `3_place.sdc` | `4_cts.def`, `4_cts.v`, `4_cts.sdc` | Wrapper over staged subtargets | `CTS_LAYER` chooses owner tier; receive tier is the opposite | invokes owner-tree, receive-opt, finalize | Public staged CTS flow |
-| `cds-cts-owner-tree` | `3_place.def`, `3_place.v`, `3_place.sdc` | `4_0_cts_owner_tree.def`, `4_0_cts_owner_tree.v`, `4_0_cts_owner_tree.sdc` | `LEF_FILES_CTS_OWNER` | Active tier = `CTS_LAYER`, fixed tier = opposite, allow-net = owner-only | `cts_init_design_from_paths`, `apply_tier_policy ...`, `create_ccopt_clock_tree_spec`, `ccopt_design` | Build the owner-tier clock tree |
-| `cds-cts-receive-opt` | `4_0_cts_owner_tree.def`, `4_0_cts_owner_tree.v`, `4_0_cts_owner_tree.sdc` | `4_1_cts_receive_opt.def`, `4_1_cts_receive_opt.v`, `4_1_cts_receive_opt.sdc` | `LEF_FILES_CTS_RECEIVE` | Active tier = receive tier, fixed tier = owner tier, allow-net = receive-only | `apply_tier_policy ...`, `optDesign -postCTS` | Repair receive-side clock-related logic without rebuilding the owner tree |
-| `cds-cts-finalize` | `4_1_cts_receive_opt.def`, `4_1_cts_receive_opt.v`, `4_1_cts_receive_opt.sdc` | `4_3_cts_finalize.def`, `4_3_cts_finalize.v`, `4_3_cts_finalize.sdc`, aliases `4_cts.def`, `4_cts.v`, `4_cts.sdc` | `LEF_FILES_CTS_FINALIZE` | No new active tier optimization; reporting and handoff finalization only | `cts_init_design_from_paths`, `extract_cross_tier_nets`, `cts_write_stage_outputs` | Freeze and publish the final CTS handoff |
-| `cds-cts-legacy` | `3_place.def`, `3_place.v`, `3_place.sdc` | `4_1_cts.def`, `4_1_cts.v`, `4_1_cts.sdc`, aliases `4_cts.def`, `4_cts.v`, `4_cts.sdc` | `LEF_FILES_CTS` | Single-pass owner-side CTS baseline | `apply_tier_policy`, `create_ccopt_clock_tree_spec`, `ccopt_design` | Optional CTS baseline |
-
-### 5.5 Route and final reporting
-
-| Target | Input | Output | LEF view | Tier strategy | Main commands | Purpose |
-|---|---|---|---|---|---|---|
-| `cds-route` | `4_cts.def`, `4_cts.v`, `4_cts.sdc` | `5_route.def`, `5_route.v`, `5_route.sdc`, `${DESIGN}_postRoute.enc.dat` | `LEF_FILES_ROUTE` | Single-pass route plus owner-tier postRoute repair | `routeDesign`, `apply_tier_policy [cts_owner_tier]`, `optDesign -postRoute` | Default route target in the commercial launcher |
-| `cds-route-new` | `4_cts.def`, `4_cts.v`, `4_cts.sdc` | `5_route.def`, `5_route.v`, `5_route.sdc` | Wrapper over staged route subtargets | Receive-side then owner-side postRoute | invokes route-only, postroute-receive, postroute-owner | Alternative staged route flow |
-| `cds-route-only` | `4_cts.def`, `4_cts.v`, `4_cts.sdc` | `5_0_route.def`, `5_0_route.v`, `5_0_route.sdc`, `${DESIGN}_route_only.enc.dat` | `LEF_FILES_ROUTE_ONLY` | No tier-specific repair yet; pure wiring realization | `route_init_design_from_paths`, `route_apply_router_setup`, `routeDesign` | Separate wire realization from post-route ECO |
-| `cds-postroute-receive` | `5_0_route.def`, `5_0_route.v`, `5_0_route.sdc`, `${DESIGN}_route_only.enc.dat` | `5_1_postroute_receive.def`, `5_1_postroute_receive.v`, `5_1_postroute_receive.sdc` | `LEF_FILES_POSTROUTE_RECEIVE` | Active tier = receive tier, fixed tier = owner tier, allow-net = receive-only | `restoreDesign` if ENC exists, `apply_tier_policy`, `optDesign -postRoute -incr` | Receive-side post-route ECO |
-| `cds-postroute-owner` | `5_1_postroute_receive.def`, `5_1_postroute_receive.v`, `5_1_postroute_receive.sdc` | `5_2_postroute_owner.def`, `5_2_postroute_owner.v`, `5_2_postroute_owner.sdc`, aliases `5_route.def`, `5_route.v`, `5_route.sdc` | `LEF_FILES_POSTROUTE_OWNER` | Active tier = owner tier, fixed tier = receive tier, allow-net = owner-only | `apply_tier_policy`, `optDesign -postRoute -incr` | Owner-side post-route ECO and final route handoff publication |
-| `cds-final` | `5_route.def`, `5_route.v`, `5_route.sdc` | `6_final.png`, `final_metrics.csv`, `final_summary.txt` | Reopens routed handoff using `LEF_FILES` | No optimization; report-only | `init_design`, `defIn`, `extract_report -postRoute`, `dumpPictures` | Extract final metrics directly from DEF/netlist |
-| `cds-restore` | `5_route.def`, `5_route.v`, `5_route.sdc`, `${DESIGN}_postRoute.enc.dat` | `6_final.png`, `final_metrics.csv`, `final_summary.txt` | Reopens routed handoff using `LEF_FILES` | No optimization; report-only with ENC restore preference | `restoreDesign` if ENC exists else `init_design` + `defIn`, then `extract_report -postRoute` | Preferred final reporting target in the commercial launcher |
-
-## 6. How Optimization Is Implemented
-
-The current flow does not rely on one single optimizer call. It implements optimization as a coordinated strategy across partitioning, view selection, tier constraints, stage sequencing, and metric feedback.
-
-### 6.1 Optimization starts before Innovus
-
-The optimization pipeline begins with:
-
-- `cds-synth`
-- `cds-preplace`
-- `cds-tier-partition`
-- `cds-pre`
-
-This is important because the later 3D physical stages do not start from an unstructured dual-tier design. They start from:
-
-- a synthesized netlist
-- a preplaced 2D DEF
-- a TritonPart partition result
-- a rewritten 3D DEF/Verilog with tier-tagged views
-
-So the first optimization layer is the logical partition itself.
-
-### 6.2 LEF view selection is an optimization knob
-
-The Makefile deliberately swaps LEF bundles between stages. This is not file plumbing. It is how the flow controls what Innovus can physically optimize.
-
-Examples:
-
-- `cds-place-upper` uses `LEF_FILES_BOTTOM_COVER`
-  - upper tier active
-  - bottom tier treated as cover/fixed
-- `cds-place-bottom` uses `LEF_FILES_UPPER_COVER`
-  - bottom tier active
-  - upper tier treated as cover/fixed
-- `cds-cts-owner-tree` uses `LEF_FILES_CTS_OWNER`
-  - owner tier active according to `CTS_LAYER`
-- `cds-postroute-receive` uses `LEF_FILES_POSTROUTE_RECEIVE`
-  - receive tier active after routing
-
-This means the optimizer sees a deliberately restricted physical world in each stage.
-
-### 6.3 Tier constraints are applied explicitly
-
-The flow never assumes the inactive tier will stay still by itself. It combines:
-
-- `apply_tier_policy <active_tier> -fixlib 1 -allow_net ...`
-- `set_tier_placement_status <inactive_tier> fixed`
-
-This creates the optimization window for the current pass:
-
-- library availability is biased toward the active tier
-- inactive COVER cells are fixed
-- fillers and sites are switched for the active tier
-- only selected net classes are movable when allow-net is enabled
-
-### 6.4 Allow-net and split-net implement the co-optimization policy
-
-There are two independent high-level switches:
-
-- `PIN3D_ALLOW_NET_FLOW`
-- `PIN3D_SPLIT_NET_FLOW`
-
-`PIN3D_ALLOW_NET_FLOW` changes whether stage-local `allow_net` intent is honored or collapsed to `all`.
-
-`PIN3D_SPLIT_NET_FLOW` changes whether the split stage actually inserts split buffers and rewrites the post-IO handoff, or stays as a pass-through report-only stage.
-
-The Cadence split-net stage uses the same cost-based tier selection policy as the OpenROAD split stage.
-
-For each legal mixed-fanout signal net, the stage evaluates placing a regular tier-local `BUF*` on `upper` and on `bottom`. The selected tier moves that tier's sinks behind the branch net, while the opposite tier's sinks remain on the original net. Existing clock, PG, special-net, unsupported driver and unsupported top-level sink rewiring skips remain in place, and successful splits must leave both the original net and branch net `mixed_fanout`-pure.
-
-The decision score is:
-
-```text
-score(t) = w_util * util_penalty(t) + w_hbt * hbt_penalty(t) + w_area * buffer_area_penalty(t)
+```bash
+REUSE_2DPART_FROM_VARIANT=cds_front bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D ord_back openroad gcd
+REUSE_2DPART_FROM_VARIANT=ord_front bash test/commercial/CDS_3D_NEW_FLOW.sh nangate45_3D cds_back cadence gcd
 ```
 
-Default parameters are `u_safe=0.60`, `alpha=12.0`, `w_util=1.0`, `w_hbt=2.5`, `w_area=400.0`, high-util forbid threshold `0.80`, and near-tie threshold `5%`. The utilization term is exponential above `u_safe`, so high-util tiers are penalized sharply. The HBT term uses `estimated_extra_hbt`, not actual routed HBT count:
+For placement and CTS, [run_hybrid.sh](../test/common/run_hybrid.sh) copies the input DEF, Verilog and SDC to a **fresh** variant and runs exactly the named Make targets. It accepts these inputs.
 
-- if `buffer_tier != driver_tier`, `estimated_extra_hbt = 1`
-- if `buffer_tier == driver_tier`, `estimated_extra_hbt = retained_opposite_tier_sink_count`
-- `hbt_penalty = log2(1 + estimated_extra_hbt)`
+| First target | Input stem | Required state |
+|---|---|---|
+| `ord-global-place` or `cds-global-place` | `2_floorplan` | Both tiers, PDN, unplaced instances present |
+| `ord-design-opt` or `cds-design-opt` | `3_legalize` | Legalized upper and bottom |
+| `ord-cts` or `cds-cts` | `3_place` | PreCTS netlist, legal geometry and current constraints |
+| `ord-cts-post` | `4_0_cts` | OpenROAD owner CTS complete |
 
-The area term uses the chosen split buffer master area normalized by the current
-core area:
+```bash
+# Cadence placement and DesignOpt are complete. Build the clocks in OpenROAD.
+bash test/common/run_hybrid.sh nangate45_3D gcd cds_place ord_clocks ord-cts ord-cts-post
 
-- `buffer_area_penalty = chosen_buffer_area / core_area`
+# OpenROAD has finished ord-legalize. Run Innovus preCTS, then build clocks.
+bash test/common/run_hybrid.sh nangate45_3D gcd ord_legal mix \
+  cds-design-opt ord-cts ord-cts-post
 
-This intentionally makes the area term more visible on very small designs,
-where a few added buffers can perturb density much more than on large designs.
+# Continue in the resulting variant with the native routing commands.
+START_FROM=ord-route-global bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D mix openroad gcd
+```
 
-This HBT value is only a split-decision cost proxy. It should not be interpreted as final physical HBT usage after route. Cadence estimates tier utilization once per split run from tier-classified instance area divided by the current core area, then reuses that global value for all candidate nets. The area term reuses the same core area and the chosen candidate buffer master area.
+The placement exchange is `3_legalize.{def,v,sdc}` in both directions.
 
-This is the main mechanism used in the current commercial comparison experiments.
+- OpenROAD runs `ord-global-place ord-legalize` together in the hybrid launcher. Its intermediate `3_global_place.odb/.sdc` supports a native restart at `ord-legalize`.
+- Innovus runs `cds-global-place`. Its last pass checks both dies and publishes `3_legalize` directly. Continue with `ord-design-opt` or `cds-design-opt`.
+- For an old Innovus variant with only `3_global_place`, rerun `cds-global-place-rounds` from `3_place_init`. Do not rename unverified GP files to `3_legalize`.
 
-### 6.5 PreCTS optimization is intentionally staged and iterative
+OpenROAD reads the connected DEF directly with the SDC. A floorplan-only DEF can omit special nets and signal connections. Innovus imports Verilog, SDC and DEF with both ordinary LEF views.
 
-The current launcher runs:
+## Floorplan, IO, macro placement and PDN
 
-1. `cds-place-init`
-2. `cds-place-init-upper`
-3. `cds-place-init-bottom`
-4. outer loop of:
-   - `cds-place-upper`
-   - `cds-place-bottom`
-5. `cds-gp2lg`
-6. `cds-legalize-upper`
-7. `cds-legalize-bottom`
+For identical outlines, use the same mapped netlist, LEF dimensions, utilization, aspect ratio (height/width) and margins (left, bottom, right, top). [Floorplan](../scripts_cadence/innovus_3d_floorplan.tcl) rounds the die to the manufacturing grid. [Row construction](../scripts_cadence/utils.tcl) rounds the lower-left corner up to the active site pitch, then fits complete rows and columns inside the upper-right limit. Each tier starts from the original die. Check the emitted `ROW` coordinates and orientation against the power rails before comparing routing. Different cell areas and macro cuts can alter the usable area.
 
-This means preCTS optimization is not one placement call. It is an alternating upper/bottom sequence with repeated handoffs and measurement points.
+ASAP7 3D defaults to the same [RDL technology LEF](../platforms/asap7_3D/lef/asap7_tech_1x_2A6M7M_hbrdl.lef) in Innovus and OpenROAD. `HBM_B` runs horizontally and `HBM_T` vertically at 1 µm pitch. The bond via crosses `hb_layer`, a cut layer. After `generateTracks`, the floorplan script rebuilds only `CDS_RDL_LAYERS` using each layer's LEF pitch and offset. Check `TRACKS` in the exported DEF. At 1000 DBU/µm, both RDL layers should start at 16 DBU with a step of 1000 DBU on both axes.
 
-### 6.6 CTS is split by semantic ownership
+Floorplan uses the larger tier's cell area and target utilization. The partition stage retains its bond budget. Start from a fresh variant when changing the layer stack. Regenerate the mapped views and downstream checkpoints, including saved Innovus databases.
 
-The staged CTS flow is:
+File stems in the checkpoint tables refer to a DEF and Verilog pair under `RESULTS_DIR` unless an extension or an SDC is shown. Before placement, all stages read `1_synth.sdc`. The upper PDN pass carries it forward as `2_floorplan.sdc`.
 
-1. `cds-cts-owner-tree`
-2. `cds-cts-receive-opt`
-3. `cds-cts-finalize`
+| Target | Reads | Publishes | Innovus operation |
+|---|---|---|---|
+| `cds-3d-floorplan` | `${DESIGN}_3D.fp.v` | `2_3_floorplan_3d` | Size the core for the larger tier, create rows on the site grid and generate tracks from the technology LEF. |
+| `cds-3d-io` | `2_3_floorplan_3d` | `2_4_floorplan_io` | Plan the port groups, run `editPin` for each side and legalize the pins. |
+| `cds-place-macro-upper` | `2_4_floorplan_io` | `2_5_place_macro_upper` | Apply the upper halo and run `place_design -concurrent_macros` and `refine_macro_place`. Fix the macros after placement. |
+| `cds-place-macro-bottom` | `2_5_place_macro_upper` | `2_5_place_macro_bottom` | Place and fix bottom macros while retaining the upper locations. |
+| `cds-3d-pdn-only` | `2_5_place_macro_bottom` | `2_floorplan.{def,v,sdc}` | Load both tiers once, build bottom then upper, and capture each grid before exporting the stack. |
 
-This separates:
+The default PDN target uses `LEF_FILES` and one Innovus process. The main Tcl hides inactive fixed macros from row cutting and switches inactive master subclasses to COVER. On stacks with different sites, the PDN recipe temporarily uses the current die's row box as the core boundary. This lets the stripes reach the outermost follow pins. It restores the original boundary after the recipe. After each image it restores the original classes and checks fixed macro locations and orientations. Movable standard cells may remain unplaced for GP. PDN neither inserts tie cells nor restores temporary standard-cell placements. Between tiers it resets stripe and via modes so bottom via preferences cannot change the upper grid. See `2_6_floorplan_pdn.log` for both passes. The GUI opens the final checkpoint with `cds-3d-pdn-only`. Resume at `cds-3d-pdn-only` from `2_5_place_macro_bottom` to rebuild both grids.
 
-- owner-tier tree construction
-- receive-tier clock repair/optimization
-- final publication
+[2D IO](../scripts_cadence/innovus_2d_io_place.tcl) and [3D IO](../scripts_cadence/innovus_3d_io_place.tcl) issue `editPin` and `legalizePin` directly. [IO helpers](../scripts_cadence/io_placement_utils.tcl) plan the pin order and coordinates and close the edit batch on failure. The separate 3D-Syn handoff still sources `place_pin.tcl`, which places pins immediately.
 
-Instead of letting one opaque CTS pass introduce and repair everything at once. The `single_trunk_handoff` name describes this staged owner/receive policy and should not be read as a hard guarantee that the current scripts enforce exactly one physical handoff point per clock domain.
+`apply_tier_policy` selects the active library, site and net restrictions. [`pc::with_placement_tier`](../scripts_cadence/place_common.tcl) saves the incoming master classes, cell status and locks, then restores them when the pass finishes or fails. Each placement entry calls `rebuild_rows_for_site` and `pmu::reset_tier_halos` explicitly. The latter clears inherited halos and applies the current tier's margins by master. Macro placement retains its additional `-allMacro` command before `place_design -concurrent_macros`. PDN uses the site selected by its stage. Skipping post-route ECO also skips row and halo changes.
 
-### 6.7 Staged route option
+Upper macro placement reads the IO DEF and Verilog directly. For an old variant that modified the IO files in place, restart at `cds-3d-io`. Restarting from a later checkpoint preserves its existing buffers. `PIN3D_ALLOW_NET_FLOW` continues to control optimization masks independently.
 
-The repository contains:
+The first two targets use `LEF_FILES`. Upper macro placement uses `LEF_FILES_BOTTOM_COVER`. Bottom macro placement uses `LEF_FILES_UPPER_COVER`. The separate macro entry scripts keep each tier's command sequence visible. The PDN entry rebuilds each grid using `UPPER_SITE` or `BOTTOM_SITE`, with `PLACE_SITE` as fallback. Platform Tcl controls the PG geometry. [Upper macro entry](../scripts_cadence/innovus_placeMacro_upper.tcl) · [Bottom macro entry](../scripts_cadence/innovus_placeMacro_bottom.tcl) · [PDN entry](../scripts_cadence/innovus_3d_pdn.tcl)
 
-- `cds-route-only`
-- `cds-postroute-receive`
-- `cds-postroute-owner`
+## Placement and DesignOpt
 
-This staged route path exists so wire realization and post-route tier-specific ECO can be separated when needed.
+Initial placement, GP and DesignOpt each load the full stack once with ordinary LEFs. They switch inactive masters to COVER in memory. Each pass restores the original master classes, placement states, instance locks and available library cells, then releases only the net locks added for that pass. Images are per pass and cross-tier metrics are per stage. Each stage carries its input SDC forward. The active die selects its rows, library restrictions and tie cells. Inactive COVER standard cells are fixed during each pass. `PIN3D_INACTIVE_TIER_DONT_TOUCH=1` additionally protects their logical instances. Existing net locks are retained. Macros remain fixed. `PIN3D_ALLOW_NET_FLOW=off` makes the effective allow-net class `all`. With the switch enabled, a tier-only mask permits the chosen tier's local nets and mixed nets.
 
-The current commercial launcher still uses `cds-route` for robustness, but the staged route path is already implemented and documented.
+| Target | Active die | Reads | Publishes | Native commands |
+|---|---|---|---|---|
+| `cds-place-init` | bottom → upper → bottom | `2_floorplan` | `3_place_init` | `place_design`, tie repair, placement check |
+| `cds-global-place-rounds` | upper → bottom per round | `3_place_init` | `3_legalize` | `place_opt_design`, tie repair, placement check |
+| `cds-design-opt` | upper → bottom | `3_legalize` | `3_place` | `optDesign -preCTS`, tie repair, `refinePlace`, `checkPlace` |
 
-### 6.8 Optimization is feedback-driven by reports
+`cds-global-place` groups Init and GP. Each writes one DEF, Verilog and SDC set. `place_design` may change connectivity, so carry the Init netlist forward. Use `STOP_AFTER=cds-place-init` to keep that checkpoint and `START_FROM=cds-global-place-rounds` to rerun GP.
 
-The flow continuously measures:
+By default GP runs one round. Each `place_opt_design` explicitly requests full GP because Innovus can skip placement on later calls within a session. Explicit `-incremental` and `-incremental_timing` requests take precedence. With `OUTER_ITERATIONS=0`, GP forwards Init's three files unchanged. It can reuse two successful Init checks when the checkpoint hashes, row settings and LEF metadata match the Init manifest. Otherwise it loads the design and checks both dies again. Innovus handles legalization within placement.
 
-- split-net before/after cross-tier reports
-- placement before/after cross-tier reports
-- CTS clock-only cross-tier reports
-- route before/after cross-tier reports
-- final summary metrics
+DesignOpt runs `refinePlace` once per die after optional clock grouping, tie repair and supply binding. The opposite die stays fixed until the placement check completes.
 
-The report model distinguishes:
+The final GP pass on each die and both DesignOpt passes run `checkPlace -noPreplaced` with the other die fixed. If the final GP check fails with repair enabled, that pass tries `refinePlace` once in the same tier view and records the recheck in `*_refined.rpt`. The original report remains available. A remaining violation or unplaced cell blocks publication. Zero-round GP and repair-disabled passes never run this retry. Check the per-pass reports under `REPORTS_DIR`. An interrupted producer leaves a `.incomplete` marker. Rerun that stage to unblock the next consumer. Each placement manifest lists the saved images in pass order under `images` and keeps `png_out` for the last saved image.
 
-- `Upper_Bottom`
-- `Upper_IO`
-- `Bottom_IO`
-- `Upper_Bottom_IO`
-- `Unknown_Tier`
+[Both engines](../util/tier_options.tcl) resolve `TIER_ALLOW_NET` the same way. In Innovus it applies to Init, GP, DesignOpt, CTS and the optional post-route ECO. The default `active` follows each die. `all` adds no net locks. An explicit `upper-only` or `bottom-only` fixes the chosen class across all passes and warns on the opposite die. `PIN3D_ALLOW_NET_FLOW=off` disables additional net locks throughout.
 
-This is how the flow turns each stage into an observable optimization step instead of a black box.
+[Initial placement](../scripts_cadence/innovus_3d_initial_place.tcl) · [Global placement](../scripts_cadence/innovus_3d_global_place.tcl) · [DesignOpt entry](../scripts_cadence/innovus_3d_design_opt.tcl) · [Tier policy](../scripts_cadence/tier_cell_policy.tcl)
 
-## 7. Practical Reading Order
+After placement, DesignOpt, CTS and post-route optimization, `cds::connect_missing_supplies` fills unconnected VDD/VSS pins on instances whose master ends in `_upper` or `_bottom`. The single-pass router also checks incoming CTS files so older checkpoints can be reused. Existing connections are preserved. Unknown masters are reported without guessing a rail. The temporary Cell-Flip view deliberately reassigns supplies to match the swapped masters.
 
-If you need to debug or extend the commercial flow, the most useful reading order is:
+## Clock tree, signal routing and reporting
 
-1. [test/commercial/CDS_3D_NEW_FLOW.sh](test/commercial/CDS_3D_NEW_FLOW.sh)
-2. [Makefile](Makefile)
-3. [handoff_manager.tcl](scripts_cadence/handoff_manager.tcl)
-4. [tier_cell_policy.tcl](scripts_cadence/tier_cell_policy.tcl)
-5. [place_common.tcl](scripts_cadence/place_common.tcl)
-6. [cts_stage_common.tcl](scripts_cadence/cts_stage_common.tcl)
-7. [route_stage_common.tcl](scripts_cadence/route_stage_common.tcl)
-8. The stage entry scripts for the stage you want to change
+`CTS_LAYER` selects the owner tier. The receiver is the opposite tier. Both passes run an active-tier placement check before export. See `4_cts_upper.rpt` and `4_cts_bottom.rpt`. When a CTS pass fails, `.incomplete` markers prevent a restart from reusing an older downstream result. Rerun the failed pass and every subsequent CTS pass before routing. Make supplies `LEF_FILES_CTS_OWNER`, `LEF_FILES_CTS_RECEIVE` and `LEF_FILES_CTS_FINALIZE` to separate Innovus sessions. The flow records `F2F_CTS_MODE` and `F2F_CTS_HANDOFFS_PER_DOMAIN` as policy metadata. The owner tree and receive optimization do not enforce a physical handoff count per clock domain.
 
-This order matches the real control flow:
+| Target | Reads | Publishes | Native commands |
+|---|---|---|---|
+| `cds-cts-owner-tree` | `3_place.{def,v,sdc}` | `4_0_cts_owner_tree.{def,v,sdc}` | Build with `create_ccopt_clock_tree_spec` and `ccopt_design`. Run `optDesign -postCTS` on the owner before switching tiers. |
+| `cds-cts-receive-opt` | `4_0_cts_owner_tree.{def,v,sdc}` | `4_1_cts_receive_opt.{def,v,sdc}` | Protect the owner tree and run `optDesign -postCTS` on receive. |
+| `cds-cts-finalize` | `4_1_cts_receive_opt.{def,v,sdc}` | `4_cts.{def,v,sdc}` | Report clock crossings and publish the routed clock checkpoint. |
+| `cds-route` with single-pass routing | `4_cts.{def,v,sdc}` | `5_route.{def,v,sdc}` and `${DESIGN}_postRoute.enc.dat` | Propagate clocks and run one `routeDesign` with `LEF_FILES_ROUTE`. |
+| `cds-route` with `CDS_CELL_FLIP_PIN_ACCESS=1` | `4_cts.{def,v,sdc}` and the platform profile | Same route checkpoint, plus the pin and anchor audits | [Route the flipped view, map access vias, route and restore the original view](cadence_pin_access.md). |
+| `cds-restore` | `5_route.{def,v,sdc}` and optional `${DESIGN}_postRoute.enc.dat` | Final summary, evaluation JSON and reports | Prefer `restoreDesign` on the native checkpoint. Import the text pair when ENC is absent. Run `extract_report -postRoute`. |
 
-- shell launcher
-- `make` orchestration
-- handoff contract
-- tier and LEF policy
-- stage-specific tool commands
+`5_route.incomplete` blocks evaluation after a failed route retry. Rerun the failed route before evaluating. For heterogeneous sites the evaluation process temporarily recreates a missing row grid for `timeDesign` without writing to the checkpoint. `cds-final` explicitly imports the text checkpoint and exposes the configured native or SPEF RC evaluation policy.
+
+### Clock tree experiments
+
+The [owner pass](../scripts_cadence/innovus_3d_cts_owner_tree.tcl) runs CCOpt and then `optDesign -postCTS` while the owner rows and libraries are active. The [receive pass](../scripts_cadence/innovus_3d_cts_receive_opt.tcl) switches the LEF views and runs `optDesign -postCTS` on the opposite die. [Finalize](../scripts_cadence/innovus_3d_cts_finalize.tcl) exports the result without further optimization.
+
+Both passes run by default. To measure the owner's contribution, set `SKIP_CDS_CTS_OWNER_REPAIR_POSTCTS=1` in a second variant with identical `3_place` inputs. Compare final setup, hold, DRC and power at the same activity, clock frequency and RC settings. Keep the input-net power policy consistent when comparing clock topologies.
+
+For a flat, shared port clock, a case can set `CDS_CTS_RECEIVE_ROOTS` to a Tcl list of alternating source nets and receive buffer masters. Use the net name, which may differ from the SDC clock name. Start both variants at `3_legalize`. During [DesignOpt](../scripts_cadence/innovus_3d_design_opt.tcl) the [root helper](../scripts_cadence/cts_stage_common.tcl) checks the imported clock, selects the direct sinks on the receive die, and inserts one buffer near their coordinate median before CCOpt locks wires. It verifies the receiver sink set and reports both sink counts. Skipping preCTS optimization also skips insertion.
+
+Use this topology only for direct clock-pin loads on both dies. Gated trees, existing branches and routed inputs require a separate design-specific policy. The branch can reduce vertical clock crossings at the cost of extra clock latency. Check both `4_cts.def` and `5_route.def` for the actual bond vias on the source and `CTS_RECEIVER_NET_*` nets. A single logical branch does not constrain the router to one via.
+
+### Tiered postRoute ECO
+
+Use `make cds-tiered-postroute-eco` from `4_cts` or set `CDS_ROUTE_TARGET=cds-tiered-postroute-eco` in the Bash launcher. `cds-route` remains the default. Cell-Flip runs use `cds-route` to preserve their anchors.
+
+| Restart target | Input | Output | Operation |
+|---|---|---|---|
+| `cds-route-only` | `4_cts` | `5_0_route` | [Route both dies](../scripts_cadence/innovus_3d_route.tcl) |
+| `cds-postroute-receive` | `5_0_route` | `5_1_postroute_receive` | [Receive ECO](../scripts_cadence/innovus_3d_postroute.tcl) with owner COVER |
+| `cds-postroute-owner` | `5_1_postroute_receive` | `5_route` | Owner ECO with receiver COVER, then [full-stack ENC export](../scripts_cadence/innovus_3d_postroute_finalize.tcl) |
+
+Each ECO imports DEF, Verilog and SDC in its own LEF view, preserves a compatible row origin, runs `optDesign -postRoute` and checks placement on the active tier. A conflicting site or mixed grid requires row reconstruction. The last step reloads both normal LEFs and saves the ENC consumed by [restore](../scripts_cadence/innovus_3d_restore.tcl). Failed retries leave downstream checkpoints blocked. The standalone owner ENC is diagnostic.
+
+### Innovus snapshots
+
+Run with a working X display. [Snapshot helpers](../scripts_cadence/stage_images.tcl) use Innovus and Tk to write PNG files under `LOG_DIR`. A pass records its image before releasing the active tier. Skips and failed captures leave the manifest image path empty. Set `SKIP_STAGE_IMAGES=1` to disable images and final analysis pictures.
+
+| Stage | View |
+|---|---|
+| Floorplan, IO and macros | Outline, terminals or active macros |
+| PDN | Supply nets after each die, before restoring its view |
+| Init, GP and DesignOpt | Each pass, with active cells in cyan for upper and yellow for bottom |
+| CTS | Highlight clock nets after owner, receive and export |
+| Routing | Routed wires, plus flipped and injected views on Cell-Flip |
+| Tiered ECO | Initial route, both active tiers and the final merged layout |
+| Restore and final | Merged routing and Innovus analysis pictures |
+
+## Experiment entry points
+
+- [Single case](../test/commercial/CDS_3D_NEW_FLOW.sh) accepts `platform variant cadence design`. The [case runner](../test/common/run_cds_flow.sh) also accepts `--tier-allow-net`.
+- [Batch runner](../experiment_scripts/CDS_3D_BATCH.sh) accepts `variant design [design...]`. `PLATFORMS` is a space-separated list. Each platform/design pair starts a separate job. The GCD and JPEG/Swerv launchers retain their original presets.
+- [2D comparison](../experiment_scripts/CDS_2D_FLOW.sh) accepts `platform design [variant]`. Run `cds-synth`, `cds-floorplan` and `cds-io` for that variant first. The two 2D passes, clock optimization and post-route ECO use `SKIP_CDS_2D_OPT_REPAIR`, `SKIP_CDS_CTS_OWNER_REPAIR` and `SKIP_CDS_POSTROUTE_REPAIR` respectively. The no-argument preset runs its six cases sequentially. When `clock_opt_design` is available, the standalone 2D flow uses it on the live `place_opt_design` database. A plain placement or an older release uses `ccopt_design`. The 3D CTS process reads a text checkpoint and keeps `ccopt_design`. The [2D power grid](../scripts_cadence/pdn_util.tcl) connects copied rails to the original rail layer and fills missing vias between the mesh layers below and above macros.
+- [Hybrid runner](../test/common/run_hybrid.sh) replaces the fixed-host AES experiments. Both of the following examples start from an existing legal placement, fork a new variant and stop at `3_place`.
+
+```bash
+bash test/common/run_hybrid.sh asap7_3D gcd cds cds_to_ord ord-design-opt
+bash test/common/run_hybrid.sh asap7_3D gcd ord ord_to_cds cds-design-opt
+```
+
+## Case options and repair switches
+
+Set these through the design/platform config or the environment. The `*_ARGS` variables accept Tcl lists and pass additional options to the named native command.
+
+| Option | Command or policy |
+|---|---|
+| `GENUS_GENERIC_ARGS`, `GENUS_MAP_ARGS`, `GENUS_OPT_ARGS` | Additional Genus synthesis arguments |
+| `CDS_PREPLACE_FLOORPLAN_ARGS`, `CDS_2D_OPT_ARGS`, `CDS_2D_OPT_PLACE_ARGS` | 2D `floorPlan`, integrated `place_opt_design` and the repair-disabled placement fallback, respectively |
+| `CDS_GENERATE_VIAS` | Request explicit `generateVias` during setup. Set to 0 for a stack with fixed-only vias across a boundary |
+| `CDS_FLOORPLAN_ARGS` | `floorPlan` for 3D floorplan |
+| `CDS_MACRO_PLACE_ARGS` | `place_design -concurrent_macros` on either die |
+| `CDS_PDN_BOTTOM_TCL`, `CDS_PDN_UPPER_TCL` | Override the platform PDN Tcl path for a tier |
+| `CDS_INITIAL_PLACE_ARGS` | `place_design` in each bootstrap pass |
+| `CDS_GLOBAL_PLACE_ARGS` | `place_opt_design` in each normal global round |
+| `CDS_GLOBAL_PLACE_NO_REPAIR_ARGS` | `place_design -incremental -noPrePlaceOpt` in repair-disabled global rounds |
+| `CDS_DESIGN_OPT_ARGS` | Extra `optDesign` options. The stage runs `-preCTS` and rejects mode overrides. |
+| `CDS_PLACE_MODE_ARGS` | Extra `setPlaceMode` options in 3D Init, GP, DesignOpt and CTS. The heterogeneous platform enables checking against fixed wires. |
+| `CDS_TIER_FOOTPRINT_FILE` | Platform buffer and inverter classes for libraries that require explicit selection before optimization. An empty value keeps automatic selection. |
+| `CDS_CTS_SPEC_ARGS`, `CDS_CTS_ARGS` | `create_ccopt_clock_tree_spec` and `ccopt_design` |
+| `CDS_CTS_RECEIVE_ROOTS` | Empty by default. Tcl dictionary of source net and receive buffer pairs, read during `cds-design-opt` |
+| `CDS_CTS_OWNER_OPT_ARGS`, `CDS_CTS_RECEIVE_OPT_ARGS` | Extra `optDesign -postCTS` arguments on the corresponding die |
+| `CDS_ROUTE_USE_AUTO_VIA` | NanoRoute `-routeUseAutoVia`. Default 1. Nangate45 3D uses 0 to keep generated upper-via enclosures clear of adjacent pins. Independent of `CDS_GENERATE_VIAS`. |
+| `CDS_ROUTE_ARGS` | `routeDesign` in single-pass routing, route-only or the second Cell-Flip pass |
+| `DETAILED_ROUTE_END_ITERATION` | NanoRoute detailed-route end iteration, default 20 |
+| `CDS_POSTROUTE_OPT_ARGS` | Optional staged `optDesign -postRoute` |
+
+The [heterogeneous platform](../platforms/asap7_nangate45_3D/config.mk) supplies [the buffer and inverter classes](../platforms/asap7_nangate45_3D/util/innovus_buffers.footprint). `CDS_BUF_FOOTPRINT_UPPER` and `CDS_INV_FOOTPRINT_UPPER` select the upper classes. The corresponding `_BOTTOM` values select the lower ones. Innovus ignores manual class selection in automatic mode. `loadFootPrint` switches it to explicit equivalence classes, so keep this file in sync with the timing libraries. The library mask still restricts optimization to active cells.
+
+Each of the following switches uses `1` to skip the named repair and `0` to keep its normal behavior.
+
+| Switch | Effect of `1` |
+|---|---|
+| `SKIP_CDS_2D_OPT_REPAIR` | Use `place_design -noPrePlaceOpt`. The partition input defers ties to 3D in both modes |
+| `SKIP_CDS_INITIAL_PLACE_REPAIR` | Add `-noPrePlaceOpt` to those placement passes and skip tie repair |
+| `SKIP_CDS_GLOBAL_PLACE_REPAIR` | Use incremental `place_design -noPrePlaceOpt` and skip tie repair |
+| `SKIP_CDS_DESIGN_OPT_REPAIR` | Skip `optDesign`, clock grouping, tie repair and `refinePlace`. Check supplies and placement on each die |
+| `SKIP_CDS_DESIGN_OPT_REPAIR_DESIGN` | Skip `optDesign` and optional clock grouping. Tie repair, `refinePlace` and the placement check still run |
+| `SKIP_CDS_CTS_OWNER_REPAIR` | Run standalone CTS with `ccopt_design -cts` and skip the owner postCTS pass |
+| `SKIP_CDS_CTS_OWNER_REPAIR_POSTCTS` | Default 0. Set 1 to skip only the owner `optDesign -postCTS` after CCOpt. Standalone `-cts` always skips this pass |
+| `SKIP_CDS_CTS_RECEIVE_REPAIR` | Default 0. Set 1 to skip the receive-side `optDesign -postCTS` |
+| `SKIP_CDS_ROUTE_REPAIR` | Skip the optional Cell-Flip `ecoRoute -fix_drc` pass. Both routing passes and all audits still run |
+| `SKIP_CDS_POSTROUTE_REPAIR` | Skip `optDesign` in the optional staged ECO targets |
+
+[Tie insertion](../scripts_cadence/tie_cells.tcl) runs as part of each 3D placement and DesignOpt repair pass. Use `CADENCE_TIE_HILO_MAX_FANOUT` and `CADENCE_TIE_HILO_MAX_DISTANCE` to tune it. Tie repair is scoped to the active die and reconnects the tie cells to its PG nets. `SKIP_STAGE_IMAGES=1` skips stage and final snapshots. `PIN3D_METRIC_REPORT_MODE` defaults to `off`. Choose `summary` for stage cross-tier counts in `LOG_DIR` and `full` for detailed lists and diagnostic netlists. Final evaluation computes the cross-tier counts even when stage reports are off. The GUI launcher reads the stage manifests under `RESULTS_DIR/handoffs`. [Tie-cell helper](../scripts_cadence/place_common.tcl) · [GUI launcher](../test/commercial/CDS_3D_OPEN_GUI.sh)
+
+## Reading the final reports
+
+`cds-final` and `cds-restore` both write `LOG_DIR/innovus_final_summary.txt`. The latest Innovus evaluation replaces that file and leaves `openroad_final_summary.txt` intact.
+
+The final Innovus evaluation runs both checks on the physical process. The existing signal-only count retains its original names. The all-net count includes power and ground. A missing all-net field in an older summary means the check was unavailable.
+
+| Scope | File under `LOG_DIR` | `innovus_final_summary.txt` | `final_metrics.csv` | `innovus_eval.json` |
+|---|---|---|---|---|
+| Signal | `drc.rpt` | `DRC Violations` | `drc_violations` | `finish__route__drc_errors` |
+| All nets | `drc_all.rpt` | `DRC All Nets` | `drc_violations_all_nets` | `finish__route__drc_errors_all_nets` |
+
+Check `Total (info created)` and
+`IMPVFC-200 (Special opens)` even if IMPVFC-92 and IMPVFC-94 are zero.
+The same values appear in `REPORTS_DIR/innovus_eval.json` as
+`finish__route__connectivity_total` and `finish__route__special_net_opens`.
+A missing timing value is reported as `N/A`. Check the Cell-Flip
+`final_audit.json` separately for all-net DRC and FIXED anchor retention.

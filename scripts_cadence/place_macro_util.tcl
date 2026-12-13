@@ -9,9 +9,7 @@
 # This file does not create extra blockages for the opposite tier.
 # ==========================================
 
-if {![namespace exists pmu]} {
-  namespace eval pmu {}
-}
+namespace eval pmu {}
 
 proc pmu::is_macro_like_inst {inst_ptr} {
   if {$inst_ptr eq "" || $inst_ptr eq "0x0"} {
@@ -33,39 +31,20 @@ proc pmu::is_macro_like_inst {inst_ptr} {
   return 0
 }
 
+# A single value applies to both axes. An explicit tier value wins.
 proc pmu::_get_halos {{tier ""}} {
-  set normalized_tier [string tolower [string trim $tier]]
-  switch -- $normalized_tier {
-    upper { set tier_var MACRO_PLACE_HALO_UPPER }
-    bottom { set tier_var MACRO_PLACE_HALO_BOTTOM }
-    default { set tier_var "" }
+  set key MACRO_PLACE_HALO_[string toupper [string trim $tier]]
+  if {$key ni {MACRO_PLACE_HALO_UPPER MACRO_PLACE_HALO_BOTTOM} ||
+      ![info exists ::env($key)] || $::env($key) eq ""} {
+    set key MACRO_PLACE_HALO
   }
-
-  if {$tier_var ne "" && [info exists ::env($tier_var)] && $::env($tier_var) ne ""} {
-    set values $::env($tier_var)
-  } elseif {[info exists ::env(MACRO_PLACE_HALO)] && $::env(MACRO_PLACE_HALO) ne ""} {
-    set values $::env(MACRO_PLACE_HALO)
-  } else {
-    return [list 0 0]
-  }
-
+  if {![info exists ::env($key)] || $::env($key) eq ""} { return {0 0} }
+  set values $::env($key)
   switch -- [llength $values] {
-    1 {
-      set halo_x [lindex $values 0]
-      set halo_y $halo_x
-    }
-    2 {
-      lassign $values halo_x halo_y
-    }
-    default {
-      if {$tier_var ne "" && [info exists ::env($tier_var)] && $::env($tier_var) ne ""} {
-        error "pmu::_get_halos: $tier_var must have 1 or 2 values, got '$::env($tier_var)'"
-      }
-      error "pmu::_get_halos: MACRO_PLACE_HALO must have 1 or 2 values, got '$::env(MACRO_PLACE_HALO)'"
-    }
+    1 { return [lrepeat 2 [lindex $values 0]] }
+    2 { return $values }
+    default { error "$key must have 1 or 2 values, got '$values'" }
   }
-
-  return [list $halo_x $halo_y]
 }
 
 proc pmu::_norm_tier {tier} {
@@ -102,6 +81,17 @@ proc pmu::get_tier_macro_insts {tier} {
   return $insts
 }
 
+# Discard halos inherited from the previous tier. Only active macro masters
+# need spacing in this view. Return the same margins for concurrent placement.
+proc pmu::reset_tier_halos {tier} {
+  lassign [pmu::_get_halos $tier] halo_x halo_y
+  cds::log_cmd deleteHaloFromBlock -allBlock
+  foreach cell [pmu::get_tier_macro_cells $tier] {
+    cds::log_cmd addHaloToBlock -cell $cell $halo_x $halo_y $halo_x $halo_y
+  }
+  return [list $halo_x $halo_y]
+}
+
 proc pmu::set_tier_macro_status {tier status} {
   set insts [pmu::get_tier_macro_insts $tier]
   if {![llength $insts]} {
@@ -115,29 +105,4 @@ proc pmu::set_tier_macro_status {tier status} {
 proc pmu::set_all_tier_macros_fixed {} {
   pmu::set_tier_macro_status upper fixed
   pmu::set_tier_macro_status bottom fixed
-}
-
-proc pmu::run_tier_macro_place {tier halo_x halo_y} {
-  set tier_macros [pmu::get_tier_macro_insts $tier]
-  if {![llength $tier_macros]} {
-    puts "INFO(PMU): No ${tier} macros found; skipping macro placement."
-    return 0
-  }
-
-  puts "INFO(PMU): run_tier_macro_place tier=$tier halo_x=$halo_x halo_y=$halo_y"
-  addHaloToBlock -allMacro $halo_x $halo_y $halo_x $halo_y
-  place_design -concurrent_macros
-  refine_macro_place
-  pmu::set_tier_macro_status $tier fixed
-  puts "INFO(PMU): ${tier} macro placement done."
-  return [llength $tier_macros]
-}
-
-proc pmu::save_stage {def_out v_out png_out} {
-  fit
-  catch { dumpToGIF $png_out }
-  defOut -floorplan $def_out
-  saveNetlist $v_out
-  puts "INFO(PMU): DEF -> $def_out"
-  puts "INFO(PMU): V   -> $v_out"
 }

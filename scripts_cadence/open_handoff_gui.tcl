@@ -175,6 +175,7 @@ proc pin3d_restore_or_init_design {design_kind design_path verilog_file design_n
     enc {
       puts "INFO: restoreDesign $design_path $design_name"
       restoreDesign $design_path $design_name
+      cds_set_runtime_process
     }
     def {
       if {$verilog_file eq ""} {

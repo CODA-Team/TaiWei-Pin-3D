@@ -60,7 +60,7 @@ set core_height [ord::dbu_to_microns [expr {[$core_area_bbox yMax] - [$core_area
 lassign [derive_mesh_pitch_offset $core_width 0.234 5.4 0.300] top_m3_pitch top_m3_offset
 lassign [derive_mesh_pitch_offset $core_height 0.288 5.4 0.513] top_m6_pitch top_m6_offset
 
-or_rebuild_rows_for_site $::env(UPPER_SITE) upper
+# The PDN stage has prepared the active tier rows.
 set top_rail_pitch [get_row_height_um 0.27]
 puts "INFO: Using hetero upper followpins pitch = $top_rail_pitch um"
 

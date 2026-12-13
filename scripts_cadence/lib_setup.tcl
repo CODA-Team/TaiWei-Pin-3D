@@ -14,10 +14,7 @@ set libdir  [_get LIB_DIR]
 set lefdir  [_get LEF_DIR]
 set QRC_FILE  [_get QRC_FILE]
 
-set_db init_lib_search_path { \
-  $libdir \
-  $lefdir \
-}
+set_db init_lib_search_path [_uniq [concat $libdir $lefdir]]
 
 set libworst $LIB_FILES
 set libbest $LIB_FILES
@@ -33,6 +30,5 @@ set qrc_min $QRC_FILE
 
 puts "  QRC_FILE: $QRC_FILE"
 
-# setDesignMode -process $::env(PROCESS)
-# We do this because we don't have a real 3D QRC file.
-setDesignMode -process 45
+puts "INFO(RC): mode=[_get CDS_RC_MODE qrc] runtime=[cds_process_node] DRC=[cds_drc_mode]"
+cds::log_cmd setDesignMode -process [cds_process_node]

@@ -30,6 +30,11 @@ The repair and TDP phases intentionally use separate OpenROAD processes.  The
 second process reloads `pre_repair.def`, so tier-specific repair masks and
 timing state cannot leak into the global 3D optimization.
 
+Set `SKIP_3D_DP_REPAIR=1` to pass the placement to TDP without compatibility
+repair. To skip only the setup pass or tie cell replication, use
+`SKIP_3D_DP_REPAIR_TIMING=1` or `SKIP_3D_DP_REPAIR_TIE_FANOUT=1`.
+The private DEF and native placement are still required in all three modes.
+
 ## Running the stage
 
 Build and install an OpenROAD binary containing `src/3ddp`, then initialize

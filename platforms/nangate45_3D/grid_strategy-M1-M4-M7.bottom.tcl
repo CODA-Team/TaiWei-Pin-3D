@@ -72,7 +72,7 @@ set m7_pitch [expr {round($m7_pitch / $mfg_grid) * $mfg_grid}]
 lassign [derive_mesh_pitch_offset $core_width 0.84 $m4_pitch 2.0] bot_m4_pitch bot_m4_offset
 lassign [derive_mesh_pitch_offset $core_height 2.4 $m7_pitch 2.0] bot_m7_pitch bot_m7_offset
 
-or_rebuild_rows_for_site $::env(PLACE_SITE) bottom
+# The PDN stage has prepared the active tier rows.
 set rail_pitch [get_row_height_um 1.4]
 puts "INFO: Using Nangate45 bottom followpins pitch = $rail_pitch um"
 

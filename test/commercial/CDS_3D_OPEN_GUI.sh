@@ -10,8 +10,8 @@ Arguments:
   flow_variant     Flow variant name under logs/results/objects/reports
   design_nickname  Design nickname under designs/<enablement>/
   stage-or-manifest
-                   Either a handoff stage key such as place-init-upper / final-restore,
-                   a Cadence make target such as cds-place-init-upper / cds-restore,
+                   Either a handoff stage key such as place-init / final-restore,
+                   a Cadence make target such as cds-place-init / cds-restore,
                    or a direct path to a handoff manifest Tcl.
 
 Optional environment variables:
@@ -46,7 +46,13 @@ fi
 
 stage_to_handoff_and_lef() {
   case "$1" in
-    preplace|cds-preplace)
+    floorplan-2d|cds-floorplan)
+      echo "floorplan-2d LEF_FILES"
+      ;;
+    io-2d|cds-io)
+      echo "io-2d LEF_FILES"
+      ;;
+    preplace|cds-preplace|cds-2d-opt)
       echo "preplace LEF_FILES"
       ;;
     floorplan-3d|cds-3d-floorplan)
@@ -55,44 +61,23 @@ stage_to_handoff_and_lef() {
     io-place|cds-3d-io)
       echo "io-place LEF_FILES"
       ;;
-    split-net|cds-3d-split-net)
-      echo "split-net LEF_FILES_SPLIT"
-      ;;
     macro-upper|cds-place-macro-upper)
       echo "macro-upper LEF_FILES_BOTTOM_COVER"
       ;;
     macro-bottom|cds-place-macro-bottom)
       echo "macro-bottom LEF_FILES_UPPER_COVER"
       ;;
-    pdn-bottom|cds-3d-pdn-only-bottom)
-      echo "pdn-bottom LEF_FILES_UPPER_COVER"
-      ;;
-    pdn-upper|cds-3d-pdn-only-upper)
-      echo "pdn-upper LEF_FILES_BOTTOM_COVER"
+    pdn|cds-3d-pdn-only)
+      echo "pdn LEF_FILES"
       ;;
     place-init|cds-place-init)
-      echo "place-init LEF_FILES_UPPER_COVER"
+      echo "place-init LEF_FILES"
       ;;
-    place-init-upper|cds-place-init-upper)
-      echo "place-init-upper LEF_FILES_BOTTOM_COVER"
+    global-place|cds-global-place|cds-global-place-rounds)
+      echo "global-place LEF_FILES"
       ;;
-    place-init-bottom|cds-place-init-bottom)
-      echo "place-init-bottom LEF_FILES_UPPER_COVER"
-      ;;
-    place-upper|cds-place-upper)
-      echo "place-upper LEF_FILES_BOTTOM_COVER"
-      ;;
-    place-bottom|cds-place-bottom)
-      echo "place-bottom LEF_FILES_UPPER_COVER"
-      ;;
-    gp2lg|cds-gp2lg)
-      echo "gp2lg LEF_FILES_UPPER_COVER"
-      ;;
-    legalize-upper|cds-legalize-upper)
-      echo "legalize-upper LEF_FILES_BOTTOM_COVER"
-      ;;
-    legalize-bottom|cds-legalize-bottom)
-      echo "legalize-bottom LEF_FILES_UPPER_COVER"
+    design-opt|cds-design-opt)
+      echo "design-opt LEF_FILES"
       ;;
     cts-owner-tree|cds-cts-owner-tree)
       echo "cts-owner-tree LEF_FILES_CTS_OWNER"
@@ -103,14 +88,14 @@ stage_to_handoff_and_lef() {
     cts-finalize|cds-cts-finalize)
       echo "cts-finalize LEF_FILES_CTS_FINALIZE"
       ;;
-    cts-legacy|cds-cts-legacy)
-      echo "cts-legacy LEF_FILES_CTS"
-      ;;
     route-only|cds-route-only)
       echo "route-only LEF_FILES_ROUTE_ONLY"
       ;;
     postroute-receive|cds-postroute-receive)
       echo "postroute-receive LEF_FILES_POSTROUTE_RECEIVE"
+      ;;
+    postroute-finalize|cds-postroute-finalize)
+      echo "postroute-finalize LEF_FILES_ROUTE"
       ;;
     postroute-owner|cds-postroute-owner)
       echo "postroute-owner LEF_FILES_POSTROUTE_OWNER"
@@ -124,7 +109,7 @@ stage_to_handoff_and_lef() {
     final-restore|cds-restore)
       echo "final-restore LEF_FILES_ROUTE"
       ;;
-    cds-3d-flow-2dpart|cds-pre|cds-3d-pdn-only|cds-cts|cds-route-new)
+    cds-3d-flow-2dpart|cds-pre|cds-cts|cds-cts-logs|cds-tiered-postroute-eco)
       echo "ERROR: aggregate/non-GUI Cadence target '$1' is not directly openable; use a concrete handoff stage" >&2
       return 1
       ;;
@@ -153,8 +138,14 @@ if [[ ! -f "${MANIFEST_PATH}" ]]; then
   exit 1
 fi
 
-export NUM_CORES="${NUM_CORES:-16}"
 source "${FLOW_ROOT}/env.sh"
+
+case "$HANDOFF_STAGE" in
+  floorplan-2d|io-2d|preplace)
+    gui_config="designs/${ENABLEMENT}/${DESIGN_NICKNAME}/config2d.mk"
+    gui_dimension=2D ;;
+  *) gui_config="$DESIGN_CONFIG_3D"; gui_dimension=3D ;;
+esac
 
 GUI_LOG="logs/${ENABLEMENT}/${DESIGN_NICKNAME}/${FLOW_VARIANT}/cadence_open_gui.${HANDOFF_STAGE}.log"
 mkdir -p "$(dirname "${GUI_LOG}")"
@@ -184,8 +175,8 @@ EOF
 
 make --no-print-directory \
   -f Makefile -f "${TMP_MAKEFILE}" \
-  DESIGN_CONFIG="${DESIGN_CONFIG_3D}" \
-  DESIGN_DIMENSION="3D" \
+  DESIGN_CONFIG="$gui_config" \
+  DESIGN_DIMENSION="$gui_dimension" \
   DESIGN_NICKNAME="${DESIGN_NICKNAME}" \
   FLOW_VARIANT="${FLOW_VARIANT}" \
   USE_FLOW="cadence" \

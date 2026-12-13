@@ -1,279 +1,78 @@
-# OpenROAD Developer Guide
+# Adding an OpenROAD stage
 
-## Scope
+Use the [stage map](openroad_3d_cooptimization_strategy.md#stage-map) to find the upstream checkpoint and its first downstream reader. Start with a separate Make target and a new experiment variant so the existing flow remains reproducible.
 
-This guide is for developers who want to integrate a new OpenROAD Research C++ capability into this repository as a real staged flow command.
+## Expose the algorithm to Tcl
 
-The intended workflow is:
+Implement the algorithm in OpenROAD Research as a command operating on the current database. Export its Tcl arguments, check the command in the installed executable, and keep project-specific filenames out of C++. The stage script owns loading, reporting and publication.
 
-1. add or expose a C++ command in OpenROAD Research
-2. make that command callable from Tcl
-3. wrap design database read/write in a stage Tcl script under `scripts_openroad/`
-4. register the Tcl wrapper in the project `Makefile` as a new `ord-*` stage command
-5. build a comparison flow variant using the stage ordering style shown in `test/openroad/README.sh`
-6. compare the new flow against the original flow using a separate `FLOW_VARIANT`
+## Write the main Tcl
 
-The key rule is: do not patch the existing public flow in a way that prevents A/B comparison. Add a new stage or a new target first, then compare it to the baseline flow.
-
-## Recommended Integration Pattern
-
-### 1. Add the C++ feature in OpenROAD Research
-
-Your algorithm should live in OpenROAD Research as a normal command implementation, not as a one-off shell script.
-
-Recommended constraints:
-
-- keep the command database-driven
-- avoid hardcoding repo paths
-- take parameters through Tcl arguments or environment variables
-- operate on the currently loaded design database
-- do not embed project-specific handoff filenames in C++
-
-The repository-side Tcl wrapper should decide:
-
-- which database to load
-- which stage input files to use
-- where the output handoff should be written
-- which `FLOW_VARIANT` the run belongs to
-
-That keeps the C++ side reusable and the project-side flow reproducible.
-
-### 2. Expose the command to Tcl
-
-The command must be callable from the OpenROAD Tcl shell. The repository flow is stage-script driven, so if the command is not visible in Tcl, it is not stage-integratable.
-
-Typical expectation:
-
-- a Tcl command name is exported by OpenROAD Research
-- the command operates on the currently loaded database
-- options are explicit and scriptable
-
-Keep the Tcl surface minimal and stable. The stage wrapper should remain readable and should not need project-specific C++ knowledge.
-
-## Repository-Side Stage Integration
-
-### 1. Create a stage Tcl wrapper
-
-Add a new script under `scripts_openroad/`, following the same structure used by the current staged flow.
-
-Recommended front matter:
+Use [legalize_3d.tcl](../scripts_openroad/legalize_3d.tcl) for a two-die placement pass or [global_route.tcl](../scripts_openroad/global_route.tcl) for a full-stack operation. The following example adds a placement-only experiment immediately after GP. Replace `my_cpp_command` with your registered command.
 
 ```tcl
-# ============================================================
-# my_stage.tcl
-# Short description of what this stage does.
-# ============================================================
+# my_stage.tcl (ord-my-stage)
+# Input:  3_global_place.odb/.sdc
+# Output: 3_my_stage.odb/.sdc with unchanged timing constraints
+# MY_STAGE_ARGS appends native command options.
 
-# Core setup
 source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
-source $::env(OPENROAD_SCRIPTS_DIR)/handoff_manager.tcl
 
-# Environment directories
-set LOG_DIR       [_get LOG_DIR]
-set RESULTS_DIR   [_get RESULTS_DIR]
-set REPORTS_DIR   [_get REPORTS_DIR]
-set OBJECTS_DIR   [_get OBJECTS_DIR]
+set RESULTS_DIR [_get RESULTS_DIR]
+set ODB_IN  [file join $RESULTS_DIR 3_global_place.odb]
+set SDC_IN  [file join $RESULTS_DIR 3_global_place.sdc]
+set ODB_OUT [file join $RESULTS_DIR 3_my_stage.odb]
+set SDC_OUT [file join $RESULTS_DIR 3_my_stage.sdc]
+set extra_args [get_env_args MY_STAGE_ARGS]
 
-# Stage handoff
-set stage_name "my-stage"
-set stage_paths [handoff_stage_paths $stage_name $RESULTS_DIR $OBJECTS_DIR $LOG_DIR]
-handoff_bind_stage_io $stage_paths
+load_design $ODB_IN $SDC_IN "Placement experiment"
+log_cmd my_cpp_command {*}$extra_args
 
-# Additional setup
-handoff_log_paths $stage_paths
-load_design $DEF_IN $SDC_IN "Starting my stage"
-
-# Stage body
-my_cpp_command -option_a foo -option_b bar
-
-handoff_write_stage_outputs $stage_paths \
-  -copy_sdc 1 \
-  -write_manifest 1 \
-  -write_image 1
+log_cmd write_db $ODB_OUT
+file copy -force $SDC_IN $SDC_OUT
 exit
 ```
 
-For route-like or ODB-based stages, follow the corresponding database pattern already used in the flow instead of forcing everything through `DEF_IN`.
+- Put stage-local sequencing, pass order and native options in this file. Use named flags and Tcl lists. Document whether a nonempty option replaces or extends the defaults.
+- Put reusable computations in helpers. Keep process-specific layer, site and cell names in platform settings. Put design overrides in the design config.
+- Use the real input type. An ODB retains routing and pin-access information unavailable in a DEF. If your command changes constraints, write the updated SDC. Stages that preserve constraints can copy the input SDC verbatim, including embedded Tcl.
+- For local operations use [tier_view.tcl](../scripts_openroad/tier_view.tcl). Restore temporary status, locks, master types and placement halos before writing a full-stack checkpoint. Capture per-die images after each pass. Report phase metrics via [report_metrics.tcl](../scripts_openroad/report_metrics.tcl).
+- Publish only after the stage's checks succeed. For a rerunnable step with a downstream consumer, decide how the consumer can reject stale output after a failure. See the GRT incomplete marker.
+- Default stages use explicit paths. The old handoff registry supports compatibility flows.
 
-### 2. Reuse the handoff manager instead of inventing ad hoc file IO
+## Register the Make target
 
-The canonical file naming and manifest logic already lives in:
-
-- [handoff_manager.tcl](scripts_openroad/handoff_manager.tcl)
-
-Use it for:
-
-- input/output file resolution
-- stage aliases
-- canonical handoff filenames
-- manifest generation
-
-This is important because the rest of the flow, GUI reopen helpers, and restart workflows already assume those handoff contracts.
-
-### 3. Add the new stage to `handoff_manager.tcl`
-
-If your stage produces a real handoff boundary, add a new stage entry to:
-
-- [handoff_manager.tcl](scripts_openroad/handoff_manager.tcl)
-
-Define:
-
-- `stage_label`
-- `def_in` / `v_in` / `sdc_in` or `odb_in`
-- `def_out` / `v_out` / `sdc_out` or `odb_out`
-- optional aliases
-- optional summary/image paths
-
-If the stage is only an in-place modifier, still define it explicitly so the manifest and GUI/open logic remain consistent.
-
-## Makefile Integration
-
-### 1. Add a new `ord-*` target
-
-Register the Tcl wrapper in the OpenROAD section of:
-
-- [Makefile](Makefile)
-
-Follow the current stage-target style. A typical stage looks like:
+Add the target near its neighbors in the [Makefile](../Makefile). Make exports the selected options, creates the experiment directories and publishes the command log. Follow [configuration and overrides](openroad_3d_cooptimization_strategy.md#configuration-and-overrides) for per-case tuning. Include public knobs in the appropriate section of [show_config.tcl](../scripts_openroad/show_config.tcl). Use `resolve_repair_switch` for inspection and the logging wrappers `stage_skip_repair` and `repair_step_skipped` in the actual stage.
 
 ```make
+export MY_STAGE_ARGS ?=
+
 .PHONY: ord-my-stage
 ord-my-stage:
 	@$(call _mkstdirs)
-	$(call _run_with_tmp_log,$(LOG_DIR)/X_Y_my_stage.log,LEF_FILES="$(LEF_FILES_SPLIT)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/my_stage.tcl)
+	$(call _run_with_tmp_log,$(LOG_DIR)/3_my_stage.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/my_stage.tcl)
 ```
 
-Keep these conventions:
+Run the isolated command on a variant with a valid GP checkpoint.
 
-- use `_mkstdirs`
-- use `_run_with_tmp_log`
-- give the stage a stable `ord-*` name
-- choose the correct `LEF_FILES*` view for the stage
-- keep log naming consistent with neighboring stages
+```bash
+bash test/common/run_stage.sh nangate45_3D experiment openroad gcd ord-my-stage
+```
 
-### 2. Prefer adding a new stage or a new experimental target
+The sample writes a new stem. To measure downstream effects, explicitly select that stem as the legalization input in the experimental path. Verify the loaded filename in the next stage's log. Otherwise legalization will keep using `3_global_place.odb`.
 
-Do not overwrite the original public target immediately.
+## Integrate and verify
 
-Prefer one of:
+1. Update [flow_env.sh](../test/common/flow_env.sh) for a 2D config or stage-specific command-line overrides. The default config for new steps is `config.mk`.
+2. If the stage becomes a default step, update both the ordered [launcher](../test/openroad/ORD_3D_NEW_FLOW.sh) and its aggregate Make rule. Add GUI checkpoint paths to [ORD_3D_OPEN_GUI.sh](../test/openroad/ORD_3D_OPEN_GUI.sh) and update the stage map.
+3. Test a single target, `START_FROM`, and a full run in separate variants. Check the output paths, actual commands, stage images and final summary. Cover one small case and a macro design before adopting a new algorithm.
+4. Compare designs with the same technology, constraints, initial partition, thread count and RC policy. Record WNS, TNS, electrical and DRC violations, area, wire length, inter-tier nets and physical HB vias. Inspect the compact summary first. Use `PIN3D_METRIC_REPORT_MODE=full` for net-by-net diagnostics.
 
-- `ord-my-stage`
-- `ord-route-exp`
-- `ord-cts-post-myalg`
-- `ord-3d-flow-myalg`
+From the repository root, run the launcher tests and OpenROAD fixtures after changing orchestration or physical state.
 
-This lets you compare:
-
-- original target chain
-- experimental target chain
-
-under different `FLOW_VARIANT`s without losing the baseline.
-
-## Database Read/Write Expectations
-
-The repository-side Tcl script should own database lifecycle management.
-
-Typical patterns:
-
-- floorplan/place style stage:
-  - `load_design $DEF_IN $SDC_IN ...`
-  - call your Tcl/C++ command
-  - `handoff_write_stage_outputs`
-
-- route or post-route style stage:
-  - restore/read the routed database as done by the existing route scripts
-  - call your Tcl/C++ command
-  - publish the correct handoff through `handoff_write_stage_outputs`
-
-Do not make the C++ command read or write repository-specific handoff files by itself. Keep that logic in Tcl so the stage contract stays visible and reviewable.
-
-## Building a New Flow for Comparison
-
-Once the new `ord-*` stage exists, create a dedicated comparison flow rather than editing the baseline launcher in place.
-
-The easiest pattern is to copy the stage-order style from:
-
-- [test/openroad/README.sh](test/openroad/README.sh)
-
-That file is useful because it documents each step with:
-
-- input artifacts
-- output artifacts
-- stage ordering
-
-Use it as the template for a new experimental launcher or test script.
-
-Recommended options:
-
-- create a new script under `test/openroad/`
-- or create an experiment launcher under `experiment_scripts/`
-
-Example approach:
-
-1. copy the stage sequence comments from `test/openroad/README.sh`
-2. insert your new stage where it belongs
-3. set a new `FLOW_VARIANT`, for example `openroad_myalg`
-4. run the same case once with baseline `openroad`
-5. run the same case once with `openroad_myalg`
-6. compare timing, DRC, split summaries, and final summaries
-
-## Suggested A/B Method
-
-Use a separate `FLOW_VARIANT` for the new flow.
-
-Recommended naming:
-
-- baseline: `openroad`
-- experiment: `openroad_myalg`
-- CI/regression: `ORD_CI`
-
-Comparison commands can use:
-
-- [test/common/run_stage.sh](test/common/run_stage.sh) for one-stage validation
-- [test/common/run_case.sh](test/common/run_case.sh) for full-case validation
-- [experiment_scripts/ORD_CI_REGRESSION.sh](experiment_scripts/ORD_CI_REGRESSION.sh) for pre-push OpenROAD regression
-
-This gives you:
-
-- the original flow
-- the experimental flow
-- a stable CI-style regression mode
-
-without changing the meaning of the public baseline.
-
-## Minimal Checklist
-
-Before considering the new stage integrated, verify all of the following:
-
-1. the C++ command is callable from OpenROAD Tcl
-2. a dedicated Tcl stage wrapper exists under `scripts_openroad/`
-3. `handoff_manager.tcl` knows the stage contract
-4. `Makefile` exposes the stage as an `ord-*` target
-5. the stage can be run standalone with `test/common/run_stage.sh`
-6. the stage is inserted into a comparison flow with a separate `FLOW_VARIANT`
-7. the new flow can be compared against the original flow on at least one small case and one macro case
-
-## Common Mistakes
-
-Avoid these:
-
-- putting repo-specific path logic inside C++
-- skipping the Tcl wrapper and calling the tool through shell glue only
-- writing outputs directly without going through `handoff_write_stage_outputs`
-- reusing the baseline `FLOW_VARIANT` for an experimental flow
-- changing the public baseline target before proving A/B equivalence
-
-## Recommended First Test
-
-For a brand-new OpenROAD stage, start with:
-
-- one small case such as `gcd` or `ibex`
-- one macro case such as `swerv_wrapper`
-
-Validate in this order:
-
-1. standalone stage execution with `run_stage.sh`
-2. full flow execution with a custom `FLOW_VARIANT`
-3. summary comparison against the baseline flow
-4. only then broaden to regression coverage
+```bash
+python3 -m unittest discover -s tests/unit
+source ./env.sh
+OPENROAD="$(realpath "$OPENROAD_EXE")" bash test/openroad/tier_route/run.sh
+```

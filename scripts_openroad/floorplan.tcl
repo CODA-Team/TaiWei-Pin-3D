@@ -1,60 +1,53 @@
-utl::set_metrics_stage "floorplan__{}"
+# ============================================================
+# floorplan.tcl (ord-floorplan)
+# Input:  1_synth.v and 1_synth.sdc.
+# Output: 2_1_floorplan.odb/.def/.sdc. ord-io keeps the original Tcl SDC.
+# SKIP_FLOORPLAN_REPAIR=1 skips both repair passes around timing restructure.
+# The DESIGN and TIMING switches below apply to both sides of restructure.
+# ============================================================
 source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
-load_design 1_synth.v 1_synth.sdc "Starting floorplan"
+source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
 
-# Run check_setup
-puts "\n=========================================================================="
-puts "Floorplan check_setup"
-puts "--------------------------------------------------------------------------"
-check_setup
+# 1. Read synthesis and check constraints before changing the design.
+set RESULTS_DIR [_get RESULTS_DIR]
+set V_IN        [file join $RESULTS_DIR 1_synth.v]
+set SDC_IN      [file join $RESULTS_DIR 1_synth.sdc]
+set ODB_OUT     [file join $RESULTS_DIR 2_1_floorplan.odb]
+set DEF_OUT     [file join $RESULTS_DIR 2_1_floorplan.def]
+set SDC_OUT     [file join $RESULTS_DIR 2_1_floorplan.sdc]
+set skip_repair [stage_skip_repair SKIP_FLOORPLAN_REPAIR]
+set skip_design [repair_step_skipped SKIP_FLOORPLAN_REPAIR_DESIGN $skip_repair]
+set skip_timing [repair_step_skipped SKIP_FLOORPLAN_REPAIR_TIMING $skip_repair]
+utl::set_metrics_stage "floorplan__{}"
+load_design $V_IN $SDC_IN "2D floorplan"
+log_cmd check_setup
+puts "Number of instances in netlist: [llength [get_cells -hier *]]"
 
-set num_instances [llength [get_cells -hier *]]
-puts "number instances in verilog is $num_instances"
-
-# Initialize floorplan by reading in floorplan DEF
-# ------------------------------------------------------------
-if {[info exists ::env(FLOORPLAN_DEF)]} {
-    puts "Read in Floorplan DEF to initialize floorplan:  $env(FLOORPLAN_DEF)"
-    read_def -floorplan_initialize $env(FLOORPLAN_DEF)
-# Initialize floorplan using ICeWall FOOTPRINT
-# ------------------------------------------------------------
-} elseif {[info exists ::env(CORE_UTILIZATION)] && $::env(CORE_UTILIZATION) != "" } {
-  set aspect_ratio 1.0
-  if {[info exists ::env(CORE_ASPECT_RATIO)] && $::env(CORE_ASPECT_RATIO) != ""} {
-    set aspect_ratio $::env(CORE_ASPECT_RATIO)
-  }
-  set core_margin 1.0
-  if {[info exists ::env(CORE_MARGIN)] && $::env(CORE_MARGIN) != ""} {
-    set core_margin $::env(CORE_MARGIN)
-  }
-  initialize_floorplan -utilization $::env(CORE_UTILIZATION) \
-                       -aspect_ratio $aspect_ratio \
-                       -core_space $core_margin \
-                       -site $::env(PLACE_SITE)
-
-# Initialize floorplan using DIE_AREA/CORE_AREA
-# ------------------------------------------------------------
+# 2. Prefer an existing outline, then utilization, then explicit die/core.
+if {[env_var_exists_and_non_empty FLOORPLAN_DEF]} {
+  log_cmd read_def -floorplan_initialize $::env(FLOORPLAN_DEF)
+} elseif {[env_var_exists_and_non_empty CORE_UTILIZATION]} {
+  lassign [pin3d_core_margins 1.0] left bottom right top
+  log_cmd initialize_floorplan -utilization $::env(CORE_UTILIZATION) \
+    -aspect_ratio [_get CORE_ASPECT_RATIO 1.0] \
+    -core_space [list $bottom $top $left $right] -site $::env(PLACE_SITE)
 } else {
-  initialize_floorplan -die_area $::env(DIE_AREA) \
-                       -core_area $::env(CORE_AREA) \
-                       -site $::env(PLACE_SITE)
+  log_cmd initialize_floorplan -die_area $::env(DIE_AREA) \
+    -core_area $::env(CORE_AREA) -site $::env(PLACE_SITE)
+}
+if {[env_var_exists_and_non_empty MAKE_TRACKS]} {
+  log_cmd source $::env(MAKE_TRACKS)
+} elseif {[file isfile $::env(PLATFORM_DIR)/make_tracks.tcl]} {
+  log_cmd source $::env(PLATFORM_DIR)/make_tracks.tcl
+} else {
+  log_cmd make_tracks
 }
 
-if { [info exists ::env(MAKE_TRACKS)] } {
-  source $::env(MAKE_TRACKS)
-} elseif {[file exists $::env(PLATFORM_DIR)/make_tracks.tcl]} {
-  source $::env(PLATFORM_DIR)/make_tracks.tcl
-} else {
-  make_tracks
-}
-
-# remove buffers inserted by yosys/abc
-remove_buffers
-
-# Restructure for timing #########
+# 3. Remove ABC buffers and run the optional timing/area recovery passes.
+log_cmd remove_buffers
 if { [info exists ::env(RESYNTH_TIMING_RECOVER)] && $::env(RESYNTH_TIMING_RECOVER) == 1 } {
-  repair_design
-  repair_timing
+  if {!$skip_design} { log_cmd repair_design }
+  if {!$skip_timing} { log_cmd repair_timing }
   # pre restructure area/timing report (ideal clocks)
   puts "Post synth-opt area"
   report_design_area
@@ -65,20 +58,20 @@ if { [info exists ::env(RESYNTH_TIMING_RECOVER)] && $::env(RESYNTH_TIMING_RECOVE
   report_tns -digits 3
 
   if {![info exists save_checkpoint] || $save_checkpoint} {
-    write_verilog $::env(RESULTS_DIR)/2_pre_abc_timing.v
+    log_cmd write_verilog $::env(RESULTS_DIR)/2_pre_abc_timing.v
   }
 
-  restructure -target timing -liberty_file $::env(DONT_USE_SC_LIB) \
+  log_cmd restructure -target timing -liberty_file $::env(DONT_USE_SC_LIB) \
               -work_dir $::env(RESULTS_DIR)
 
   if {![info exists save_checkpoint] || $save_checkpoint} {
-    write_verilog $::env(RESULTS_DIR)/2_post_abc_timing.v
+    log_cmd write_verilog $::env(RESULTS_DIR)/2_post_abc_timing.v
   }
 
   # post restructure area/timing report (ideal clocks)
-  remove_buffers
-  repair_design
-  repair_timing
+  log_cmd remove_buffers
+  if {!$skip_design} { log_cmd repair_design }
+  if {!$skip_timing} { log_cmd repair_timing }
 
   puts "Post restructure-opt wns"
   report_worst_slack -max -digits 3
@@ -86,15 +79,12 @@ if { [info exists ::env(RESYNTH_TIMING_RECOVER)] && $::env(RESYNTH_TIMING_RECOVE
   report_tns -digits 3
 
   # remove buffers inserted by optimization
-  remove_buffers
+  log_cmd remove_buffers
 }
-
 
 puts "Default units for flow"
 report_units
 report_units_metric
-# source $::env(OPENROAD_SCRIPTS_DIR)/report_metrics.tcl
-# report_metrics "floorplan final" false false
 
 if { [info exists ::env(RESYNTH_AREA_RECOVER)] && $::env(RESYNTH_AREA_RECOVER) == 1 } {
 
@@ -107,7 +97,7 @@ if { [info exists ::env(RESYNTH_AREA_RECOVER)] && $::env(RESYNTH_AREA_RECOVER) =
   utl::pop_metrics_stage
 
   if {![info exists save_checkpoint] || $save_checkpoint} {
-    write_verilog $::env(RESULTS_DIR)/2_pre_abc.v
+    log_cmd write_verilog $::env(RESULTS_DIR)/2_pre_abc.v
   }
 
   set tielo_cell_name [lindex $env(TIELO_CELL_AND_PORT) 0]
@@ -118,16 +108,16 @@ if { [info exists ::env(RESYNTH_AREA_RECOVER)] && $::env(RESYNTH_AREA_RECOVER) =
   set tiehi_lib_name [get_name [get_property [lindex [get_lib_cell $tiehi_cell_name] 0] library]]
   set tiehi_port $tiehi_lib_name/$tiehi_cell_name/[lindex $env(TIEHI_CELL_AND_PORT) 1]
 
-  restructure -liberty_file $::env(DONT_USE_SC_LIB) -target "area" \
+  log_cmd restructure -liberty_file $::env(DONT_USE_SC_LIB) -target "area" \
         -tiehi_port $tiehi_port \
         -tielo_port $tielo_port \
         -work_dir $::env(RESULTS_DIR)
 
   # remove buffers inserted by abc
-  remove_buffers
+  log_cmd remove_buffers
 
   if {![info exists save_checkpoint] || $save_checkpoint} {
-    write_verilog $::env(RESULTS_DIR)/2_post_abc.v
+    log_cmd write_verilog $::env(RESULTS_DIR)/2_post_abc.v
   }
   utl::push_metrics_stage "floorplan__{}__post_restruct"
   set num_instances [llength [get_cells -hier *]]
@@ -138,12 +128,9 @@ if { [info exists ::env(RESYNTH_AREA_RECOVER)] && $::env(RESYNTH_AREA_RECOVER) =
   utl::pop_metrics_stage
 }
 
-if { [info exists ::env(POST_FLOORPLAN_TCL)] } {
-  source $::env(POST_FLOORPLAN_TCL)
-}
-
-write_def $::env(RESULTS_DIR)/2_1_floorplan.def
-write_db $::env(RESULTS_DIR)/2_1_floorplan.odb
-write_sdc $::env(RESULTS_DIR)/2_floorplan.sdc
-
+# 4. Apply design-specific adjustments and publish the 2D checkpoint.
+source_env_var_if_exists POST_FLOORPLAN_TCL
+log_cmd write_def $DEF_OUT
+log_cmd write_db $ODB_OUT
+log_cmd write_sdc $SDC_OUT
 exit

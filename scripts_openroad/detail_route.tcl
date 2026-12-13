@@ -1,172 +1,186 @@
 # ============================================================
 # detail_route.tcl
-# Run the OpenROAD detailed routing stage.
+# Route the full stack from global guides, with optional antenna repair.
+# Input:  5_1_grt.odb, 5_1_grt.sdc.
+# Output: 5_route.odb/.def/.v/.sdc, DRC/antenna reports and routing image.
+# DETAILED_ROUTE_ARGS replaces the generated DRT tuning options.
+# The stage owns -output_drc and -output_maze, including abbreviated forms.
+# MAX_REPAIR_ANTENNAS_ITER_DRT=0 (default) skips antenna repair.
+# SKIP_DRT_REPAIR=1 disables antenna and optional PDN via repair.
+# ANTENNAS gates the post-route loop. PDN_VIAS gates -repair_pdn_vias.
+# Routing, antenna checks and DRC reporting always run.
+# A complete route is required. The DRC count is reported separately.
 # ============================================================
 
-# Core setup
+# 1. Load utilities
 source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
-source $::env(OPENROAD_SCRIPTS_DIR)/handoff_manager.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/pdn_macro_utils.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/tier_view.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/report_metrics.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/stage_image_utils.tcl
 
-# Environment directories
+# Separate the subset of DRT options understood by standalone pin_access.
+# Use the native option names so {list values} and aliases parse as in DRT.
+proc pin3d_drt_access_options {route_args} {
+  sta::parse_key_args "DETAILED_ROUTE_ARGS" route_args opts \
+    {-output_maze -output_drc -output_guide_coverage -db_process_node \
+     -droute_end_iter -via_in_pin_bottom_layer -via_in_pin_top_layer \
+     -via_access_layer -or_seed -or_k -bottom_routing_layer \
+     -top_routing_layer -verbose -remote_host -remote_port -shared_volume \
+     -cloud_size -min_access_points -repair_pdn_vias -drc_report_iter_step} \
+    flags {-disable_via_gen -distributed -clean_patches -no_pin_access \
+           -single_step_dr -save_guide_updates}
+  sta::check_argc_eq0 "DETAILED_ROUTE_ARGS" $route_args
+  foreach key {-output_drc -output_maze} {
+    if {[info exists opts($key)]} {
+      error "DETAILED_ROUTE_ARGS cannot override the stage's $key path"
+    }
+  }
+  set access_args {}
+  if {[info exists flags(-distributed)]} {
+    lappend access_args -distributed
+  }
+  foreach key {-db_process_node -via_access_layer -via_in_pin_bottom_layer \
+               -via_in_pin_top_layer -min_access_points -verbose \
+               -remote_host -remote_port -shared_volume -cloud_size} {
+    if {[info exists opts($key)]} {
+      lappend access_args $key $opts($key)
+    }
+  }
+  return [dict create skip [info exists flags(-no_pin_access)] args $access_args]
+}
+
+# Mirrored upper-tier pin access must see the signal range, while guide
+# reconstruction may additionally require the terminal layer.
+proc pin3d_drt_refresh_access {signal_range reload_range access_args} {
+  log_cmd set_routing_layers -signal $signal_range
+  log_cmd pin_access {*}$access_args
+  log_cmd set_routing_layers -signal $reload_range
+}
+
+# 2. Define stage files and options
 set LOG_DIR       [_get LOG_DIR]
 set RESULTS_DIR   [_get RESULTS_DIR]
 set REPORTS_DIR   [_get REPORTS_DIR]
-set OBJECTS_DIR   [_get OBJECTS_DIR]
+set IMAGES_DIR    [file join $REPORTS_DIR images]
+set stage_name    route-detail
+set ODB_IN        [file join $RESULTS_DIR 5_1_grt.odb]
+set SDC_IN        [file join $RESULTS_DIR 5_1_grt.sdc]
+set ODB_OUT       [file join $RESULTS_DIR 5_route.odb]
+set DEF_OUT       [file join $RESULTS_DIR 5_route.def]
+set V_OUT         [file join $RESULTS_DIR 5_route.v]
+set SDC_OUT       [file join $RESULTS_DIR 5_route.sdc]
+set DRC_REPORT    [file join $REPORTS_DIR 5_route_drc.rpt]
+set DRC_COUNT_OUT [file join $REPORTS_DIR 5_route_drc_count.txt]
+set ANTENNA_OUT   [file join $REPORTS_DIR drt_antennas.log]
+set MAZE_LOG      [file join $RESULTS_DIR maze.log]
 
-# Stage handoff
-set stage_name "route-detail"
-# Inputs : 5_1_grt.odb / 5_1_grt.sdc
-# Outputs: 5_route.def / 5_route.v / 5_route.sdc / 5_route.odb
-set stage_paths [handoff_stage_paths $stage_name $RESULTS_DIR $OBJECTS_DIR $LOG_DIR]
-handoff_bind_stage_io $stage_paths
+set skip_repair [stage_skip_repair SKIP_DRT_REPAIR]
+set skip_pdn_vias [repair_step_skipped SKIP_DRT_REPAIR_PDN_VIAS $skip_repair]
+set skip_antennas [repair_step_skipped SKIP_DRT_REPAIR_ANTENNAS $skip_repair]
+set route_args [get_env_args DETAILED_ROUTE_ARGS]
+if {[llength $route_args] == 0} {
+  append_env_var route_args DB_PROCESS_NODE -db_process_node 1
+  # OR_K affects net ordering only when an experiment also enables a seed.
+  append_env_var route_args OR_K -or_k 1
+  lappend route_args -droute_end_iter [_get DETAILED_ROUTE_END_ITERATION 20] \
+    -verbose 1 -drc_report_iter_step 5
+}
+set access [pin3d_drt_access_options $route_args]
+if {$skip_pdn_vias} {
+  set route_args [omit_repair_option $route_args -repair_pdn_vias]
+}
+set route_args [list -output_drc $DRC_REPORT -output_maze $MAZE_LOG {*}$route_args]
+set antenna_rounds [_get MAX_REPAIR_ANTENNAS_ITER_DRT 0]
+if {$skip_antennas} {
+  set antenna_rounds 0
+}
+if {![string is integer -strict $antenna_rounds] || $antenna_rounds < 0} {
+  error "MAX_REPAIR_ANTENNAS_ITER_DRT must be a non-negative integer"
+}
 
-# Additional setup
-handoff_log_paths $stage_paths
+# 3. Load the completed GRT checkpoint.
 utl::set_metrics_stage "detailedroute__{}"
 if {[file exists [file rootname $ODB_IN].incomplete]} {
-  error "The latest global routing run did not complete for $ODB_IN."
+  error "The latest global routing run did not complete for $ODB_IN"
 }
 load_design $ODB_IN $SDC_IN "Start detailed route"
-source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
-set before_report [file join $LOG_DIR "5_route.before.nets"]
-set after_report [file join $LOG_DIR "5_route.after.nets"]
-set summary_report [file join $LOG_DIR "5_route.cross_tier.summary.rpt"]
-set clock_before_report [file join $LOG_DIR "5_route.clock.before.nets"]
-set clock_after_report [file join $LOG_DIR "5_route.clock.after.nets"]
-set clock_summary_report [file join $LOG_DIR "5_route.clock.cross_tier.summary.rpt"]
-apply_tier_policy [or_cts_owner_tier] -fixlib 1 -allow_net all 
-report_cross_tier_snapshot $before_report -label "route before"
-report_cross_tier_snapshot $clock_before_report -label "route clock before" -clock_only 1
-
+set owner_tier [or_cts_owner_tier]
+pin3d_with_tier_view $owner_tier {
+  log_cmd apply_tier_policy $owner_tier -fixlib 1 -netlist_mask 0 -rebuild_rows 1
+}
+report_detailed_route_metrics before
 set_propagated_clock [all_clocks]
 
-set additional_args ""
-if {![info exists ::env(OR_K)]} {
-  set ::env(OR_K) 1.0
-}
-if {![info exists ::env(DETAILED_ROUTE_END_ITERATION)]} {
-  set ::env(DETAILED_ROUTE_END_ITERATION) 20
-}
-append_env_var additional_args DB_PROCESS_NODE -db_process_node 1
-append_env_var additional_args OR_K -or_k 1
-append_env_var additional_args DETAILED_ROUTE_END_ITERATION -droute_end_iter 1
-# GRT repair may resize, insert or move cells after its earlier pin_access.
-# Recompute access patterns for the final placement before DRT consumes them.
-append additional_args " -verbose 1"
-
-set arguments [expr {
-  [env_var_exists_and_non_empty DETAILED_ROUTE_ARGS] ? $::env(DETAILED_ROUTE_ARGS) :
-  [concat $additional_args {-drc_report_iter_step 5}]
-}]
-puts "Detailed route arguments: $arguments"
-
-set all_args [concat [list \
-  -output_drc $::env(REPORTS_DIR)/5_route_drc.rpt \
-  -output_maze $::env(RESULTS_DIR)/maze.log] \
-  $arguments]
-
-# Guide reconstruction may need a terminal layer outside the signal range.
-# Access generation must still see the original signal range: the mirrored
-# PA code uses its top layer to recognize upper-die pins and choose down vias.
-# Recompute access for the final placement before widening the reload range,
-# then let DRT consume these fresh patterns without recomputing them again.
+# 4. Prepare pin access on the final placement before any guide-range change.
+# Without a reload range, detailed_route performs its native pin access step.
 set refresh_access_before_reload 0
-proc pin3d_drt_refresh_access {pa_args} {
-  set_routing_layers -signal [_get MIN_ROUTING_LAYER]-[_get MAX_ROUTING_LAYER]
-  log_cmd pin_access {*}$pa_args
-  set_routing_layers -signal [_get MIN_ROUTING_LAYER]-$::env(PIN3D_GRT_RELOAD_MAX_ROUTING_LAYER)
-}
-if {[env_var_exists_and_non_empty PIN3D_GRT_RELOAD_MAX_ROUTING_LAYER]} {
-  set pa_args {}
-  set remaining_args $all_args
-  set skip_pa 0
-  while {[llength $remaining_args] > 0} {
-    set key [lindex $remaining_args 0]
-    set remaining_args [lrange $remaining_args 1 end]
-    if {$key in {-disable_via_gen -distributed -clean_patches -no_pin_access
-                 -single_step_dr -save_guide_updates}} {
-      if {$key eq "-no_pin_access"} {set skip_pa 1}
-      if {$key eq "-distributed"} {lappend pa_args $key}
-      continue
-    }
-    if {[llength $remaining_args] == 0} {
-      error "Missing value for detailed-route option $key"
-    }
-    set value [lindex $remaining_args 0]
-    set remaining_args [lrange $remaining_args 1 end]
-    if {$key in {-db_process_node -via_access_layer -via_in_pin_bottom_layer
-                 -via_in_pin_top_layer -min_access_points -verbose
-                 -remote_host -remote_port -shared_volume -cloud_size}} {
-      lappend pa_args $key $value
-    }
-  }
-  if {!$skip_pa} {
+set reload_top [_get PIN3D_GRT_RELOAD_MAX_ROUTING_LAYER]
+if {$reload_top ne ""} {
+  set signal_range [_get MIN_ROUTING_LAYER]-[_get MAX_ROUTING_LAYER]
+  set reload_range [_get MIN_ROUTING_LAYER]-$reload_top
+  if {[dict get $access skip]} {
+    log_cmd set_routing_layers -signal $reload_range
+  } else {
+    set access_args [dict get $access args]
+    pin3d_drt_refresh_access $signal_range $reload_range $access_args
     set refresh_access_before_reload 1
-    pin3d_drt_refresh_access $pa_args
-    lappend all_args -no_pin_access
+    lappend route_args -no_pin_access
   }
-  set reload_min_layer [_get MIN_ROUTING_LAYER]
-  set reload_max_layer $::env(PIN3D_GRT_RELOAD_MAX_ROUTING_LAYER)
-  puts "INFO(OR): Expanding GRT guide-reload layers to ${reload_min_layer}-${reload_max_layer}"
-  set_routing_layers -signal ${reload_min_layer}-${reload_max_layer}
 }
-
 if {![grt::have_routes]} {
-  error "Global routing failed, run `make gui_grt` and inspect $::global_route_congestion_report"
+  error "Global routing failed; inspect [file join $REPORTS_DIR congestion.rpt]"
 }
 
-log_cmd detailed_route {*}$all_args
-
-if {
-  ![env_var_equals SKIP_ANTENNA_REPAIR_POST_DRT 1] &&
-  [env_var_exists_and_non_empty MAX_REPAIR_ANTENNAS_ITER_DRT]
-} {
-  set repair_antennas_iters 1
-  if {[repair_antennas]} {
+# 5. Route, then optionally repair antennas and reroute the affected design.
+log_cmd detailed_route {*}$route_args
+if {$antenna_rounds > 0} {
+  if {[log_cmd repair_antennas]} {
     pin3d_connect_existing_stdcell_pg
-    if {$refresh_access_before_reload} {pin3d_drt_refresh_access $pa_args}
-    detailed_route {*}$all_args
+    if {$refresh_access_before_reload} {
+      pin3d_drt_refresh_access $signal_range $reload_range $access_args
+    }
+    log_cmd detailed_route {*}$route_args
   }
-  while {[check_antennas] && $repair_antennas_iters < $::env(MAX_REPAIR_ANTENNAS_ITER_DRT)} {
-    repair_antennas
+  for {set iter 1} {[check_antennas] && $iter < $antenna_rounds} {incr iter} {
+    log_cmd repair_antennas
     pin3d_connect_existing_stdcell_pg
-    if {$refresh_access_before_reload} {pin3d_drt_refresh_access $pa_args}
-    detailed_route {*}$all_args
-    incr repair_antennas_iters
+    if {$refresh_access_before_reload} {
+      pin3d_drt_refresh_access $signal_range $reload_range $access_args
+    }
+    log_cmd detailed_route {*}$route_args
   }
 } else {
   utl::metric_int "antenna_diodes_count" -1
 }
-
 source_env_var_if_exists POST_DETAIL_ROUTE_TCL
 
-# The text marker report is capped per violation type. Preserve the full count.
-set drc_count_file [open [file join $REPORTS_DIR "5_route_drc_count.txt"] w]
-puts $drc_count_file [detailed_route_num_drvs]
+# 6. Record the full DRC count and require complete routing.
+# The marker text report is capped independently of the full violation count.
+set drc_count [detailed_route_num_drvs]
+set drc_count_file [open $DRC_COUNT_OUT w]
+puts $drc_count_file $drc_count
 close $drc_count_file
-check_antennas -report_file $env(REPORTS_DIR)/drt_antennas.log
-
+puts "INFO(OR): detailed route DRC count=$drc_count"
+log_cmd check_antennas -report_file $ANTENNA_OUT
 if {![design_is_routed]} {
-  error "Design has unrouted nets."
+  error "Design has unrouted nets"
 }
 
-set split_topology_status [pin3d_validate_and_repair_split_topology \
-  5_route $LOG_DIR $RESULTS_DIR 0]
-if {[dict get $split_topology_status violated] > 0} {
-  error "Post-route dual-boundary validation found [dict get $split_topology_status violated] invalid topology record(s); see 5_route.split_topology.summary.rpt"
+# 7. Report guide-based RC metrics and publish the detailed-wire checkpoint.
+# Final Report extracts routed RC when the platform provides an RCX deck.
+report_detailed_route_metrics after
+if {![env_var_equals SKIP_REPORT_METRICS 1]} {
+  log_cmd estimate_parasitics -global_routing
+  report_metrics 5 detail_route true false
 }
-
-pin3d_metrics_invalidate_cache
-report_cross_tier_transition $summary_report $before_report $after_report -label "route"
-report_cross_tier_transition $clock_summary_report $clock_before_report $clock_after_report -label "route clock" -clock_only 1
-
-handoff_write_stage_outputs $stage_paths \
-  -write_db 1 \
-  -write_def 1 \
-  -write_verilog 1 \
-  -write_sdc 1 \
-  -write_manifest 1
+pin3d_clear_macro_halos
+log_cmd write_db $ODB_OUT
+log_cmd write_def $DEF_OUT
+log_cmd write_verilog $V_OUT
+log_cmd write_sdc $SDC_OUT
+pin3d_save_stage_image [file join $IMAGES_DIR 5_route_routing.webp] routing
 
 exit

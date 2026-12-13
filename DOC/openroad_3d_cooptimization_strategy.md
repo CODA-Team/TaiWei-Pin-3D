@@ -1,611 +1,350 @@
-# OpenROAD 3D Co-Optimization Strategy
+# OpenROAD 3D flow
 
-## Scope
+Start with the [ordered stage list](../test/openroad/ORD_3D_NEW_FLOW.sh). Each entry is a [Make target](../Makefile) with a main script in [scripts_openroad](../scripts_openroad). Open the main script to see which database is loaded, what runs on each die and which files are written.
 
-This document describes the current OpenROAD 3D commercial-style flow implemented in this repository. It is intentionally code-aligned:
+## Run one design
 
-- public flow targets come from [Makefile](Makefile)
-- stage handoff contracts come from [handoff_manager.tcl](scripts_openroad/handoff_manager.tcl)
-- tier and allow-net policy come from [placement_utils.tcl](scripts_openroad/placement_utils.tcl) and [placement_tier_metrics_policy.tcl](scripts_openroad/placement_tier_metrics_policy.tcl)
-- launchers come from [test/openroad/ORD_3D_NEW_FLOW.sh](test/openroad/ORD_3D_NEW_FLOW.sh) and [test/openroad/ORD_3D_ALLOW_NET_MATRIX.sh](test/openroad/ORD_3D_ALLOW_NET_MATRIX.sh)
+Run from the repository root with the toolchain configured as described in the [README](../README.md). A fresh run clears only the selected variant under `logs`, `objects`, `reports` and `results`. Use a new variant for each experiment you want to keep.
 
-The goal is to make the OpenROAD flow structurally parallel to the Cadence flow:
+```bash
+# Full flow from RTL to final reports
+NUM_CORES=4 bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D baseline openroad gcd
 
-- explicit stage-by-stage handoff management
-- explicit split-net stage
-- explicit allow-net / dont-touch-net tier policy
-- staged preCTS optimization
-- split summary and final summary generation
+# One Make target only. The floorplan and SDC must already exist.
+bash test/common/run_stage.sh nangate45_3D baseline openroad gcd ord-global-place
 
-This strategy document is intentionally implementation-oriented, but it should stay free of run-specific output-directory paths or ad hoc experiment links. Reproducible entry points live under [test/README.md](test/README.md). For adding new OpenROAD Research commands as real staged flow steps, see [openroad_developer_guide.md](DOC/openroad_developer_guide.md).
+# Resume at legalization, running through Final without cleaning
+START_FROM=ord-legalize bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D baseline openroad gcd
 
-## Public Flow Entry
-
-The OpenROAD launcher is:
-
-- [ORD_3D_NEW_FLOW.sh](test/openroad/ORD_3D_NEW_FLOW.sh)
-
-It accepts:
-
-- `enablement`
-- `flow_variant`
-- `use_flow=openroad`
-- `design_nickname`
-
-Important environment switches:
-
-- `PIN3D_ALLOW_NET_FLOW=on|off`
-- `PIN3D_SPLIT_NET_FLOW=on|off`
-- `TIER_ALLOW_NET=upper-only|bottom-only|all`
-- `REUSE_2DPART_FROM_VARIANT=<variant>`
-- `START_FROM=<stage>`
-- `OUTER_ITERATIONS=<N>`
-
-The default 3D stage order is:
-
-```text
-ord-pre
-ord-3d-floorplan
-ord-3d-io
-ord-3d-split-net
-ord-place-macro-upper
-ord-place-macro-bottom
-ord-3d-pdn-only
-  -> ord-3d-pdn-only-bottom
-  -> ord-3d-pdn-only-upper
-ord-place-init
-ord-place-init-upper
-ord-place-init-bottom
-OUTER_ITERATIONS times:
-  ord-place-upper
-  ord-place-bottom
-ord-gp2lg
-ord-legalize-upper
-ord-legalize-bottom
-ord-cts
-ord-cts-post
-ord-route
-ord-final
+# Reuse the partition in a separate experiment, starting at ord-pre
+REUSE_2DPART_FROM_VARIANT=baseline INITIAL_PLACE_ARGS='-initial_place_max_iter 30' \
+  bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D gp30 openroad gcd
 ```
 
-`ord-3d-flow-2dpart` remains the 2D bootstrap wrapper:
-
-- `ord-synth`
-- `ord-preplace`
-- `ord-tier-partition`
-
-## Script Structure
-
-Several heavy Tcl files have been split into lighter entry files plus sourced helper implementations. The public stage targets are unchanged; only internal file organization changed.
-
-Current split pairs:
-
-- [placement_utils.tcl](scripts_openroad/placement_utils.tcl) -> [placement_tier_metrics_policy.tcl](scripts_openroad/placement_tier_metrics_policy.tcl)
-- [split_net.tcl](scripts_openroad/split_net.tcl) -> [split_net_impl.tcl](scripts_openroad/split_net_impl.tcl)
-- [io_place.tcl](scripts_openroad/io_place.tcl) -> [io_place_helpers.tcl](scripts_openroad/io_place_helpers.tcl)
-- [tier_partition.tcl](scripts_openroad/tier_partition.tcl) -> [tier_partition_helpers.tcl](scripts_openroad/tier_partition_helpers.tcl)
-
-Each entry file remains the canonical stage-facing interface. The helper file is sourced only if the needed proc set has not already been loaded.
-
-Recent `gcd` smoke checks validated the helper split/source chain:
-
-- `placement_utils -> placement_tier_metrics_policy`
-- `split_net -> split_net_impl`
-- `io_place -> io_place_helpers`
-- `tier_partition -> tier_partition_helpers`
-
-Those checks were only used to confirm that the split helper structure still loads and reaches the expected OpenROAD stages. The strategy document intentionally does not embed run-specific log or report paths.
-
-## Handoff Management
-
-OpenROAD stage handoffs are centralized in:
-
-- [handoff_manager.tcl](scripts_openroad/handoff_manager.tcl)
-
-Each rebuilt stage follows the same front-matter structure:
-
-1. `# Core setup`
-2. `# Environment directories`
-3. `# Stage handoff`
-4. `# Additional setup`
-
-Each rebuilt stage:
-
-- resolves input/output files with `handoff_stage_paths`
-- binds canonical stage variables with `handoff_bind_stage_io`
-- logs the resolved files with `handoff_log_paths`
-- writes outputs with `handoff_write_stage_outputs`
-- writes a manifest under `results/.../handoffs/<stage>.tcl`
-
-Canonical OpenROAD 3D handoff sequence:
-
-| Stage | Input | Output |
-|---|---|---|
-| `ord-3d-floorplan` | `${DESIGN}_3D.fp.v`, `1_synth.sdc` | `2_3_floorplan_3d.def/.v`, `1_synth.sdc` |
-| `ord-3d-io` | `2_3_floorplan_3d.def/.v`, `1_synth.sdc` | `2_4_floorplan_io.def/.v`, `1_synth.sdc` |
-| `ord-3d-split-net` | `2_4_floorplan_io.def/.v`, `1_synth.sdc` | updated `2_4_floorplan_io.def/.v`, `1_synth.sdc` |
-| `ord-place-macro-upper` | `2_4_floorplan_io.def/.v`, `1_synth.sdc` | `2_5_place_macro_upper.def/.v`, `1_synth.sdc` |
-| `ord-place-macro-bottom` | `2_5_place_macro_upper.def/.v`, `1_synth.sdc` | `2_5_place_macro_bottom.def/.v`, `1_synth.sdc` |
-| `ord-3d-pdn-only-bottom` | `2_5_place_macro_bottom.def/.v`, `1_synth.sdc` | `2_6_floorplan_pdn_bottom.def/.v`, `1_synth.sdc` |
-| `ord-3d-pdn-only-upper` | `2_6_floorplan_pdn_bottom.def/.v`, `1_synth.sdc` | `2_6_floorplan_pdn.def/.v`, alias `2_floorplan.def/.v/.sdc` |
-| `ord-place-init` | `2_floorplan.def/.v/.sdc` | `${DESIGN}_3D.tmp.def/.v`, `2_floorplan.sdc` |
-| `ord-place-init-upper` | `${DESIGN}_3D.tmp.def/.v`, `2_floorplan.sdc` | same handoff updated in place |
-| `ord-place-init-bottom` | `${DESIGN}_3D.tmp.def/.v`, `2_floorplan.sdc` | same handoff updated in place |
-| `ord-place-upper` | `${DESIGN}_3D.tmp.def/.v`, `2_floorplan.sdc` | same handoff updated in place |
-| `ord-place-bottom` | `${DESIGN}_3D.tmp.def/.v`, `2_floorplan.sdc` | same handoff updated in place |
-| `ord-gp2lg` | `${DESIGN}_3D.tmp.def/.v`, `2_floorplan.sdc` | `${DESIGN}_3D.lg.def/.v`, `2_floorplan.sdc` |
-| `ord-legalize-upper` | `${DESIGN}_3D.lg.def/.v`, `2_floorplan.sdc` | same handoff updated in place, alias `3_place.def/.v/.sdc` |
-| `ord-legalize-bottom` | `${DESIGN}_3D.lg.def/.v`, `2_floorplan.sdc` | same handoff updated in place, alias `3_place.def/.v/.sdc` |
-| `ord-cts` | `3_place.def/.v/.sdc` | `4_0_cts.def/.v/.sdc/.odb` |
-| `ord-cts-post` | `4_0_cts.def/.v/.sdc/.odb` | `4_cts.def/.v/.sdc/.odb` |
-| `ord-route` | `4_cts.def/.v/.sdc` | `5_1_grt.odb/.sdc` then `5_route.def/.v/.sdc/.odb` |
-| `ord-final` | `5_route.def/.v/.sdc` | `6_final.odb/.def/.v/.sdc`, `final_summary.txt` |
-
-## LEF View Strategy
-
-The OpenROAD Makefile uses the same LEF-view concept as the Cadence flow.
-
-| LEF view | Meaning |
-|---|---|
-| `LEF_FILES_SPLIT` | Full 3D LEF visibility for front-end 3D construction and split-net |
-| `LEF_FILES_BOTTOM_COVER` | Bottom tier is protected; upper tier is the active optimization side |
-| `LEF_FILES_UPPER_COVER` | Upper tier is protected; bottom tier is the active optimization side |
-| `LEF_FILES_CTS_OWNER` | Owner-tier tree construction view |
-| `LEF_FILES_CTS_RECEIVE` | Receive-tier clock repair/optimization view |
-| `LEF_FILES` | Full LEF visibility for route and final report |
-
-Applied by stage:
-
-| Target | LEF view |
-|---|---|
-| `ord-3d-floorplan` | `LEF_FILES_SPLIT` |
-| `ord-3d-io` | `LEF_FILES_SPLIT` |
-| `ord-3d-split-net` | `LEF_FILES_SPLIT` |
-| `ord-place-macro-upper` | `LEF_FILES_BOTTOM_COVER` |
-| `ord-place-macro-bottom` | `LEF_FILES_UPPER_COVER` |
-| `ord-3d-pdn-only-bottom` | `LEF_FILES_UPPER_COVER` |
-| `ord-3d-pdn-only-upper` | `LEF_FILES_BOTTOM_COVER` |
-| `ord-place-init` | `LEF_FILES_BOTTOM_COVER` |
-| `ord-place-init-upper` | `LEF_FILES_BOTTOM_COVER` |
-| `ord-place-init-bottom` | `LEF_FILES_UPPER_COVER` |
-| `ord-place-upper` | `LEF_FILES_BOTTOM_COVER` |
-| `ord-place-bottom` | `LEF_FILES_UPPER_COVER` |
-| `ord-gp2lg` | handoff copy only |
-| `ord-legalize-upper` | `LEF_FILES_BOTTOM_COVER` |
-| `ord-legalize-bottom` | `LEF_FILES_UPPER_COVER` |
-| `ord-cts` | `LEF_FILES_CTS_OWNER` |
-| `ord-cts-post` | `LEF_FILES_CTS_RECEIVE` |
-| `ord-route` | `LEF_FILES` |
-| `ord-final` | `LEF_FILES` |
-
-## Tier Strategy and Allow-Net Control
-
-The OpenROAD tier policy is implemented in:
-
-- [placement_utils.tcl](scripts_openroad/placement_utils.tcl)
-- [placement_tier_metrics_policy.tcl](scripts_openroad/placement_tier_metrics_policy.tcl)
-
-It provides four pieces of control:
-
-- library-side `set_dont_use`
-- per-net `set_dont_touch` / `unset_dont_touch`
-- row/site rebuild after tier switch
-- split-topology protection hooks
-
-### Low-level net classes
-
-The physical classifier in OpenROAD still uses the same four structural classes:
-
-- `upper_only`
-- `bottom_only`
-- `mixed`
-- `unknown`
-
-The public knobs are:
-
-- `PIN3D_ALLOW_NET_FLOW=on|off`
-- `TIER_ALLOW_NET=upper-only|bottom-only|all`
-
-Resolution rule:
-
-- `PIN3D_ALLOW_NET_FLOW=off` forces effective allow-net to `all`
-- otherwise `TIER_ALLOW_NET` is honored
-
-Meaning of the raw mask:
-
-- `upper-only`: unlock `upper_only` and `mixed`, lock `bottom_only` and `unknown`
-- `bottom-only`: unlock `bottom_only` and `mixed`, lock `upper_only` and `unknown`
-- `all`: unlock `upper_only`, `bottom_only`, and `mixed`, lock `unknown`
-
-### Current co-optimization policy
-
-The current OpenROAD strategy does **not** try to solve 3D optimization by globally locking all `mixed` nets. That was rejected because it hurts timing, blocks DRV repair, and defeats the point of split-net optimization.
-
-Instead the flow uses three practical optimization families:
-
-- `clock nets`
-- `split-managed data nets`
-- `regular data nets`
-
-Policy:
-
-- `clock nets` are exempted from tier locking during `ord-cts` and `ord-cts-post` via `-skip_clock_nets 1`
-- `regular data nets` are still left available to the tool under the normal owner-tier mask
-- `split-managed data nets` are tracked and reported explicitly; repair is not automatic after every active stage
-
-This keeps normal mixed-net optimization available while still measuring whether the intended split topology survives later optimization.
-
-### Stage-level policy
-
-| Target family | Tier policy |
-|---|---|
-| macro / PDN / route / final | `allow_net all` |
-| `ord-place-upper` | `upper-only` |
-| `ord-place-bottom` | `bottom-only` |
-| `ord-legalize-upper` | `upper-only` |
-| `ord-legalize-bottom` | `bottom-only` |
-| `ord-cts` | owner-tier tree construction, derived from `CTS_LAYER`, with clock-net exemption |
-| `ord-cts-post` | receive-tier clock repair/optimization, derived as the opposite of `CTS_LAYER`, with clock-net exemption |
-
-`apply_tier_policy` rebuilds rows by default after switching tier context. This is the intended behavior for OpenROAD 3D stages, including macro placement, split PDN, CTS, route, and final reporting, because follow-pin rails and tier-site consistency depend on the rebuilt row pattern.
-
-The current active optimization stages do not rely on blanket split-buffer `dont_touch`. The intended preservation mechanism is now the split topology itself plus stage-side reporting, not automatic Tcl repair after each stage.
-
-## Split-Net Strategy
-
-Split-net is now a real public stage:
-
-- `ord-3d-split-net`
-- script: [split_net_stage.tcl](scripts_openroad/split_net_stage.tcl)
-- algorithm helper: [split_net.tcl](scripts_openroad/split_net.tcl) and [split_net_impl.tcl](scripts_openroad/split_net_impl.tcl)
-
-Behavior:
-
-- input and output are both `2_4_floorplan_io.def/.v`
-- the stage edits the post-IO handoff in place
-- `PIN3D_SPLIT_NET_FLOW=off` converts the stage into pass-through mode
-- the pass inserts an ordinary tier-local `BUF*`, not a special 1-input/2-output splitter cell
-
-### Split intent
-
-For a mixed data net, the intended topology is:
-
-- original net keeps the driver, retained sinks, and split-buffer input
-- branch net is driven only by the split-buffer output
-- moved sinks are isolated behind that branch net
-
-This is the same high-level intent as the Cadence flow: convert one uncontrolled mixed fanout into one controlled split boundary plus tier-local fanout on the moved side.
-
-### Split manifest
-
-Successful split actions are written into:
-
-- `pin3d_split_manifest.list`
-
-Each record includes:
-
-- `original_net`
-- `branch_net`
-- `split_inst`
-- `buffer_master`
-- `driver_tier`
-- `buffer_tier`
-- `retained_tier`
-- `driver_pin`
-- `moved_sinks`
-- `retained_sinks`
-- cost-decision fields such as `score_upper`, `score_bottom`, `util_upper`, `util_bottom`, `estimated_extra_hbt_upper`, and `estimated_extra_hbt_bottom`
-
-The manifest is the contract for later analysis stages. After `split_net`, later stages are allowed to insert same-tier local buffers around the split point, but the reports continue to check whether the moved and retained sink partitions stayed meaningful.
-
-### Buffer placement and cell choice
-
-Current split selection is cost-driven:
-
-- a split candidate is defined by `mixed_fanout`, not by raw structural cross-tier presence
-- the mixed-fanout classifier ignores driver tier and ignores `__PIN3DSPLITBUF__` pins
-- the pass evaluates placing the split buffer on `upper` and on `bottom`
-- if the buffer is placed on `upper`, upper sinks move to the branch net and bottom sinks remain on the original net
-- if the buffer is placed on `bottom`, bottom sinks move to the branch net and upper sinks remain on the original net
-- unsupported top-level sink rewrites remain infeasible choices
-- if both candidate choices are illegal, the net is skipped deterministically
-
-The score is:
-
-```text
-score(t) = w_util * util_penalty(t) + w_hbt * hbt_penalty(t) + w_area * buffer_area_penalty(t)
+Both wrappers use [flow_env.sh](../test/common/flow_env.sh) to select the design config and output directories. The platform, nickname and variant form a common relative path such as `nangate45_3D/gcd/baseline`. Names may contain letters, numbers, underscores, dots, hyphens and plus signs, and must start with a letter, number or underscore.
+
+- `START_FROM` reruns the named stage and everything after it. The user supplies its existing inputs. `SKIP_2D_PART=1` resumes at `ord-pre` in the same variant.
+- `REUSE_2DPART_FROM_VARIANT` checks the source SDC, optimized DEF/Verilog and partition before clearing the destination. With feedback enabled, the pin assignment is also required. This mode copies only the files needed downstream. To rerun partitioning, use the source variant with its optimized ODB.
+- For earlier runs that wrote physical synthesis over `2_2_floorplan_io`, the launcher recognizes the old layout. For direct Make, pass `ORD_PARTITION_INPUT=2_2_floorplan_io` explicitly. In new runs `2_2` is the unoptimized IO checkpoint.
+- For direct Make, source `./env.sh`, export `USE_FLOW=openroad DESIGN_DIMENSION=3D` and use the same `WORK_PLATFORM`, `DESIGN_NICKNAME` and `FLOW_VARIANT` in both halves.
+
+```bash
+source ./env.sh
+export USE_FLOW=openroad DESIGN_DIMENSION=3D WORK_PLATFORM=nangate45_3D
+export DESIGN_NICKNAME=gcd FLOW_VARIANT=direct
+make DESIGN_CONFIG=designs/nangate45_3D/gcd/config2d.mk ord-3d-flow-2dpart
+make DESIGN_CONFIG=designs/nangate45_3D/gcd/config.mk ord-3d-flow
 ```
 
-Default parameters:
+## Configuration and overrides
 
-- `u_safe = 0.60`
-- `alpha = 12.0`
-- `w_util = 1.0`
-- `w_hbt = 2.5`
-- `w_area = 400.0`
-- high-util forbid threshold = `0.80`
-- near-tie threshold = `5%`
+Use the same platform, variant and nickname as the experiment. The wrapper
+prints both configurations in separate Make processes. Direct Make inspects
+one file. Neither form cleans a variant, creates run directories or starts
+Yosys or OpenROAD.
 
-The utilization term uses a single-threshold exponential penalty:
-
-```text
-util_penalty(u) = 0                                  when u <= u_safe
-util_penalty(u) = exp(alpha * (u - u_safe)) - 1      when u > u_safe
+```bash
+bash test/common/run_stage.sh asap7_3D review openroad bp_quad ord-show-config
+make DESIGN_CONFIG=designs/asap7_3D/bp_quad/config.mk ord-show-config
+make DESIGN_CONFIG=designs/asap7_3D/bp_quad/config.mk CORE_UTILIZATION=48 ord-show-config
 ```
 
-The HBT term is a split-decision proxy only:
+| Where to edit | What belongs there |
+| --- | --- |
+| `designs/<platform>/<case>/config2d.mk` | RTL, SDC, synthesis and 2D floorplan settings through `ord-tier-partition`. |
+| `designs/<platform>/<case>/config.mk` | 3D design inputs, outline, density, halo, legalization budgets and case-specific stage choices from `ord-pre` onward. |
+| `platforms/<technology>/config.mk` | Technology LEF, standard cells, libraries, tracks, RC and platform routing requirements. |
+| `platforms/<stack>_3D/partition.mk` | Bond geometry and stack-specific split defaults shared by 2D partitioning and 3D implementation. |
+| [Makefile](../Makefile) | Shared defaults, exports and stage commands. |
+| Shell or Make command line | One experiment. A full launcher invocation passes exported values to both halves. |
 
-- if `buffer_tier != driver_tier`, `estimated_extra_hbt = 1`
-- if `buffer_tier == driver_tier`, `estimated_extra_hbt = retained_opposite_tier_sink_count`
-- `hbt_penalty = log2(1 + estimated_extra_hbt)`
+For tunable settings, use `export NAME ?= value`. A Make command-line value
+wins over the environment, followed by the case, platform and common defaults.
+Design identity and input lists stay explicit. A launcher uses `NUM_CORES=16`
+from `env.sh` unless overridden. Direct Make without that environment defaults
+to 32. Use a case file to change only one half of a full run.
 
-The area term uses the chosen split buffer master area normalized by the
-current core area:
+Direct `ord-*` targets default to OpenROAD. Direct `cds-*` targets default to
+Cadence. Select `USE_FLOW` explicitly when combining both in one Make call.
+Use `ord-show-config` to check the selected technology, actual HB pitch,
+tracks, routing limits and RCX rules before starting a run. The 2D and 3D
+processes each load their own technology and cell libraries.
 
-- `buffer_area_penalty = chosen_buffer_area / core_area`
-
-The area term is intentionally simple and uses the chosen split buffer master
-only:
-
-- `buffer_area_penalty = chosen_buffer_area / core_area`
-
-This makes the area term more visible on very small designs, where a few extra
-buffers can perturb tier density materially even if the absolute cell count is
-small.
-
-This is not the actual routed HBT count. It exists only to rank the two legal split choices cheaply before routing.
-
-The full score is:
-
-```text
-score(t) = w_util * util_penalty(t) + w_hbt * hbt_penalty(t) + w_area * buffer_area_penalty(t)
+```make
+# Example 3D case settings. CORE_UTILIZATION is a percentage.
+export CORE_UTILIZATION ?= 45
+export GLOBAL_PLACE_ARGS ?= -overflow 0.12
+export SKIP_GRT_REPAIR_HOLD ?= 1
 ```
 
-Tie handling is deterministic. When the two scores differ by less than `5%`, the pass breaks the tie by lower utilization penalty, then lower `estimated_extra_hbt`, then lower area penalty, then opposite-of-driver tier, then lexical fallback to `upper`.
+- `CORE_UTILIZATION=45` means 45%. `CORE_ASPECT_RATIO` is height over width.
+  `PLACE_DENSITY` and `PLACE_DENSITY_LB_ADDON` are separate placement controls.
+- `RESYNTH_TIMING_RECOVER` defaults to 0. It gates optional timing restructure
+  inside [ord-floorplan](../scripts_openroad/floorplan.tcl) in the 2D frontend.
+  Its repair switches only gate the surrounding repair calls.
+- DPL limits are pairs of distances in microns. The shared fallback is
+  `PIN3D_DPL_MAX_DISPLACEMENT`. The tier limits apply to legalization and
+  DesignOpt. `PIN3D_CTS_DPL_MAX_DISPLACEMENT` applies to the clock owner.
+  `PIN3D_CTS_POST_DPL_MAX_DISPLACEMENT` covers both receive-side passes,
+  with `PIN3D_CTS_POST_TIMING_DPL_MAX_DISPLACEMENT` specific to the second.
+  GRT uses `PIN3D_POST_DESIGN_DPL_MAX_DISPLACEMENT` and
+  `PIN3D_POST_TIMING_DPL_MAX_DISPLACEMENT` after their respective repairs.
+- `GLOBAL_ROUTE_ARGS` replaces the shared GRT arguments. The platform adds its
+  grid once, including when a Make command-line override is used. An explicit
+  `-gcell_size` takes precedence. A nonempty `DETAILED_ROUTE_ARGS` replaces
+  the default DRT options, including `DETAILED_ROUTE_END_ITERATION`.
+- List each macro once in `ADDITIONAL_LEFS`. For file-based legacy views,
+  Make derives the matching tier's COVER filenames in the same order.
+  Override `ADDITIONAL_LEFS_UPPER_COVER` or `ADDITIONAL_LEFS_BOTTOM_COVER`
+  for other naming schemes. The standard OpenROAD stages switch views in memory.
 
-The tier utilization model is intentionally lightweight. OpenROAD estimates global tier utilization once per split run from tier-classified master area divided by the current core area, then reuses that value for all candidate nets. The area term reuses the same core area and the chosen candidate buffer master area. No local bin congestion or route-stage geometry is used.
+The inspection output names the source of each value. A parent skip or
+legacy flag is shown when it determines an operation. An unset argument
+list leaves the stage to build its options. Check the stage log for the
+native command after design-dependent choices.
 
-Buffer master choice:
+## Stage map
 
-- ordinary tier-local `BUF*`
-- exactly one signal input and one signal output
-- excludes non-buffer / unusable masters
-- sized by moved sink count using `PIN3D_SPLIT_FANOUT_PER_DRIVE`
-- picks the smallest legal drive that satisfies the estimated moved-branch load
+The first five targets use `config2d.mk`. The remaining targets use `config.mk`. Files are relative to `RESULTS_DIR`. In the table, `.def/.v` denotes two files sharing the same stem. From synthesis through PDN, the original `1_synth.sdc` supplies timing constraints. The 2D floorplan SDC is an inspection copy.
 
-### Immediate verification
-
-Each inserted split is validated immediately inside the split stage:
-
-- buffer input must remain on the original net
-- buffer output must drive the branch net
-- moved sinks must end up on the branch net
-- retained sinks must stay off the branch net
-- driver must stay on the original net
-- original net must be `mixed_fanout`-pure after the split
-- branch net must be `mixed_fanout`-pure after the split
-
-If that local verification fails, the split action is rolled back and reported as a failed split.
-
-### Reports
-
-The split stage currently emits:
-
-- `split_net.summary.rpt`
-- `split_net.actions.rpt`
-- `split_net.before.nets`
-- `split_net.after.nets`
-- `split_net.cross_tier.summary.rpt`
-- `split_net.mixed_fanout.summary.rpt`
-- `split_net.split.before.rpt`
-- `split_net.split.after.rpt`
-- `split_net.split.summary.rpt`
-- `split_net.cross_tier.delta.rpt`
-
-### Current scope and boundaries
-
-- top-level term driven nets are still skipped and reported as `top_level_term_driver_not_supported`
-- top-level sink rewire is still out of scope and reported as `top_level_sink_rewire_not_supported`
-- clock nets are skipped by the split pass
-- reporting terminology is normalized to `upper` / `bottom`
-
-## Split Diagnostics
-
-The current OpenROAD 3D flow does not auto-repair split topology after every active stage. Instead it keeps explicit stage-side diagnostics so later optimization can be judged against the split intent.
-
-Stage reports used for this debug loop are:
-
-- `<stage>.split.summary.rpt`
-- `<stage>.cross_tier.delta.rpt`
-- `<stage>.cross_tier.summary.rpt`
-- `<stage>.mixed_fanout.summary.rpt`
-- `<stage>.clock.cross_tier.summary.rpt` for CTS stages
-
-The attribution report distinguishes:
-
-- added clock-related cross-tier nets
-- added data-related cross-tier nets
-- split-related vs non-split-related additions
-
-This is the current mechanism used to answer whether a stage:
-
-- deleted split buffers
-- recreated uncontrolled mixed data nets
-- or only added expected CTS clock-tree branches
-
-## Stage-by-Stage Target Map
-
-| Target | Main script | Main commands | Purpose |
+| Make target | Main Tcl | Primary inputs | Published outputs |
 |---|---|---|---|
-| `ord-pre` | `generate_3d_views.py` | view rewrite from partition + map | Create 3D DEF/netlist view from 2D preplace result |
-| `ord-3d-floorplan` | `floorplan_3d.tcl` | `initialize_floorplan`, `make_tracks` | Build the initial 3D floorplan from the split netlist view |
-| `ord-3d-io` | `io_place_3d.tcl` -> `io_place.tcl` -> `io_place_helpers.tcl` | `set_io_pin_constraint`, `place_pins` | Deterministic perimeter IO placement |
-| `ord-3d-split-net` | `split_net_stage.tcl` -> `split_net.tcl` -> `split_net_impl.tcl` | `extract_cross_tier_nets`, `extract_mixed_fanout_nets`, `::tier_split_or2::run` | Reduce upper/bottom mixed fanout before macro placement |
-| `ord-place-macro-upper` | `place_macro_upper.tcl` | `apply_tier_policy upper`, macro placement helper | Place upper macros while bottom tier is cover |
-| `ord-place-macro-bottom` | `place_macro_bottom.tcl` | `apply_tier_policy bottom`, macro placement helper | Place bottom macros while upper tier is cover |
-| `ord-3d-pdn-only-bottom` | `pdn_only_bottom.tcl` | handoff preservation + tier policy | Publish a bottom-side PDN checkpoint handoff |
-| `ord-3d-pdn-only-upper` | `pdn_only_upper.tcl` | `pdngen`, `POST_PDN_TCL` | Final PDN pass and publish canonical `2_floorplan.*` |
-| `ord-place-init` | `place_init.tcl` | `global_placement` | Bootstrap global placement on the 3D floorplan |
-| `ord-place-init-upper` | `place_init_upper.tcl` | `global_placement` | Upper-focused init refinement |
-| `ord-place-init-bottom` | `place_init_bottom.tcl` | `global_placement` | Bottom-focused init refinement |
-| `ord-place-upper` | `place_upper.tcl` | `fastroute_setup`, `global_placement` | Upper tier preCTS optimization loop |
-| `ord-place-bottom` | `place_bottom.tcl` | `fastroute_setup`, `global_placement` | Bottom tier preCTS optimization loop |
-| `ord-gp2lg` | `handoff_copy_gp2lg.tcl` | handoff copy only | Freeze the staged tmp handoff into the legalize handoff |
-| `ord-legalize-upper` | `opt_lg_upper.tcl` | `detailed_placement`, `opt_design` helper | Upper-side legalization and preCTS clean-up |
-| `ord-legalize-bottom` | `opt_lg_bottom.tcl` | `detailed_placement`, `opt_design` helper | Bottom-side legalization and preCTS clean-up |
-| `ord-cts` | `cts.tcl` -> `cts_stage_common.tcl` | optional `repair_clock_inverters`, `clock_tree_synthesis`, optional owner `repair_clock_nets`, optional owner repair | Build clocks on the owner tier while the receive tier is fixed |
-| `ord-cts-post` | `cts_post.tcl` -> `cts_stage_common.tcl` | `repair_clock_nets`, `repair_timing_helper` | Receive-tier post-CTS optimization while the owner tier is fixed |
-| `ord-route` | `global_route.tcl`, `detail_route.tcl` | `global_route`, `detailed_route`, `repair_timing_helper` | Route the design and preserve `5_route.sdc` |
-| `ord-final` | `final_report.tcl` | `global_connect`, `deleteRoutingObstructions`, `report_metrics`, `report_wire_length` | Publish `6_final.*` and final summary |
+| `ord-synth` | [synth](../scripts_openroad/synth.tcl) (Yosys) | RTL, design SDC, Liberty | `1_synth.v/.sdc` |
+| `ord-floorplan` | [floorplan](../scripts_openroad/floorplan.tcl) | `1_synth.v` | `2_1_floorplan.odb/.def/.sdc` |
+| `ord-io` | [io_placement_random](../scripts_openroad/io_placement_random.tcl) | `2_1_floorplan.odb` | `2_2_floorplan_io.odb/.def/.v`, optional `io_feedback_assignment.list` |
+| `ord-2d-opt` | [technology_dependent_optimization](../scripts_openroad/technology_dependent_optimization.tcl) | `1_synth.v` for baseline, `2_2_floorplan_io.def` for optimization | `2_3_physical_synth.odb/.def/.v` |
+| `ord-tier-partition` | [tier_partition](../scripts_openroad/tier_partition.tcl) | `2_3_physical_synth.odb`, `1_synth.sdc` | `partition.txt`, `partition.result.tcl`, `partition.simple_plan.txt`, `partition_sweep/`, `<design>_3D.fp.{v,def}` |
+| `ord-pre` (restart only) | [generate_3d_views](../scripts_openroad/generate_3d_views.tcl) | optimized `.v/.def`, `partition.txt`, platform cell map | `<design>_3D.fp.v/.def` |
+| `ord-3d-floorplan` | [floorplan_3d](../scripts_openroad/floorplan_3d.tcl) | `<design>_3D.fp.v` | `2_3_floorplan_3d.def/.v` |
+| `ord-3d-io` | [io_place_3d](../scripts_openroad/io_place_3d.tcl) | `2_3_floorplan_3d.def`, `partition.txt`, optional feedback | `2_4_floorplan_io.def/.v` |
+| `ord-place-macro-upper` | [place_macro_upper](../scripts_openroad/place_macro_upper.tcl) | `2_4_floorplan_io.def` | `2_5_place_macro_upper.def/.v` |
+| `ord-place-macro-bottom` | [place_macro_bottom](../scripts_openroad/place_macro_bottom.tcl) | `2_5_place_macro_upper.def` | `2_5_place_macro_bottom.def/.v` |
+| `ord-3d-pdn-only` | [pdn_3d](../scripts_openroad/pdn_3d.tcl) | `2_5_place_macro_bottom.def` | `2_floorplan.def/.v/.sdc` |
+| `ord-global-place` | [global_place_3d](../scripts_openroad/global_place_3d.tcl) | `2_floorplan.def/.sdc` | `3_global_place.odb/.sdc` |
+| `ord-legalize` | [legalize_3d](../scripts_openroad/legalize_3d.tcl) | `3_global_place.odb/.sdc` | `3_legalize.odb/.def/.v/.sdc` |
+| `ord-design-opt` | [design_opt_3d](../scripts_openroad/design_opt_3d.tcl) | `3_legalize.odb` or `3_legalize.def`, plus `3_legalize.sdc` | `3_place.odb/.def/.v/.sdc` |
+| `ord-cts` | [cts](../scripts_openroad/cts.tcl) | `3_place.def/.sdc` | `4_0_cts.odb/.def/.v/.sdc` |
+| `ord-cts-post` | [cts_post](../scripts_openroad/cts_post.tcl) | `4_0_cts.def/.sdc` | `4_cts.odb/.def/.v/.sdc` |
+| `ord-route-global` | [global_route](../scripts_openroad/global_route.tcl) | `4_cts.def/.sdc` | `5_1_grt.odb/.sdc`, `route.guide`, `updated_clks.sdc` |
+| `ord-route-detail` | [detail_route](../scripts_openroad/detail_route.tcl) | `5_1_grt.odb/.sdc` | `5_route.odb/.def/.v/.sdc` |
+| `ord-final` | [final_report](../scripts_openroad/final_report.tcl) | `5_route.odb` (DEF fallback), `5_route.sdc` | `6_final.odb/.def/.v/.sdc`, `6_final.spef` with RCX |
 
-## Optimization Strategy
+Run `ord-global-place` followed by `ord-legalize` before switching tools. The GP database is an internal restart point. Both tools exchange `3_legalize.{def,v,sdc}`. Innovus produces these files in `cds-global-place`, so `ord-design-opt` can read them directly.
 
-The current OpenROAD co-optimization strategy has five practical layers.
+`ord-preplace` groups 2D floorplan, IO and optimization. `ord-placement` groups GP, legalization and DesignOpt. `ord-route` runs GRT and DRT. These wrappers preserve each step's own log and checkpoint.
 
-### 1. Structural co-optimization through staged handoff
+## How to change an experiment
 
-The flow carries explicit 3D handoffs through:
+Use a Tcl list for each `*_ARGS` variable. For example, `GLOBAL_ROUTE_ARGS='-congestion_iterations 30 -grid_origin {0 0}'` passes two options. [get_env_args and log_cmd](../scripts_openroad/util.tcl) handle list parsing and command logging. Leave an option unset to keep the design or platform default.
 
-- 3D floorplan
-- deterministic IO
-- split-net
-- macro placement
-- split PDN
-- staged preCTS placement
-- CTS and post-CTS repair
-- route and final report
+### Stage repair switches
 
-This makes each stage restartable, debuggable, and measurable with stage-local cross-tier reports.
+Use `1` to skip a stage's repairs. To skip one operation, append its suffix to
+the stage switch, e.g. `SKIP_CTS_POST_REPAIR_TIMING=1`. A stage skip takes
+precedence over every child, including an explicit child `0`. Leave switches
+unset to retain design defaults. The main Tcl logs the resolved switches and
+the commands it runs. Required legalization, checks, routing and checkpoint
+writes still run.
 
-### 2. Split first, then reduce mixed fanout
+| Target | Stage switch | Operation suffixes | Scope |
+| --- | --- | --- | --- |
+| `ord-floorplan` | `SKIP_FLOORPLAN_REPAIR` | `_DESIGN`, `_TIMING` | Both sides of the optional timing restructure. |
+| `ord-2d-opt` | `SKIP_2D_OPT_REPAIR` | `_DESIGN`, `_TIMING`, `_TIE_FANOUT` | `_DESIGN` disables the resizer inside timing-driven GPL. Routability-driven GPL stays on. `_TIMING` controls the later `repair_timing` command. |
+| `ord-design-opt` | `SKIP_DESIGN_OPT_REPAIR` | `_DESIGN`, `_TIE_FANOUT` | Electrical and tie repair on both dies. `PIN3D_LOCAL_TREE_ENABLE` separately controls local trees. |
+| `ord-cts` | `SKIP_CTS_OWNER_REPAIR` | `_CLOCK_INVERTERS`, `_CLOCK_NETS`, `_TIMING` | `_CLOCK_NETS` covers both `-repair_clock_nets` in `CTS_ARGS` and optional extra repair after building the tree. |
+| `ord-cts-post` | `SKIP_CTS_POST_REPAIR` | `_CLOCK_NETS`, `_TIMING` | Receive-side repairs. The first legalization always runs. The second follows timing repair. |
+| `ord-route-global` | `SKIP_GRT_REPAIR` | `_DESIGN`, `_TIMING`, `_SETUP`, `_HOLD` | `_TIMING=1` skips both setup and hold. Each die reroutes once after design repair and once after any enabled timing repair. |
+| `ord-route-detail` | `SKIP_DRT_REPAIR` | `_PDN_VIAS`, `_ANTENNAS` | Omit `-repair_pdn_vias layer` from `DETAILED_ROUTE_ARGS` or skip the antenna loop. Native DRT iterations, DRC reporting and final antenna checks still run. |
 
-`ord-3d-split-net` runs before macro placement and before the staged placement loop. The purpose is not to freeze all mixed nets; it is to convert uncontrolled mixed fanout into tier-pure fanout partitions as early as possible.
+### Defaults and overrides
 
-The current flow therefore uses this sequence:
+- Set `SKIP_GRT_REPAIR` for new cases and experiments. An explicit legacy
+  `SKIP_INCREMENTAL_REPAIR` still overrides a case default. When a caller
+  supplies both, `SKIP_GRT_REPAIR` wins. `CTS3D_SKIP_INCREMENTAL_REPAIR`
+  only affects `ord-route-3d-cts`. If all children are skipped, there is no
+  incremental legalization or rerouting.
+- Explicit operation switches take precedence over legacy defaults.
+  `OPENROAD_OPT_LG_ENABLE_REPAIR_DESIGN` and `OPENROAD_OPT_LG_ENABLE_TIE_FANOUT`
+  are positive enables. `SKIP_CTS_REPAIR_TIMING` and `SKIP_ANTENNA_REPAIR_POST_DRT`
+  are skips. `0` allows the operation with its configured arguments and budget.
+  The default antenna budget (`MAX_REPAIR_ANTENNAS_ITER_DRT`) is zero.
+- CTS preserves `dont_touch` locks across the DEF + SDC handoff and releases
+  temporary tier masks before writing either checkpoint. A pre-CTS lock on a
+  register can prevent the tree builder from reconnecting its clock pin
+  (`ODB-0370`). If the lock is needed only after building the tree, apply
+  it in `POST_CTS_TCL`. User hooks control any commands they issue.
+- A configured `FASTROUTE_TCL` or `POST_PDN_TCL` must load successfully.
+  The stage stops on a missing file or Tcl error to avoid partial settings.
 
-- insert split buffers
-- record the split in the manifest
-- verify that original and branch nets are `mixed_fanout`-pure
-- let later stages optimize normally
-- report whether later stages recreate mixed fanout
+```bash
+# Start a fresh experiment, keeping DesignOpt electrical and CTS clock-net repair.
+SKIP_DESIGN_OPT_REPAIR_TIE_FANOUT=1 SKIP_CTS_POST_REPAIR_TIMING=1 \
+  bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D skip_ties_post_timing openroad gcd
 
-This preserves co-optimization capability while still making the fanout rebound visible.
+# With existing CTS outputs in this variant, run only GRT setup repair on each die.
+SKIP_GRT_REPAIR=0 SKIP_GRT_REPAIR_DESIGN=1 SKIP_GRT_REPAIR_HOLD=1 \
+  bash test/common/run_stage.sh nangate45_3D baseline openroad gcd ord-route-global
+```
 
-### 3. Tier-aware masking with clock-tree exemption
+### Alternative targets
 
-The owner-tier masks still come from `apply_tier_policy`, but the important current rule is:
+- `ord-2d_flow` uses the 2D optimization, CTS, GRT and DRT controls above.
+  It has one data timing pass after building the clock tree. Its default
+  remains off. Set `SKIP_CTS_POST_REPAIR_TIMING=0` to enable it. The old
+  `SKIP_CTS_REPAIR_TIMING` now consistently treats `1` as skip.
+- `ord-3dsyn-handoff` uses the floorplan switches when backend optimization
+  and timing restructure are enabled. `ord-legalize-upper` and
+  `ord-legalize-bottom` use `SKIP_DESIGN_OPT_REPAIR` with `_TIMING` and
+  `_TIE_FANOUT` because they run timing repair.
+- [Native 3D placement](../scripts_3ddp/README.md) uses `SKIP_3D_DP_REPAIR`
+  with `_TIMING` and `_TIE_FANOUT`. [Native 3D CTS](../scripts_3dcts/README.md)
+  uses `SKIP_CTS_3D_REPAIR` with `_CLOCK_INVERTERS`, `_CLOCK_NETS`, `_TIMING`
+  (Phase 4) and `_HOLD` (independent Phase 6). Changing either clock repair
+  invalidates the balanced-tree timing graphs.
 
-- do not globally disable `mixed` nets
-- always exempt the clock-tree footprint during `ord-cts` and `ord-cts-post`
+### From RTL to a 3D floorplan
 
-This keeps DRV and timing repair viable while avoiding the earlier CTS crash in which derived clock nets were left locked.
+1. 2D physical synthesis refines IO, places macros, runs timing- and routability-driven placement, repairs timing and tie fanout, then legalizes. Every retry starts from the same 2D IO DEF. See `2_3_physical_synth/` under the log, report and result directories for each substep.
+2. [Tier partition](#tier-partition) runs timing-aware TritonPart and publishes the best two-way assignment. Inspect the plan and the selected candidate before changing the physical outline.
+3. In the same OpenROAD process, `ord-tier-partition` loads the destination LEFs and maps the winning assignment. Use `ord-pre` only to rebuild views from a saved 2D DEF, netlist and partition. Regenerate the partition if the instance set changes.
+4. `CORE_UTILIZATION` sizes the common 3D outline from the larger tier area. `CORE_ASPECT_RATIO` is height over width. `CORE_MARGIN` accepts one value or `left bottom right top` in microns. IO places bottom then upper using the configured horizontal and vertical layers. See [IO feedback](IO-feedback.md) for the optional experiment.
+5. Macro placement has separate upper and bottom targets. `PIN3D_MACRO_PLACER` selects RTLMP or MAGE. A nonempty `RTLMP_ARGS` replaces native options, including halo and utilization. PDN builds bottom and upper grids in one process. `PDN_ARGS` extends generation. Check, report, reset and ripup modes cannot publish a new grid. For single-die debugging, `ord-3d-pdn-only-bottom` writes `2_6_floorplan_pdn_bottom.def/.v` and `ord-3d-pdn-only-upper` reads the DEF plus `1_synth.sdc`.
 
-### 4. Staged CTS instead of flat CTS
+### Tier partition
 
-The current OpenROAD flow now mirrors the Cadence CTS architecture more closely:
+Set case-specific values in `config2d.mk`. The production stage reads
+`${ORD_PARTITION_INPUT}.odb` and `1_synth.sdc`. Both sweeps include their
+endpoints and use `PAR_BAL_ITERATION` points (default 11, minimum 2).
 
-- `ord-cts` is the owner-tier tree construction stage and runs `clock_tree_synthesis`
-- `ord-cts-post` is the receive-tier clock repair/optimization stage and does not rebuild a new clock tree
-- the non-active tier is fixed with placement status `FIRM`
-- clock nets remain exempt from tier locking
+| Production setting | Default | Effect |
+| --- | --- | --- |
+| `PAR_BAL_ITERATION` | 11 | Total number of balance points, one solve per point |
+| `PAR_JOBS` | 2 | Maximum simultaneous OpenROAD processes, including the coordinator |
+| `PAR_SEED` | 1 | Same solver seed for every point |
+| `NUM_CORES` | Case or launcher default | Total OpenROAD thread budget for partitioning |
 
-`F2F_CTS_MODE=single_trunk_handoff` should be read as the name of this staged owner/receive CTS policy. In the current OpenROAD scripts it is not a behavioral switch, and `F2F_CTS_HANDOFFS_PER_DOMAIN` is not used to enforce an exact number of physical handoff points per clock domain.
+Each process loads the 2D database once and takes the next unclaimed point
+whenever it finishes a solve. The default queue has **11 solves in total**
+shared by two processes. The process count is capped by `PAR_BAL_ITERATION`
+and `NUM_CORES`. Each process gets `floor(NUM_CORES / active processes)`
+threads and needs its own memory for the database and timing graph.
+Use `PAR_JOBS=1` for serial execution. Check `ord-show-config` or
+`cds-show-config` for the effective plan.
 
-Current defaults:
+The coordinator ranks all candidates in sweep order, regardless of finish
+order. A failed worker or missing point blocks publication. Only the winner
+is mapped. `2_tritonpart.log` lists the candidate scores and worker log
+paths. Search those logs for `claimed=` to see who ran each point.
+`partition.result.tcl` records `N`, `seed`, `jobs` and `threads_per_job`.
+Use separate variants for independent sweeps.
 
-- `ord-place-upper` / `ord-place-bottom`: timing-driven placement remains on
-- `ord-legalize-upper` / `ord-legalize-bottom`: `OPENROAD_OPT_LG_ENABLE_REPAIR_DESIGN=0` by default
-- `ord-cts`: `OPENROAD_CTS_OWNER_REPAIR_TIMING=0` by default, so owner-tree builds clocks without immediately doing full owner-side data `repair_timing`
-- `ord-cts`: `OPENROAD_CTS_REPAIR_CLOCK_INVERTERS=0` by default in the staged 3D flow; this can be re-enabled explicitly, but on `asap7_nangate45_3D/ibex` it reduced clock cross-tier growth from `+175` to `+111`
-- `ord-cts`: `OPENROAD_CTS_OWNER_REPAIR_CLOCK_NETS=0` by default, so owner-tree does not run an extra explicit `repair_clock_nets` after `clock_tree_synthesis`
-- `ord-cts`: `SKIP_PIN_SWAP=1`
-- `ord-cts-post`: `repair_clock_nets` runs, and post-CTS data `repair_timing` is enabled by default with `SKIP_CTS_POST_REPAIR_TIMING=0`
+| Mode | Selection | Sweep |
+| --- | --- | --- |
+| UB | Empty `PAR_SCALE_FACTOR` | Hold the split at 50/50. Vary `-balance_constraint` from `PAR_BAL_LO` to `PAR_BAL_HI` (normally 1 to 6). |
+| BB | Two positive area fractions summing to 1 | Hold `PAR_BB_UB` at 1 by default. Add the delta to fraction 0 and subtract it from fraction 1. Defaults for `PAR_BB_DELTA_LO` and `PAR_BB_DELTA_HI` are 0.01 and 0.06. |
 
-This is deliberate. The flow is currently biased toward keeping owner-tree CTS contained and shifting most data recovery to the receive stage.
+For example, the [heterogeneous stack](../platforms/asap7_nangate45_3D/partition.mk)
+targets `0.08 0.92`. The candidates range from `0.09 0.91` to `0.14 0.86`.
+The area error is measured against the original target. Partition numbers
+are provisional until the mapper selects an orientation.
 
-### 5. Current debug focus: data cross-tier vs clock cross-tier
+The default Tcl mapper selects the orientation once and reconnects the
+mapped pins. It then checks existing tie cells against their signal loads
+and output ports. A tie with only remote loads moves to that die and
+retains its instance and net names. With loads on both dies, the mapper
+creates one extra tie and net on the other die and reconnects only those
+loads. The 3D placer chooses physical locations. The IO stage infers
+orientation from non-tie instances.
 
-The current reporting separates:
+`partition.txt`, cut and area scores describe the raw solver result.
+Keep the assignment file for IO port labels, cross-variant reuse and
+rebuilding mapped views. The default Tcl path does not call the Python
+mapper. The 3D-Syn handoff scripts still import its mapping helpers.
+`partition.result.tcl` records `mapping` with `labels_swapped`, `ties_moved`,
+`ties_copied` and `pins_reconnected`. Check `2_tritonpart.log` for individual
+`Tie move` and `Tie copy` records. Rebuilding with `ord-pre` writes
+`2_3d_views.log`. The explicit `PIN3D_VIEW_IMPL=python` comparison baseline
+does not perform tie localization.
 
-- total cross-tier nets
-- clock-only cross-tier nets
-- data-related vs clock-related additions
-- split-related vs non-split-related additions
+The HB pitch in microns is `HB_LAYER_WIDTH_UM + HB_LAYER_SPACING_UM`.
+The estimate uses the 2D die area and the destination stack's geometry.
+It ignores blockages, pin access and routing congestion.
 
-This matters because the current behavior is different by stage:
+```text
+grid        = floor(die_area_um2 / pitch_um²)
+max_hb_cuts = floor(grid * HB_VIA_DENSITY)
+target      = floor(max_hb_cuts / CUTS_PER_NET)
+feasible    = cut <= target + CUT_TOL
+```
 
-- `split_net` reduces `mixed_fanout` aggressively even when structural cross-tier remains
-- `place/legalize` are now measured against `mixed_fanout` rebound, not just raw structural crossings
-- the remaining large increase at CTS is currently dominated by new clock-tree branches, not by collapse of the split-managed data topology
+Density defaults to 0.5, cuts per net to 1 and tolerance to 0. External
+platforms without a partition file or explicit geometry fall back to
+0.5 µm width and 0.5 µm spacing. Check the effective values in
+`partition.simple_plan.txt`. A 2D LEF does not need an HB cut layer.
 
-### Current observed behavior
+- `PIN3D_PARTITION_IO_POLICY=legacy` groups ports on `PIN_PARTITION_MODE_B`
+  (default 0) for UB, or on the larger realized partition for BB.
+  `assigned` uses each port's label. `best_cut` is the selection score.
+  `pre_mapping_cross_tier_nets` always uses the port labels and can change
+  after tie mapping, optimization or CTS. Physical vias are measured after routing.
+- Feasible candidates rank first. BB next minimizes area error. For
+  infeasible candidates, the smaller budget excess wins after area error.
+  Ties prefer fewer cuts, then smaller UB, then the earlier trial.
+  If every candidate exceeds the budget, the stage warns and publishes
+  the best attempt with `best_feasible=0` in `partition.result.tcl`.
+- `TIER_PARTITION_ARGS` appends native option/value pairs as a Tcl list.
+  The stage controls part count, balance, seed, timing awareness and the
+  solution path. See `2_tritonpart.log` for coordinator commands and the paths to the
+  other workers’ command logs.
+- Rerun the partition stage if `partition.incomplete` remains after a failed
+  sweep. Mapping, 3D IO and variant reuse reject a stale result in that directory.
 
-On the current canonical OpenROAD debug cases:
+The optional [seed experiment](../scripts_openroad/tier_partition_experiment.tcl)
+uses the same 2D input and HB budget. It sweeps UB with the solver's native
+base balance and counts only cuts between instances. By default it tries
+`PAR_SEEDS_PER_POINT=10` consecutive seeds from `PAR_FIXED_SEED=1`.
+`PAR_SEED` selects exactly one seed. Set both `PAR_BAL_REF` and
+`PAR_BAL_HALFSPAN` to narrow the range. A normal run replaces the partition
+in that variant. `PAR_JOBS` and `NUM_CORES` apply to this experiment too.
+A worker runs all requested seeds for its claimed point. Only this target
+reads `PAR_SEEDS_PER_POINT`.
+Use log-only mode to leave all result files untouched.
 
-- `asap7_nangate45_3D/ibex` split-only now completes in about `8s`, splits `223` candidate nets, and reduces structural cross-tier count from `547` to `324`
+```bash
+# After ord-2d-opt. Run 11 points with two OpenROAD processes and a common seed.
+NUM_CORES=8 PAR_BAL_ITERATION=11 PAR_JOBS=2 PAR_SEED=3 \
+  bash test/common/run_stage.sh nangate45_3D trial openroad gcd ord-tier-partition
 
-### Performance notes
+# Run a separate seed experiment without publishing a new partition.
+PAR_LOG_ONLY=1 PAR_SEED=4 \
+  bash test/common/run_stage.sh nangate45_3D trial openroad gcd ord-test-partition
+```
 
-The split stage was recently rewritten for runtime efficiency. Current acceleration points are:
+### Placement through routing
 
-- cached master lookup
-- cached tier-local buffer candidate lists
-- cached unique-name allocation
-- prebuilt net / instance caches
-- memoized tier classification
-- lightweight immediate split verification
-- no full-database `CELL_TIER` / `PIN_TIER` dump by default
+- [tier_view.tcl](../scripts_openroad/tier_view.tcl) temporarily changes inactive master types to COVER in memory. The full master types are restored on exit. Row rebuilding uses the active placement site and macro halo. Only temporary halos are removed before publishing. User hard and soft blockages survive.
+- Placement blockages have a separate lifetime. On entry the flow sets aside component blockages attached to the opposite tier. On exit it removes temporary macro halos and anonymous placement rectangles created by the pass, then restores incoming component constraints. Global input blockages and system floorplan boundaries stay in force. Routing obstructions use a separate interface.
+- For an older DEF with RTLMP `PLACEMENT + SOFT + COMPONENT` entries, restart at macro placement before a mixed-tool run. Innovus preserves the component tag during DEF I/O but cannot use it to isolate placement. When retaining a fixed layout, remove only known RTLMP-generated entries from a copy and restart at PDN. Check both `Placement halo` and `Available Free Area` in GP.
+- GP executes upper twice and bottom once, then `OUTER_ITERATIONS` routability rounds (one by default) in upper/bottom order. `INITIAL_PLACE_ARGS` and `GLOBAL_PLACE_ARGS` append options to the respective passes. The stage controls density and padding and keeps timing-driven resizing disabled.
+- `LEGALIZE_ARGS` extends each die's detailed placement. DesignOpt runs improvement, mirroring, local buffer trees, placement RC, electrical repair, tie-fanout repair, legalization and placement checks. `DESIGN_OPT_IMPROVE_ARGS`, `DESIGN_OPT_DPL_ARGS` and `REPAIR_DESIGN_ARGS` extend those commands. `PIN3D_DPL_MAX_DISPLACEMENT_UPPER` and `PIN3D_DPL_MAX_DISPLACEMENT_BOTTOM` set per-tier limits.
+- DesignOpt builds one local buffer tree per qualifying input net and tier. `PIN3D_LOCAL_TREE_ENABLE=0` disables the pass. The legacy port switch `PIN3D_PORT_TREE_ENABLE=0` also suppresses insertion. The per-tier input threshold is `PIN3D_PORT_ROOT_MIN_FANOUT` (default 32, falling back to `PIN3D_LOCAL_TREE_MIN_FANOUT`). `PIN3D_LOCAL_TREE_BRANCH_FACTOR` limits each group to 32 loads by default. `PIN3D_LOCAL_TREE_FANOUT_PER_DRIVE` defaults to 24. The builder skips clock, power and ground nets and leaves the opposite tier's loads in place. See `reports/.../3_design_opt_<tier>.local_tree.rpt` for the selected cells and fanouts.
+- `CTS_LAYER` selects the tree owner. The receive tier repairs the existing tree. Temporary freezes preserve previously fixed cells. Nonempty `CTS_ARGS` replaces native defaults. `CTS_DPL_ARGS` and `CTS_POST_DPL_ARGS` extend the respective placement passes.
+- Both tools use [the shared net policy](../util/tier_options.tcl). `TIER_ALLOW_NET=active` follows each die, `all` leaves nets unrestricted and `upper-only` or `bottom-only` pins the class across passes. Geometry-only GP and legalization do not need an optimization mask.
+- `PIN3D_ALLOW_NET_FLOW=off` forces the effective net class to `all` during optimization. Inactive-cell protection remains independent of net masking. CTS exempts clock nets from tier masking.
+- GRT starts with both tiers visible. Local buffer-tree construction stays in DesignOpt and follows `PIN3D_LOCAL_TREE_ENABLE`. With incremental repair enabled, each die runs electrical repair, legalization and incremental routing, then setup/hold repair and a second legalization and reroute. `GLOBAL_ROUTE_ARGS` applies to every pass except for initial-only guide/report paths. GRT owns the incremental boundaries and restores user locks after them.
+- DRT refuses a GRT checkpoint marked `5_1_grt.incomplete`. Retry GRT to clear the marker. `DETAILED_ROUTE_ARGS` replaces the default tuning list. The stage owns the DRC and maze paths. Final uses `RCX_RULES` and additional `RCX_ARGS` when configured.
 
-These optimizations are now part of the intended OpenROAD split strategy, not a temporary debug workaround.
+## Reading results
 
-## Test and Experiment Scripts
+- `logs/` contains command logs, `io_pin_placement.txt` for both dies, `io_pin_tiers.rpt` and `openroad_final_summary.txt`. When re-extracting metrics from older runs, the reader accepts `final_summary.txt` only if its header identifies OpenROAD. The stage log is published after the command finishes.
+- `reports/images/` contains each die's snapshots and the GRT and DRT views. Batch rendering defaults to Qt offscreen without a display. `SKIP_STAGE_IMAGES=1` disables stage and final rendering.
+- `reports/` contains phase metrics. Initial placement and iterative GP report separately after both dies finish. Set `PIN3D_METRIC_REPORT_MODE=summary` for cross-tier and mixed-fanout diagnostics. In `full` mode the delta report also separates newly crossing clock and data nets. `SKIP_REPORT_METRICS=1` skips standard reports and final evaluation JSON. Final still writes its compact summary.
+- `Cross-Tier Nets` counts each non-supply net once when known instance or port endpoints occupy both dies. IO uses the actual pin layers. `Upper_Bottom` and `Upper_Bottom_IO` sum to the total. `Upper_IO` and `Bottom_IO` count resolved same-tier IO only. An unresolved endpoint alone cannot establish a crossing.
+- `HB VIA Count (Phys)` counts via instances on `HB_CUT_LAYER` (default `hb_layer`) in regular and special wires. Multiple vias per net are possible. Multiple cut rectangles within one via count once.
+- Both evaluation JSONs use `finish__route__hb_via__count__phys` for physical vias. `finish__route__cross_tier_nets__all` and `finish__route__inter_tier_nets` are aliases for the logical count. Historical IO-inclusive totals cannot establish that count on their own. Same-tier IO is metadata.
 
-OpenROAD test entry points under `test/openroad`:
+## Extending the flow
 
-- [ORD_3D_NEW_FLOW.sh](test/openroad/ORD_3D_NEW_FLOW.sh)
-- [ORD_3D_ALLOW_NET_MATRIX.sh](test/openroad/ORD_3D_ALLOW_NET_MATRIX.sh)
-- [README.sh](test/openroad/README.sh)
+Keep the stage order in the launcher and Make wrappers aligned. Declare stage paths, options, die order and tool calls in the main Tcl. Move reusable calculations to helpers, shared argument handling to `util.tcl` and optional diagnostics to `report_metrics.tcl`. Put process and design choices in the corresponding platform and design configs. Run `python3 -m unittest discover -s tests/unit` and `OPENROAD="$(realpath "$OPENROAD_EXE")" bash test/openroad/tier_route/run.sh` with an absolute OpenROAD path, then compare a fresh variant with an existing baseline.
 
-The default matrix currently targets `gcd` first:
-
-- `asap7_3D:gcd`
-- `asap7_nangate45_3D:gcd`
-- `nangate45_3D:gcd`
-
-with the two comparison modes:
-
-- `allownet:on:on`
-- `noallownet:off:off`
-
-The extractor writes CSV rows from the split-stage summary artifact and the final summary artifact.
-
-## Current Verification Notes
-
-Current smoke validation of the split Tcl structure shows:
-
-- `ord-3d-split-net` still reaches the full split pass and emits split diagnostics plus the split manifest
-- `io_place.tcl` still produces deterministic IO placement outputs
-- `tier_partition.tcl` still enters the TritonPart UB sweep and emits the sweep plan artifacts
-
-These checks were intentionally stopped once the relevant source chains had been exercised. They were not intended as final QoR experiments, and the concrete run artifacts are intentionally not referenced here.
-
-## Current Boundaries
-
-This first rebuilt OpenROAD flow intentionally does not yet do everything the Cadence flow does.
-
-Current boundaries:
-
-- CTS and route remain public `ord-cts`, `ord-cts-post`, `ord-route` targets
-- HB-via metrics are not added to the OpenROAD CSV yet
-- top-level term-driven split-net support is still out of scope in v1
-- top-level sink rewire is still out of scope in v1
-- post-CTS data `repair_timing` is enabled by default with `SKIP_CTS_POST_REPAIR_TIMING=0`
-- the new IO logic mirrors the Cadence structure, but remains constrained by OpenROAD `set_io_pin_constraint` / `place_pins`
-
-That said, the major flow architecture is now parallel to the commercial Cadence flow:
-
-- same public stage shape
-- same handoff discipline
-- same allow-net and split-flow switches
-- same staged preCTS philosophy
-- same launcher and extraction pattern
+Mixed and native 3D-DP experiments still use per-die Make targets backed by `legacy_place.tcl` and `legacy_legalize.tcl`. `ord-gp2lg` copies the legacy temporary DEF and Verilog. The default flow uses explicit stage checkpoints throughout.

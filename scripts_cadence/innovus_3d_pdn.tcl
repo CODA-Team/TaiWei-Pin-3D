@@ -2,85 +2,80 @@
 # commands and reports are copyrighted by Cadence. We thank Cadence for
 # granting permission to share our research to help promote and foster the next
 # generation of innovators.
-# ==========================================
-# innovus_3d_pdn.tcl
-# Build the monolithic 3D PDN handoff.
-# ==========================================
-
-# Core setup
-source $::env(CADENCE_SCRIPTS_DIR)/utils.tcl
-source $::env(CADENCE_SCRIPTS_DIR)/lib_setup.tcl
-source $::env(CADENCE_SCRIPTS_DIR)/design_setup.tcl
-source $::env(CADENCE_SCRIPTS_DIR)/handoff_manager.tcl
-
-# Environment directories
-set LOG_DIR       [_get LOG_DIR]
-set RESULTS_DIR   [_get RESULTS_DIR]
-set REPORTS_DIR   [_get REPORTS_DIR]
-set OBJECTS_DIR   [_get OBJECTS_DIR]
-
-# Stage handoff
-set stage_name "pdn-3d"
-# Inputs : ${DESIGN}_3D.fp.def / ${DESIGN}_3D.fp.v / 1_synth.sdc
-# Outputs: 2_floorplan.def / 2_floorplan.v / 2_floorplan.sdc
-set stage_paths [handoff_stage_paths $stage_name $RESULTS_DIR $OBJECTS_DIR $LOG_DIR]
-handoff_bind_stage_io $stage_paths
-set sdc $SDC_IN
-
-# Additional setup
+# ============================================================
+# cds-3d-pdn-only | Build both power grids in one Innovus database.
+# Input  2_5_place_macro_bottom.def/.v, 1_synth.sdc
+# Output 2_floorplan.def/.v/.sdc and an image after each tier
+# ============================================================
+source $::env(CADENCE_SCRIPTS_DIR)/physical_stage.tcl
 source $::env(CADENCE_SCRIPTS_DIR)/tier_cell_policy.tcl
+
+# 1. A normal run reads the macro checkpoint and publishes the final grid.
+set RESULTS_DIR [_get RESULTS_DIR]
+set LOG_DIR     [_get LOG_DIR]
+set DEF_IN      [file join $RESULTS_DIR 2_5_place_macro_bottom.def]
+set V_IN        [file join $RESULTS_DIR 2_5_place_macro_bottom.v]
+set SDC_IN      [file join $RESULTS_DIR 1_synth.sdc]
+set DEF_OUT     [file join $RESULTS_DIR 2_floorplan.def]
+set V_OUT       [file join $RESULTS_DIR 2_floorplan.v]
+set SDC_OUT     [file join $RESULTS_DIR 2_floorplan.sdc]
+
+# 2. Check both platform recipes before loading the design.
+foreach tier {bottom upper} {
+  set key [string toupper $tier]
+  set site($tier) [_get ${key}_SITE [_get PLACE_SITE]]
+  set recipe($tier) [_get CDS_PDN_${key}_TCL [file join $::env(PLATFORM_DIR) util pdn_config_${tier}.tcl]]
+  cds_require_files $recipe($tier)
+}
+
+set sdc $SDC_IN
 source $::env(CADENCE_SCRIPTS_DIR)/mmmc_setup.tcl
-handoff_log_paths $stage_paths
+cds_load_design $V_IN $SDC_IN $DEF_IN
 
-setMultiCpuUsage -localCpu [_get NUM_CORES 16]
+# 3. Keep both grids in memory. Hide the inactive masters and park their
+# fixed macros while cutRow runs. Restore placement even if a recipe fails.
+set images {}
+foreach tier {bottom upper} {
+  set inactive [expr {$tier eq "bottom" ? "upper" : "bottom"}]
+  set saved_view [cds_hide_pdn_tier $inactive]
+  try {
+    set rows [cds::log_cmd rebuild_rows_for_site $site($tier) $tier]
+    pmu::reset_tier_halos $tier
 
-# --- 3D place init: import gp DEF, create groups, initial fixing ---
-set init_lef_file          $lefs
-set init_mmmc_file         ""
-set init_design_settop     1
-set init_top_cell          $DESIGN
-set init_verilog           $V_IN
-set init_design_netlisttype "Verilog"
+    # addStripe stops at the current core boundary. A finer site can have
+    # rails beyond that boundary. Fit the mesh to its rows for this pass.
+    set saved_core [lindex [dbGet -d top.fPlan.coreBox] 0]
+    set dbu [dbGet head.dbUnits]
+    set tier_core [lmap value $rows {expr {round($value * $dbu)}}]
+    set change_core [expr {$site(upper) ne $site(bottom) && $saved_core ne $tier_core}]
+    try {
+      if {$change_core} { cds::log_cmd dbSetFPlanCoreBox [dbGet top.fPlan] {*}$tier_core }
+      cds::log_cmd source $recipe($tier)
+    } finally {
+      if {$change_core} { cds::log_cmd dbSetFPlanCoreBox [dbGet top.fPlan] {*}$saved_core }
+    }
 
-init_design -setup {WC_VIEW} -hold {BC_VIEW}
-_common_setup
+    puts "INFO(CDS): PDN complete tier=$tier rows=[llength [dbGet -e top.fPlan.rows]]"
+    set image [cds_stage_image [file join $LOG_DIR 2_6_floorplan_pdn_${tier}.png] pdn $tier]
+    if {$image ne ""} { lappend images $image }
+  } finally {
+    cds_restore_pdn_tier $saved_view
+  }
 
-defIn $DEF_IN
+  # Keep the lower wires. Start the upper recipe with fresh stripe/via rules.
+  if {$tier eq "bottom"} {
+    cds::log_cmd setAddStripeMode -reset
+    cds::log_cmd setViaGenMode -reset
+    cds::log_cmd setGenerateViaMode -auto [expr {[cds_boolean CDS_GENERATE_VIAS 1] ? "true" : "false"}]
+  }
+}
 
-# Floorplan parameters 
-set CORE_UTIL [_get CORE_UTILIZATION 60] 
-set ASPECT_RATIO [_get CORE_ASPECT_RATIO 1.0] 
-set CORE_MARGIN [_get CORE_MARGIN 0.2] 
-set PLACE_SITE [_get PLACE_SITE ""]
-# --- Floorplan Initialization (tier-aware) ---
-set U_target [expr {double($CORE_UTIL) / 100.0}]
-set mL $CORE_MARGIN; set mR $CORE_MARGIN; set mT $CORE_MARGIN; set mB $CORE_MARGIN
-source $::env(CADENCE_SCRIPTS_DIR)/floorplan_utils.tcl
-lassign [tier::core_wh_for_max_tier_util $U_target $ASPECT_RATIO] CORE_W CORE_H A_up A_bot A_max
-
-puts "INFO: Tier areas: upper=$A_up bottom=$A_bot (max=$A_max)"
-puts "INFO: Core W/H = $CORE_W / $CORE_H (max-tier util target=$U_target)"
-floorPlan -s [list $CORE_W $CORE_H $mL $mB $mR $mT] -siteOnly $PLACE_SITE
-
-deleteTrack
-
-# if {[file exists $::env(MAKE_TRACKS)]} {
-#     source $::env(MAKE_TRACKS)
-# } else {
-generateTracks 
-# }
-
-# --- Place pins evenly on four sides (with explicit layer settings) ---
-source $::env(CADENCE_SCRIPTS_DIR)/place_pin.tcl 
-
-source $::env(PLATFORM_DIR)/util/pdn_config.tcl
-
-fit
-handoff_write_stage_outputs $stage_paths \
-  -def_args {-floorplan} \
-  -copy_sdc 1 \
-  -save_design 0 \
-  -write_png 1 \
-  -write_manifest 1
-
+# 4. Only the completed full stack is a placement input.
+cds::log_cmd defOut -netlist -floorplan -unplaced $DEF_OUT
+cds::log_cmd saveNetlist $V_OUT
+file copy -force $SDC_IN $SDC_OUT
+cds::require_outputs [list $DEF_OUT $V_OUT $SDC_OUT]
+cds_write_stage_manifest $RESULTS_DIR pdn cds-3d-pdn-only [dict create \
+  def_in $DEF_IN v_in $V_IN sdc_in $SDC_IN def_out $DEF_OUT v_out $V_OUT \
+  sdc_out $SDC_OUT png_out [lindex $images end] images $images]
 exit

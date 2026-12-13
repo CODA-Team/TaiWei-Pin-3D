@@ -31,14 +31,17 @@ proc repair_timing_helper { args } {
   log_cmd repair_timing {*}$additional_args
 }
 
-proc repair_design_helper { } {
-  puts "Perform buffer insertion and gate resizing..."
-
-  set additional_args "-verbose"
+proc repair_design_args {} {
+  set additional_args {-verbose}
   append_env_var additional_args CAP_MARGIN -cap_margin 1
   append_env_var additional_args SLEW_MARGIN -slew_margin 1
   append_env_var additional_args MATCH_CELL_FOOTPRINT -match_cell_footprint 0
-  log_cmd repair_design {*}$additional_args
+  return $additional_args
+}
+
+proc repair_design_helper {} {
+  puts "Perform buffer insertion and gate resizing..."
+  log_cmd repair_design {*}[repair_design_args]
 }
 
 proc recover_power_helper { } {
@@ -132,6 +135,112 @@ proc env_var_or_empty { env_var } {
     return $::env($env_var)
   }
   return ""
+}
+
+# Read command options supplied as a Tcl list in an environment variable.
+proc get_env_args {env_var} {
+  set extra_args [env_var_or_empty $env_var]
+  if {[catch {llength $extra_args}]} {
+    error "$env_var must be a Tcl list of command arguments"
+  }
+  return $extra_args
+}
+
+# Stage and operation switches use 0/1. A parent skip always wins. Resolve
+# and log every operation once, before either die modifies the database.
+proc stage_skip_repair {name {fallback ""}} {
+  return [repair_step_skipped $name 0 $fallback]
+}
+
+proc repair_step_skipped {name parent_skip {fallback ""}} {
+  lassign [resolve_repair_switch $name $parent_skip $fallback] skip
+  puts "INFO(OR): $name=$skip (effective)"
+  return $skip
+}
+
+# Shared with ord-show-config. A legacy positive enable reverses the meaning
+# of a skip. A canonical switch or an explicit target fallback wins.
+proc repair_switch_default {name} {
+  switch -- $name {
+    SKIP_DESIGN_OPT_REPAIR_DESIGN     { set enable OPENROAD_OPT_LG_ENABLE_REPAIR_DESIGN }
+    SKIP_DESIGN_OPT_REPAIR_TIE_FANOUT { set enable OPENROAD_OPT_LG_ENABLE_TIE_FANOUT }
+    SKIP_CTS_POST_REPAIR_TIMING       { set skip SKIP_CTS_REPAIR_TIMING }
+    SKIP_GRT_REPAIR                   { set skip SKIP_INCREMENTAL_REPAIR }
+    SKIP_DRT_REPAIR_ANTENNAS          { set skip SKIP_ANTENNA_REPAIR_POST_DRT }
+  }
+  if {[info exists enable] && [_get $enable] ne ""} {
+    return [list [expr {![legacy_repair_flag $enable]}] $enable]
+  }
+  if {[info exists skip] && [_get $skip] ne ""} {
+    return [list [legacy_repair_flag $skip] $skip]
+  }
+  return {0 default}
+}
+
+# Return the effective value and the setting that supplied it.
+proc resolve_repair_switch {name parent_skip {fallback ""}} {
+  set value [_get $name]
+  set source $name
+  if {$value eq ""} {
+    if {$fallback eq ""} {
+      lassign [repair_switch_default $name] value source
+    } else {
+      set value $fallback
+      set source default
+    }
+  }
+  if {$value ni {0 1}} {
+    error "$name must be 0 or 1, got '$value'"
+  }
+  if {$parent_skip} { return [list 1 parent] }
+  return [list $value $source]
+}
+
+# Older design files also use on/off. Reject unknown strings instead of
+# treating any nonempty typo as a request to skip optimization.
+proc legacy_repair_flag {name {fallback 0}} {
+  switch -- [string tolower [string trim [_get $name $fallback]]] {
+    1 - on - true - yes - enabled  { return 1 }
+    0 - off - false - no - disabled { return 0 }
+    default { error "Invalid boolean for $name: [_get $name]" }
+  }
+}
+
+# When a stage skips repair, remove the native repair option even from
+# a replacement argument list. Preserve order and nested Tcl list values.
+proc omit_repair_option {options name} {
+  # OpenSTA matches keys before flags. In CTS, -r selects -root_buf.
+  # In DRT, -re selects -remote_host and -rep selects -repair_pdn_vias.
+  switch -- $name {
+    -repair_clock_nets { set prefix -re }
+    -repair_pdn_vias   { set prefix -rep }
+    default { error "Unknown native repair option: $name" }
+  }
+  set kept {}
+  for {set i 0} {$i < [llength $options]} {incr i} {
+    set arg [lindex $options $i]
+    if {[string first $prefix $arg] == 0 && [string first $arg $name] == 0} {
+      puts "INFO(OR): omitting $arg because this repair is disabled"
+      if {$name eq "-repair_pdn_vias"} { incr i }
+    } else {
+      lappend kept $arg
+    }
+  }
+  return $kept
+}
+
+# CORE_MARGIN in microns, either a uniform margin or left/bottom/right/top.
+# Use the same core rectangle at floorplanning and every tier row rebuild.
+proc pin3d_core_margins {{default 0}} {
+  set margins [_get CORE_MARGIN $default]
+  if {[llength $margins] == 1} { set margins [lrepeat 4 [lindex $margins 0]] }
+  if {[llength $margins] != 4} { error "CORE_MARGIN expects one value or L B R T" }
+  foreach margin $margins {
+    if {![string is double -strict $margin] || $margin < 0} {
+      error "Invalid CORE_MARGIN: $margins"
+    }
+  }
+  return $margins
 }
 
 proc find_macros { } {
@@ -229,20 +338,3 @@ proc find_physical_only_masters { } {
   }
   return $physical_only_masters
 }
-
-proc find_macros { } {
-  set macros ""
-
-  set db [ord::get_db]
-  set block [[$db getChip] getBlock]
-  foreach inst [$block getInsts] {
-    set inst_master [$inst getMaster]
-
-    # BLOCK means MACRO cells
-    if { [string match [$inst_master getType] "BLOCK"] } {
-      append macros " " $inst
-    }
-  }
-  return $macros
-}
-

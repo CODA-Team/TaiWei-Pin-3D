@@ -1,7 +1,5 @@
 #################################################################
-# This is the config file for power grid generation. Variables in
-# this files are used by pdn_flow.tcl available in the Flows/util
-# directory.
+# Power grid configuration for the Nangate45 platform.
 #################################################################
 # minCh:    If channel width is less than minCh it will be filled 
 #           with hard blockages.

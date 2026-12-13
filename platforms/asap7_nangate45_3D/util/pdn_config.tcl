@@ -141,7 +141,8 @@ puts "INFO: \[pdn_3d_stacked\] === Part 2: TOP tier PDN (TOP_VDD / TOP_VSS) ==="
 # 1) Rebuild rows for upper site (hetero requires this)
 if {[info exists ::env(UPPER_SITE)]} {
   puts "INFO: \[pdn_3d_stacked\] Rebuilding rows for upper tier site = $::env(UPPER_SITE)"
-  rebuild_rows_for_site $::env(UPPER_SITE)
+  cds::log_cmd rebuild_rows_for_site $::env(UPPER_SITE) upper
+  pmu::reset_tier_halos upper
 } else {
   puts "WARN: \[pdn_3d_stacked\] UPPER_SITE is not set; skip upper row rebuild."
 }

@@ -1,6 +1,6 @@
 # True-3D CTS dirty-only tier legalization.
 #
-# Run once with the owner CORE view and once with the receive CORE view.  All
+# Load full LEFs; expose the owner or receive CORE view in memory. All
 # clean instances and the inactive tier are FIRM; only the active tier's CTS
 # geometry mutations are released to OpenDP.  The receive pass publishes the
 # canonical 4_cts handoff.
@@ -47,73 +47,78 @@ if {$block eq "" || $block eq "NULL"} {
 }
 
 source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/tier_view.tcl
 set site_env [expr {$active_tier eq "upper" ? "UPPER_SITE" : "BOTTOM_SITE"}]
 if {![info exists ::env($site_env)] || $::env($site_env) eq ""} {
   error "3DCTS tier finalizer requires $site_env for $active_tier-tier legalization"
 }
 set active_site $::env($site_env)
-or_rebuild_rows_for_site $active_site $active_tier
-puts "CTS3D_ROW_REBUILD tier=$active_tier site=$active_site"
+pin3d_with_tier_view $active_tier {
+  # Row rebuilding owns this pass's temporary halos, including empty tiers.
+  or_rebuild_rows_for_site $active_site $active_tier
+  puts "CTS3D_ROW_REBUILD tier=$active_tier site=$active_site"
 
-unset -nocomplain ::cts3d_dirty_tier ::cts3d_dirty_count ::cts3d_dirty_cells
-source $dirty_file
-foreach variable {cts3d_dirty_tier cts3d_dirty_count cts3d_dirty_cells} {
-  if {![info exists ::$variable]} {
-    error "3DCTS dirty-list file did not define ::$variable: $dirty_file"
+  unset -nocomplain ::cts3d_dirty_tier ::cts3d_dirty_count ::cts3d_dirty_cells
+  source $dirty_file
+  foreach variable {cts3d_dirty_tier cts3d_dirty_count cts3d_dirty_cells} {
+    if {![info exists ::$variable]} {
+      error "3DCTS dirty-list file did not define ::$variable: $dirty_file"
+    }
+  }
+  if {$::cts3d_dirty_tier ne $active_tier} {
+    error "3DCTS dirty-list tier '$::cts3d_dirty_tier' does not match active tier '$active_tier'"
+  }
+  if {$::cts3d_dirty_count != [llength $::cts3d_dirty_cells]} {
+    error "3DCTS dirty-list count mismatch for $active_tier"
+  }
+  if {[llength [lsort -unique $::cts3d_dirty_cells]] != [llength $::cts3d_dirty_cells]} {
+    error "3DCTS dirty-list contains duplicate instance names for $active_tier"
+  }
+
+  set prior_status [dict create]
+  foreach inst [$block getInsts] {
+    dict set prior_status [$inst getName] [$inst getPlacementStatus]
+    $inst setPlacementStatus FIRM
+  }
+
+  set released 0
+  foreach name $::cts3d_dirty_cells {
+    set inst [$block findInst $name]
+    if {$inst eq "" || $inst eq "NULL"} {
+      error "3DCTS dirty instance is absent from current DEF: $name"
+    }
+    set master [$inst getMaster]
+    set master_name [$master getName]
+    if {![string match "*_${active_tier}" $master_name]} {
+      error "3DCTS dirty instance $name uses master $master_name, not tier $active_tier"
+    }
+    if {[$master getType] ne "CORE"} {
+      error "3DCTS dirty instance $name is not CORE in the $active_tier view: $master_name type=[$master getType]"
+    }
+    $inst setPlacementStatus PLACED
+    incr released
+  }
+  if {$released != $::cts3d_dirty_count} {
+    error "3DCTS released $released cells but expected $::cts3d_dirty_count for $active_tier"
+  }
+
+  puts "CTS3D_LEGALIZE_BEGIN tier=$active_tier requested=$::cts3d_dirty_count released=$released"
+  if {$released > 0} {
+    if {[catch {detailed_placement} placement_error]} {
+      error "3DCTS detailed placement failed for $active_tier: $placement_error"
+    }
+  }
+
+  foreach inst [$block getInsts] {
+    set name [$inst getName]
+    if {![dict exists $prior_status $name]} {
+      error "3DCTS tier finalizer observed unexpected new instance: $name"
+    }
+    $inst setPlacementStatus [dict get $prior_status $name]
   }
 }
-if {$::cts3d_dirty_tier ne $active_tier} {
-  error "3DCTS dirty-list tier '$::cts3d_dirty_tier' does not match active tier '$active_tier'"
-}
-if {$::cts3d_dirty_count != [llength $::cts3d_dirty_cells]} {
-  error "3DCTS dirty-list count mismatch for $active_tier"
-}
-if {[llength [lsort -unique $::cts3d_dirty_cells]] != [llength $::cts3d_dirty_cells]} {
-  error "3DCTS dirty-list contains duplicate instance names for $active_tier"
-}
 
-set prior_status [dict create]
-foreach inst [$block getInsts] {
-  dict set prior_status [$inst getName] [$inst getPlacementStatus]
-  $inst setPlacementStatus FIRM
-}
-
-set released 0
-foreach name $::cts3d_dirty_cells {
-  set inst [$block findInst $name]
-  if {$inst eq "" || $inst eq "NULL"} {
-    error "3DCTS dirty instance is absent from current DEF: $name"
-  }
-  set master [$inst getMaster]
-  set master_name [$master getName]
-  if {![string match "*_${active_tier}" $master_name]} {
-    error "3DCTS dirty instance $name uses master $master_name, not tier $active_tier"
-  }
-  if {[$master getType] ne "CORE"} {
-    error "3DCTS dirty instance $name is not CORE in the $active_tier view: $master_name type=[$master getType]"
-  }
-  $inst setPlacementStatus PLACED
-  incr released
-}
-if {$released != $::cts3d_dirty_count} {
-  error "3DCTS released $released cells but expected $::cts3d_dirty_count for $active_tier"
-}
-
-puts "CTS3D_LEGALIZE_BEGIN tier=$active_tier requested=$::cts3d_dirty_count released=$released"
-if {$released > 0} {
-  if {[catch {detailed_placement} placement_error]} {
-    error "3DCTS detailed placement failed for $active_tier: $placement_error"
-  }
-}
-
-foreach inst [$block getInsts] {
-  set name [$inst getName]
-  if {![dict exists $prior_status $name]} {
-    error "3DCTS tier finalizer observed unexpected new instance: $name"
-  }
-  $inst setPlacementStatus [dict get $prior_status $name]
-}
-
+pin3d_clear_macro_halos
 file mkdir [file dirname $output_def]
 write_def $output_def
 if {![file isfile $output_def] || [file size $output_def] == 0} {

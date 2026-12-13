@@ -3,18 +3,11 @@
 # granting permission to share our research to help promote and foster the next
 # generation of innovators.
 # ==========================================
-# tier_cell_policy.tcl — Upper/Bottom “do-not-use + filler/tap” policy
-# Depends on environment variables (all optional, will try to auto-fallback if empty):
-#   DONT_USE_CELLS_UPPER
-#   DONT_USE_CELLS_BOTTOM
-#   FILL_CELLS_UPPER
-#   FILL_CELLS_BOTTOM
-#   TAPCELL_UPPER   (optional; explicitly specify for addWellTap/by layer)
-#   TAPCELL_BOTTOM
-# Usage:
-#   source $::env(CADENCE_SCRIPTS_DIR)/tier_cell_policy.tcl
-#   apply_tier_policy upper   (or bottom)
+# tier_cell_policy.tcl | Configure the active tier's libraries and net mask.
+# apply_tier_policy selects PLACE_SITE, tie cells and supplies. Each physical
+# stage explicitly rebuilds rows and resets halos after choosing its tier.
 # ==========================================
+source [file join [file dirname [info script]] .. util tier_options.tcl]
 source $::env(CADENCE_SCRIPTS_DIR)/place_macro_util.tcl
 source $::env(CADENCE_SCRIPTS_DIR)/tier_classification.tcl
 
@@ -35,14 +28,14 @@ proc _env_or {envname default} {
 # Compatible set_dont_use (recognized by Innovus/Encounter/Genus)
 proc _set_dont_use {cells {flag true}} {
   foreach c $cells {
-    catch { set_dont_use $c $flag }
-    # Some versions don't accept the boolean second argument, so fallback to single-argument syntax (sets to true)
-    if {$flag} { catch { set_dont_use $c } }
+    if {[catch {set_dont_use $c $flag} message]} {
+      if {!$flag} { error $message }
+      set_dont_use $c
+    }
     puts "set_dont_use $c"
   }
 }
 
-# Expand wildcard names into lib cell objects/names, as robustly as possible
 # Expand wildcard names into lib cell objects/names, robustly for Common UI
 proc _expand_libcells {patterns} {
   set out {}
@@ -65,135 +58,85 @@ proc _expand_libcells {patterns} {
   return [lsort -unique $out]
 }
 
-# Optional: Restrict optimization to an "allowlist" (stronger than just don't_use)
-# After passing an allow list, it will apply dont_use to "all_cells - allow_list"; disabled by default.
-proc _enforce_allowlist {allow_patterns} {
-  if {![llength $allow_patterns]} { return }
-  set allow  [_expand_libcells $allow_patterns]
-  # Get the full set (all standard cells)
-  set all ""
-  catch { set all [get_lib_cells *] }
-  if {$all eq ""} { return }
-  # Calculate the difference
-  array set mark {}
-  foreach a $allow { set mark($a) 1 }
-  set ban {}
-  foreach a $all { if {![info exists mark($a)]} { lappend ban $a } }
-  _set_dont_use $ban true
+# PDN parks fixed macros until cutRow has finished on the other tier.
+proc cds_hide_pdn_tier {tier} {
+  # A runtime class change alone leaves fixed blocks in cutRow's way.
+  # Keep their coordinates in DBU and check them when restoring the view.
+  set fixed_macros {}
+  foreach inst [pmu::get_tier_macro_insts $tier] {
+    if {[dbGet $inst.pStatus] eq "fixed"} {
+      dict set fixed_macros $inst [list [dbGet -d $inst.pt] [dbGet $inst.orient]]
+    }
+  }
+  try {
+    foreach inst [dict keys $fixed_macros] { dbSet $inst.pStatus unplaced }
+    set classes [cds_cover_tier_masters $tier]
+  } on error {message options} {
+    foreach inst [dict keys $fixed_macros] { dbSet $inst.pStatus fixed }
+    return -options $options $message
+  }
+  return [dict create classes $classes macros $fixed_macros]
 }
 
-proc box_flat4 {box} {
-  if {[llength $box] == 1} { set box [lindex $box 0] }
-  if {[llength $box] == 2 && [llength [lindex $box 0]] == 2} {
-    set ll [lindex $box 0]; set ur [lindex $box 1]
-    return [list [lindex $ll 0] [lindex $ll 1] [lindex $ur 0] [lindex $ur 1]]
+# Innovus derives baseClass from subClass. Preserve each original subclass,
+# including block, tie and filler variants, across PDN and placement passes.
+proc cds_cover_tier_masters {tier} {
+  set originals {}
+  foreach master [dbGet -e -p head.libCells.name "*_$tier"] {
+    set class [dbGet $master.subClass]
+    if {$class ne "cover"} {
+      dict lappend originals $class $master
+    }
   }
+  try {
+    dict for {class masters} $originals {
+      dbSet $masters.subClass cover
+      if {[lsort -unique [dbGet $masters.subClass]] ne "cover"} {
+        error "Cannot switch $tier masters from $class to COVER"
+      }
+    }
+  } on error {message options} {
+    cds_restore_tier_masters $originals
+    return -options $options $message
+  }
+  puts "INFO(CDS): COVER tier=$tier original classes=[dict keys $originals]"
+  return $originals
+}
+
+proc cds_restore_tier_masters {originals} {
+  dict for {class masters} $originals {
+    dbSet $masters.subClass $class
+    if {[lsort -unique [dbGet $masters.subClass]] ne [list $class]} {
+      error "Cannot restore masters to $class"
+    }
+  }
+}
+
+proc cds_restore_pdn_tier {saved_view} {
+  cds_restore_tier_masters [dict get $saved_view classes]
+  dict for {inst geometry} [dict get $saved_view macros] {
+    dbSet $inst.pStatus fixed
+    if {[dbGet $inst.pStatus] ne "fixed" ||
+        [list [dbGet -d $inst.pt] [dbGet $inst.orient]] ne $geometry} {
+      error "PDN changed fixed macro [dbGet $inst.name]"
+    }
+  }
+}
+
+# Rebuild from the unchanged die, never from the previous tier's snapped
+# core. Upper and bottom sites can have different widths and row heights.
+proc rebuild_rows_for_site {site_name tier {core_margin ""}} {
+  if {$site_name eq ""} { error "Missing placement site for $tier" }
+  if {$core_margin eq ""} { set core_margin [_get CORE_MARGIN 0] }
+  set die [lindex [dbGet -d top.fPlan.box] 0]
+  set box [cds::row_box $site_name $die $core_margin]
+  cds::log_cmd deleteRow -all
+  cds::log_cmd createRow -noCheck -site $site_name -area $box
   return $box
 }
 
-proc rebuild_rows_for_site {site_name tier {core_margin 0}} {
-  # 1. Basic validation
-  if {$site_name eq ""} {
-    puts "ERROR(INV): rebuild_rows_for_site: empty site_name."
-    return
-  }
-
-  # 2. Retrieve DieBox
-  set die_bbox [get_db current_design .bbox]
-  
-  # --- ROBUSTNESS FIX ---
-  # If die_bbox is nested like {{0.0 0.0 11.4 11.2}}, llength will be 1.
-  # If die_bbox is flat like {0.0 0.0 11.4 11.2}, llength will be 4.
-  # We peel off the outer layer if it is nested.
-  set die_bbox [lindex $die_bbox 0]
-  set core_margin $::env(CORE_MARGIN)
-  # Now die_bbox is guaranteed to be flat: {0.0 0.0 11.4 11.2}
-  lassign $die_bbox die_x1 die_y1 die_x2 die_y2
-
-  # 3. Calculate new area with margin applied
-  set new_x1 [expr $die_x1 + $core_margin]
-  set new_y1 [expr $die_y1 + $core_margin]
-  set new_x2 [expr $die_x2 - $core_margin]
-  set new_y2 [expr $die_y2 - $core_margin]
-
-  # Sanity check
-  if {$new_x1 >= $new_x2 || $new_y1 >= $new_y2} {
-    puts "ERROR(INV): CORE_MARGIN ($core_margin) is too large for the current DieBox {$die_bbox}."
-    return
-  }
-
-  puts "INFO(INV): Rebuilding rows for site '$site_name'"
-  puts "INFO(INV): Row Area: {$new_x1 $new_y1 $new_x2 $new_y2}"
-
-  # 4. Delete and Re-create
-  deleteRow -all
-  createRow -site $site_name -area [list $new_x1 $new_y1 $new_x2 $new_y2]
-  deleteHaloFromBlock -allBlock
-  lassign [pmu::_get_halos $tier] halo_x halo_y
-  puts "INFO(INV): Reapply macro halo for tier '$tier' halo_x=$halo_x halo_y=$halo_y"
-  foreach cell [pmu::get_tier_macro_cells $tier] {
-    addHaloToBlock -cell $cell $halo_x $halo_y $halo_x $halo_y 
-  }
-}
-
-# proc rebuild_rows_for_site {site_name tier {core_margin 0}} {
-#   # 1. Basic validation
-#   if {$site_name eq ""} {
-#     puts "ERROR(INV): rebuild_rows_for_site: empty site_name."
-#     return
-#   }
-
-#   # 2. Retrieve DieBox
-#   set die_box_size [dbGet top.fPlan.box_size]
-#   set die_box_size [lindex $die_box_size 0]
-#   set core_margin $::env(CORE_MARGIN)
-#   # Now die_box_size is guaranteed to be flat
-#   lassign $die_box_size die_w die_h
-
-#   floorPlan -adjustToSite -siteOnly $site_name -d $die_w $die_h $core_margin $core_margin $core_margin $core_margin
-#   deleteHaloFromBlock -allBlock
-#   lassign [pmu::_get_halos $tier] halo_x halo_y
-#   puts "INFO(INV): Reapply macro halo for tier '$tier' halo_x=$halo_x halo_y=$halo_y"
-#   foreach cell [pmu::get_tier_macro_cells $tier] {
-#     addHaloToBlock -cell $cell $halo_x $halo_y $halo_x $halo_y 
-#   }
-# }
-
-# Set placement status for tier-specific standard-cell COVER instances only.
-# Rule:
-#   - master name matches "*_upper" or "*_bottom"
-#   - master has a valid site
-#   - master subclass contains COVER
-#   - instance is not macro-like (block/ring or site-less cover macro)
-proc set_tier_placement_status {tier status} {
-  set tier [string tolower $tier]
-  set status [string tolower $status]
-  if {$status eq "unfix"} {
-    set status "placed"
-  }
-
-  set pattern "*_${tier}"
-  set target_insts {}
-  set skipped_macros 0
-  
-  foreach inst [dbGet -p2 top.insts.cell.name $pattern] {
-    if {[pmu::is_macro_like_inst $inst]} {
-      incr skipped_macros
-      continue
-    }
-    set site_name [dbGet $inst.cell.site.name]
-    if {$site_name ne "" && $site_name ne "0x0" && [regexp {cover} [string tolower [dbGet $inst.cell.subClass]]]} {
-      lappend target_insts $inst
-    }
-  }
-  if {[llength $target_insts]} {
-    dbSet $target_insts.pStatus $status
-  }
-  puts "INFO: Set [llength $target_insts] ${tier}-tier std COVER instances to '$status' (skipped ${skipped_macros} macro-like instances)."
-}
-
 # ------------------------------------------------------------
-# Helper: lock instances by master/ref suffix, optionally lock their nets
+# Lock instances by master suffix. Net restrictions are handled separately.
 #   suffix: "*_upper" or "*_bottom"
 # ------------------------------------------------------------
 proc set_dont_touch_by_ref_suffix {suffix args} {
@@ -208,28 +151,13 @@ proc set_dont_touch_by_ref_suffix {suffix args} {
     set opt($k) $v
   }
 
-  # 1) Find instances whose master/ref name matches suffix (master name is top.insts.cell.name)
-  set inst_db {}
-  catch { set inst_db [dbGet -p2 top.insts.cell.name $suffix] }
-  if {$inst_db eq "" || [llength $inst_db] == 0} {
-    if {!$opt(-quiet)} { puts "INFO: dont_touch: no instances match ref suffix '$suffix'." }
-    return
+  set inst_db [dbGet -e -p2 top.insts.cell.name $suffix]
+  if {![llength $inst_db]} { return }
+  # Use DB pointers so bracketed and escaped instance names remain literal.
+  dbSet $inst_db.dontTouch true
+  if {!$opt(-quiet)} {
+    puts "INFO: dont_touch: locked [llength $inst_db] cells (ref suffix '$suffix')."
   }
-
-  # Convert to instance names -> get_cells collection
-  set inst_names [dbGet $inst_db.name]
-  if {$inst_names eq "" || [llength $inst_names] == 0} {
-    if {!$opt(-quiet)} { puts "INFO: dont_touch: matched '$suffix' but cannot resolve instance names." }
-    return
-  }
-
-  set cells [get_cells $inst_names]
-
-  # 2) Dont touch cells (handle version differences)
-  if {[catch {set_dont_touch $cells true} _e]} {
-    catch {set_dont_touch $cells}
-  }
-  if {!$opt(-quiet)} { puts "INFO: dont_touch: locked [llength $inst_names] cells (ref suffix '$suffix')." }
 }
 
 # ------------------------------------------------------------
@@ -274,9 +202,7 @@ proc _net_optimization_class {net_ptr} {
 
 proc _net_class_is_unlocked {allow_net klass} {
   switch -- $allow_net {
-    all {
-      return [expr {$klass ne "unknown"}]
-    }
+    all { return 1 }
     upper_only {
       return [expr {$klass eq "upper_only" || $klass eq "mixed"}]
     }
@@ -296,37 +222,32 @@ proc _lock_state_name {lock_net} {
   return "unlocked"
 }
 
-proc _set_net_dont_touch_flag {net_name flag quiet} {
-  set net_obj [get_nets $net_name]
-  if {$net_obj eq ""} {
-    if {!$quiet} {
-      puts "WARN: cannot resolve net object for $net_name"
-    }
-    return 0
+# Use Innovus DB objects for both operations. Bus names are Tcl patterns
+# and optDesign may change the name of a surviving net.
+proc _set_tier_net_lock {net flag} {
+  dbSet $net.dontTouch $flag
+  if {bool([dbGet $net.dontTouch]) != bool($flag)} {
+    error "Failed to set dontTouch=$flag on [dbGet $net.name]"
   }
+}
 
-  if {$flag} {
-    if {[catch {set_dont_touch $net_obj true} err]} {
-      if {[catch {set_dont_touch $net_obj} err2]} {
-        if {!$quiet} {
-          puts "WARN: failed to lock net $net_name : $err / $err2"
-        }
-        return 0
-      }
+# Only restore locks acquired by this pass. Do not dereference an object
+# removed during optimization or resolve its old name to a replacement net.
+proc _release_tier_net_locks {locks} {
+  if {![llength $locks]} { return }
+  set live {}
+  foreach net [dbGet -e top.nets] { dict set live $net 1 }
+  set removed 0
+  set failures {}
+  foreach net $locks {
+    if {![dict exists $live $net]} {
+      incr removed
+      continue
     }
-  } else {
-    if {[catch {set_dont_touch $net_obj false} err]} {
-      if {[catch {remove_attribute $net_obj dont_touch} err2]} {
-        if {[catch {reset_attribute $net_obj dont_touch} err3]} {
-          if {!$quiet} {
-            puts "WARN: failed to unlock net $net_name : $err / $err2 / $err3"
-          }
-          return 0
-        }
-      }
-    }
+    if {[catch {_set_tier_net_lock $net false} msg]} { lappend failures $msg }
   }
-  return 1
+  if {$removed} { puts "INFO(CDS): Temporary net objects removed during optimization: $removed" }
+  if {[llength $failures]} { error "Cannot release placement locks: $failures" }
 }
 
 proc _apply_net_class_optimization_mask {active_class quiet} {
@@ -342,6 +263,7 @@ proc _apply_net_class_optimization_mask {active_class quiet} {
   }
   set ignore_cnt 0
   set fail_cnt 0
+  set added_locks {}
 
   foreach n [dbGet -e top.nets] {
     if {[dbGet $n.isPwrOrGnd]} {
@@ -354,13 +276,20 @@ proc _apply_net_class_optimization_mask {active_class quiet} {
       continue
     }
 
-    set net_name [dbGet $n.name]
     set unlock_net [_net_class_is_unlocked $active_class $klass]
     set lock_net [expr {!$unlock_net}]
 
-    if {![_set_net_dont_touch_flag $net_name $lock_net $quiet]} {
-      incr fail_cnt
-      continue
+    # Preserve incoming constraints. Only these new locks may be released
+    # when the next tier runs in this same database.
+    if {[dbGet $n.dontTouch] in {true 1}} {
+      set lock_net 1
+    } elseif {$lock_net} {
+      if {[catch {_set_tier_net_lock $n true} msg]} {
+        if {!$quiet} { puts "WARN(CDS): $msg" }
+        incr fail_cnt
+        continue
+      }
+      lappend added_locks $n
     }
 
     set state_name [_lock_state_name $lock_net]
@@ -376,134 +305,11 @@ proc _apply_net_class_optimization_mask {active_class quiet} {
     puts "INFO:   unknown unlocked=$stats(unknown_unlocked) locked=$stats(unknown_locked)"
     puts "INFO:   ignored=$ignore_cnt failures=$fail_cnt"
   }
-}
-
-proc _normalize_allow_net_class {raw_class} {
-  set key [string tolower [string trim $raw_class]]
-  switch -- $key {
-    "" -
-    "all" -
-    "none" -
-    "off" -
-    "disabled" {
-      return "all"
-    }
-    "upper" -
-    "upper-only" -
-    "upper_only" {
-      return "upper_only"
-    }
-    "bottom" -
-    "bottom-only" -
-    "bottom_only" {
-      return "bottom_only"
-    }
-    default {
-      error "Unknown allow_net '$raw_class'. Use upper-only / bottom-only / all."
-    }
+  if {$fail_cnt} {
+    _release_tier_net_locks $added_locks
+    error "Could not protect $fail_cnt nets for $active_class"
   }
-}
-
-proc _pin3d_flow_switch_mode {env_name default_mode} {
-  set raw_value $default_mode
-  if {[info exists ::env($env_name)] && $::env($env_name) ne ""} {
-    set raw_value $::env($env_name)
-  }
-
-  set key [string tolower [string trim $raw_value]]
-  switch -- $key {
-    "" -
-    "1" -
-    "on" -
-    "true" -
-    "yes" -
-    "enabled" {
-      return "on"
-    }
-    "0" -
-    "off" -
-    "false" -
-    "no" -
-    "disabled" {
-      return "off"
-    }
-    default {
-      error "Unknown ${env_name} value '$raw_value'. Use on/off."
-    }
-  }
-}
-
-proc pin3d_allow_net_flow_mode {} {
-  return [_pin3d_flow_switch_mode "PIN3D_ALLOW_NET_FLOW" "on"]
-}
-
-proc pin3d_allow_net_flow_enabled {} {
-  expr {[pin3d_allow_net_flow_mode] eq "on"}
-}
-
-proc pin3d_split_net_flow_mode {} {
-  return [_pin3d_flow_switch_mode "PIN3D_SPLIT_NET_FLOW" "on"]
-}
-
-proc pin3d_split_net_flow_enabled {} {
-  expr {[pin3d_split_net_flow_mode] eq "on"}
-}
-
-proc _format_allow_net_class {allow_net} {
-  switch -- $allow_net {
-    "upper_only" {
-      return "upper-only"
-    }
-    "bottom_only" {
-      return "bottom-only"
-    }
-    default {
-      return "all"
-    }
-  }
-}
-
-proc _requested_allow_net_class {quiet} {
-  return [_requested_allow_net_class_with_default "all" $quiet]
-}
-
-proc _requested_allow_net_class_with_default {default_class quiet} {
-  set raw_class ""
-  if {[info exists ::env(TIER_ALLOW_NET)]} {
-    set raw_class $::env(TIER_ALLOW_NET)
-  } elseif {[info exists ::env(ALLOW_NET)]} {
-    set raw_class $::env(ALLOW_NET)
-  } else {
-    set raw_class $default_class
-  }
-
-  set active_class [_normalize_allow_net_class $raw_class]
-  if {!$quiet} {
-    puts "INFO: Requested allow_net '$raw_class' -> $active_class"
-  }
-  return $active_class
-}
-
-proc _effective_allow_net_class {requested_class {quiet 0}} {
-  set requested_class [_normalize_allow_net_class $requested_class]
-  if {![pin3d_allow_net_flow_enabled]} {
-    if {!$quiet} {
-      puts "INFO: PIN3D_ALLOW_NET_FLOW=off -> force allow_net all"
-    }
-    return "all"
-  }
-  return $requested_class
-}
-
-proc _report_allow_net_resolution {stage_label requested_class effective_class} {
-  puts "INFO: ${stage_label} PIN3D_ALLOW_NET_FLOW=[pin3d_allow_net_flow_mode] requested_allow_net=[_format_allow_net_class $requested_class] effective_allow_net=[_format_allow_net_class $effective_class]"
-}
-
-proc _allow_net_stage_tag {allow_net} {
-  if {$allow_net eq "all"} {
-    return ""
-  }
-  return ".[_format_allow_net_class $allow_net]"
+  return $added_locks
 }
 
 # ------------------------------------------------------------
@@ -516,7 +322,7 @@ proc _allow_net_stage_tag {allow_net} {
 #   Behavior:
 #     upper-only  -> unlock upper_only + mixed, lock bottom_only + unknown
 #     bottom-only -> unlock bottom_only + mixed, lock upper_only + unknown
-#     all         -> unlock upper_only + bottom_only + mixed, lock unknown
+#     all         -> leave the current net constraints untouched
 # ------------------------------------------------------------
 proc apply_tier_policy {tier args} {
   set tier [string tolower $tier]
@@ -545,8 +351,6 @@ proc apply_tier_policy {tier args} {
   set DNU_BOT  [_as_list DNU_FOR_BOTTOM]
   set FILL_UP  [_as_list FILL_CELLS_UPPER]
   set FILL_BOT [_as_list FILL_CELLS_BOTTOM]
-  set TAP_UP   [_as_list TAPCELL_UPPER]
-  set TAP_BOT  [_as_list TAPCELL_BOTTOM]
 
   if {$tier eq "upper"} {
     if {$opt(-fixlib)} {
@@ -598,9 +402,7 @@ proc apply_tier_policy {tier args} {
     if {!$opt(-quiet)} {
       puts "INFO: Apply allow_net=[_format_allow_net_class $allow_net] for tier=$tier"
     }
-    _apply_net_class_optimization_mask $allow_net $opt(-quiet)
+    return [_apply_net_class_optimization_mask $allow_net $opt(-quiet)]
   }
-
-  puts "Rebuild Row for $tier"
-  rebuild_rows_for_site $::env(PLACE_SITE) $tier
+  return {}
 }

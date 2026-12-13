@@ -303,13 +303,11 @@ def _run_openroad_eval_on_cds_case(
     repo_root: Path, tech: str, case: str, flow_variant: str
 ) -> None:
     def_path = repo_root / "results" / tech / case / flow_variant / "5_route.def"
-    summary_path = repo_root / "logs" / tech / case / flow_variant / "final_summary.txt"
     if not def_path.exists():
         raise FileNotFoundError(f"missing Cadence route DEF for OpenROAD eval: {def_path}")
 
     original_def = def_path.read_text(encoding="utf-8")
     sanitized_def, virtual_count = _sanitize_cadence_def_text(original_def)
-    original_summary = summary_path.read_text(encoding="utf-8") if summary_path.exists() else None
 
     try:
         if virtual_count:
@@ -328,8 +326,6 @@ def _run_openroad_eval_on_cds_case(
     finally:
         if virtual_count:
             def_path.write_text(original_def, encoding="utf-8")
-        if original_summary is not None:
-            summary_path.write_text(original_summary, encoding="utf-8")
 
 
 def _run_openroad_eval_on_cds(

@@ -5,19 +5,6 @@
 # following 3d_detailed_placement command remains the only DP implementation
 # in this variant.
 
-proc 3d_dp_repair_env_flag {name default_value} {
-  if {![info exists ::env($name)] || $::env($name) eq ""} {
-    return $default_value
-  }
-
-  set value [string tolower [string trim $::env($name)]]
-  switch -- $value {
-    1 - on - true - yes - enabled { return 1 }
-    0 - off - false - no - disabled { return 0 }
-    default { return $default_value }
-  }
-}
-
 proc 3d_dp_repair_tie_fanout {cell_env} {
   if {![info exists ::env($cell_env)] || [llength $::env($cell_env)] < 2} {
     error "3d_dp: $cell_env must contain {cell pin} for tier repair"
@@ -31,19 +18,7 @@ proc 3d_dp_repair_tie_fanout {cell_env} {
   }
 
   set lib_name [get_name [get_property $lib_cell library]]
-  repair_tie_fanout -separation 5 "$lib_name/$cell_name/$pin_name"
-}
-
-proc 3d_dp_reset_tier_library_mask {} {
-  # Baseline upper and bottom repair run in separate OpenROAD processes.  This
-  # adapter runs both in one database, so clear the previous tier's dont_use
-  # mask before apply_tier_policy installs the next one.
-  set tier_cells [concat \
-    [_expand_libcells [_as_list DNU_FOR_UPPER]] \
-    [_expand_libcells [_as_list DNU_FOR_BOTTOM]]]
-  foreach cell [lsort -unique $tier_cells] {
-    unset_dont_use $cell
-  }
+  log_cmd repair_tie_fanout -separation 5 "$lib_name/$cell_name/$pin_name"
 }
 
 proc 3d_dp_repair_master_tier {db_inst} {
@@ -229,17 +204,19 @@ proc 3d_dp_assert_repair_tier_ownership {active_tier before_tiers guard} {
   puts "INFO(3D_DP): $active_tier repair tier ownership PASS: existing=[dict size $before_tiers] removed=$removed new=$new_count"
 }
 
-proc 3d_dp_run_tier_repair {tier} {
+proc 3d_dp_run_tier_repair {tier skip_timing skip_ties} {
   set inactive_tier [3d_dp_other_tier $tier]
   set before_tiers [3d_dp_capture_instance_tiers]
   set guard [3d_dp_guard_inactive_tier $inactive_tier]
 
   try {
-    3d_dp_reset_tier_library_mask
-    apply_tier_policy $tier -fixlib 1 -allow_net "$tier-only"
+    set allow_net [pin3d_resolve_allow_net $tier]
+    pin3d_with_tier_view $tier {
+      log_cmd apply_tier_policy $tier -fixlib 1 -allow_net $allow_net -rebuild_rows 1
+    }
     estimate_parasitics -placement
 
-    if {[3d_dp_repair_env_flag OPENROAD_OPT_LG_ENABLE_REPAIR_DESIGN 1]} {
+    if {!$skip_timing} {
       # A hold repair may need to rewire loads in both tiers.  That operation
       # is incompatible with the inactive-tier ownership guard used by this
       # combined-database adapter.  Restrict compatibility repair to setup;
@@ -250,7 +227,7 @@ proc 3d_dp_run_tier_repair {tier} {
       puts "INFO(3D_DP): skip $tier tier timing repair"
     }
 
-    if {[3d_dp_repair_env_flag OPENROAD_OPT_LG_ENABLE_TIE_FANOUT 1]} {
+    if {!$skip_ties} {
       puts "INFO(3D_DP): running $tier tier tie-fanout repair"
       3d_dp_repair_tie_fanout TIELO_CELL_AND_PORT
       3d_dp_repair_tie_fanout TIEHI_CELL_AND_PORT
@@ -262,9 +239,4 @@ proc 3d_dp_run_tier_repair {tier} {
   } finally {
     3d_dp_restore_inactive_tier_guard $guard
   }
-}
-
-proc 3d_dp_run_compat_repairs {} {
-  3d_dp_run_tier_repair upper
-  3d_dp_run_tier_repair bottom
 }

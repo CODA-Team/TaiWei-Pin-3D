@@ -26,7 +26,6 @@ Useful environment variables:
   NUM_CORES=16                 Passed through to the OpenROAD launcher
   OUTER_ITERATIONS=1           Passed through to the OpenROAD launcher
   PIN3D_ALLOW_NET_FLOW=on      Passed through to the OpenROAD launcher
-  PIN3D_SPLIT_NET_FLOW=on      Passed through to the OpenROAD launcher
 EOF
   exit 1
 }
@@ -53,7 +52,6 @@ BASELINE_VARIANT="${BASELINE_VARIANT:-openroad}"
 NUM_CORES="${NUM_CORES:-16}"
 OUTER_ITERATIONS="${OUTER_ITERATIONS:-1}"
 PIN3D_ALLOW_NET_FLOW="${PIN3D_ALLOW_NET_FLOW:-on}"
-PIN3D_SPLIT_NET_FLOW="${PIN3D_SPLIT_NET_FLOW:-on}"
 
 # Regression is intended to be a clean end-to-end check before push.
 export FLOW_VARIANT
@@ -61,7 +59,6 @@ export USE_FLOW="openroad"
 export NUM_CORES
 export OUTER_ITERATIONS
 export PIN3D_ALLOW_NET_FLOW
-export PIN3D_SPLIT_NET_FLOW
 export SKIP_2D_PART=0
 unset REUSE_2DPART_FROM_VARIANT || true
 unset START_FROM || true
@@ -72,15 +69,11 @@ SUMMARY_TSV="${RUN_ROOT}/summary.tsv"
 SUMMARY_TXT="${RUN_ROOT}/summary.txt"
 mkdir -p "${RUN_ROOT}"
 
+# OpenROAD writes plain WNS and TNS labels in the design's time unit.
 extract_metric() {
-  local file="$1"
-  local pattern="$2"
-  local value=""
-  if [[ ! -f "${file}" ]]; then
-    return 0
-  fi
-  value="$(rg -m1 "${pattern}" "${file}" 2>/dev/null | awk '{print $NF}' || true)"
-  printf '%s\n' "${value}"
+  local file="$1" label="$2"
+  [[ -f "$file" ]] || return 0
+  awk -v label="$label" 'NF == 2 && $1 == label {print $2; exit}' "$file"
 }
 
 timing_delta() {
@@ -175,7 +168,6 @@ mapfile -t TASKS < <(build_task_list "${MODE}")
   echo "[regression] num_cores=${NUM_CORES}"
   echo "[regression] outer_iterations=${OUTER_ITERATIONS}"
   echo "[regression] pin3d_allow_net_flow=${PIN3D_ALLOW_NET_FLOW}"
-  echo "[regression] pin3d_split_net_flow=${PIN3D_SPLIT_NET_FLOW}"
   echo "[regression] clean_run=1"
   echo "[regression] task_count=${#TASKS[@]}"
   printf "[regression] tasks:"
@@ -194,8 +186,14 @@ for task in "${TASKS[@]}"; do
   case_name="${task##* }"
   case_index=$((case_index + 1))
   case_log="${RUN_ROOT}/${tech}__${case_name}.log"
-  current_summary="logs/${tech}/${case_name}/${FLOW_VARIANT}/final_summary.txt"
-  baseline_summary="logs/${tech}/${case_name}/${BASELINE_VARIANT}/final_summary.txt"
+  current_summary="logs/${tech}/${case_name}/${FLOW_VARIANT}/openroad_final_summary.txt"
+  baseline_dir="logs/${tech}/${case_name}/${BASELINE_VARIANT}"
+  baseline_summary="$baseline_dir/openroad_final_summary.txt"
+  # A pre-migration baseline may also have been evaluated by Innovus.
+  if [[ ! -e "$baseline_summary" && -f "$baseline_dir/final_summary.txt" ]] &&
+     [[ $(head -n 1 "$baseline_dir/final_summary.txt") == "=== OpenROAD "* ]]; then
+    baseline_summary="$baseline_dir/final_summary.txt"
+  fi
 
   {
     echo
@@ -207,10 +205,10 @@ for task in "${TASKS[@]}"; do
 
   if bash "test/${tech}/${case_name}/ord/run.sh" > >(tee "${case_log}") 2>&1; then
     status="ok"
-    wns="$(extract_metric "${current_summary}" '^WNS \(ns\)')"
-    tns="$(extract_metric "${current_summary}" '^TNS \(ns\)')"
-    baseline_wns="$(extract_metric "${baseline_summary}" '^WNS \(ns\)')"
-    baseline_tns="$(extract_metric "${baseline_summary}" '^TNS \(ns\)')"
+    wns="$(extract_metric "${current_summary}" WNS)"
+    tns="$(extract_metric "${current_summary}" TNS)"
+    baseline_wns="$(extract_metric "${baseline_summary}" WNS)"
+    baseline_tns="$(extract_metric "${baseline_summary}" TNS)"
     delta_wns="$(timing_delta "${wns}" "${baseline_wns}")"
     delta_tns="$(timing_delta "${tns}" "${baseline_tns}")"
     timing_status="$(timing_check "${wns}" "${baseline_wns}" "${tns}" "${baseline_tns}")"
@@ -222,8 +220,8 @@ for task in "${TASKS[@]}"; do
     status="failed"
     wns=""
     tns=""
-    baseline_wns="$(extract_metric "${baseline_summary}" '^WNS \(ns\)')"
-    baseline_tns="$(extract_metric "${baseline_summary}" '^TNS \(ns\)')"
+    baseline_wns="$(extract_metric "${baseline_summary}" WNS)"
+    baseline_tns="$(extract_metric "${baseline_summary}" TNS)"
     delta_wns=""
     delta_tns=""
     timing_status="not_run"

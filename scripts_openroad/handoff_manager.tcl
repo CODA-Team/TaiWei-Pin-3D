@@ -1,8 +1,7 @@
 # ============================================================
 # handoff_manager.tcl
-# Unified OpenROAD handoff registry and read/write helpers.
-# The goal is to keep stage-to-stage DEF/Verilog/SDC management
-# consistent across the 3D flow.
+# Compatibility helpers for mixed-flow placement
+# and native 3D DP. Default OpenROAD stages declare their own files.
 # ============================================================
 
 if {![llength [info commands _get]]} {
@@ -49,78 +48,6 @@ proc handoff_stage_paths {stage {results_dir ""} {objects_dir ""} {log_dir ""}} 
   }
 
   switch -- $stage {
-    floorplan-3d {
-      return [_handoff_stage_dict $stage "ord-3d-floorplan" $results_dir $objects_dir $log_dir [dict create \
-        v_in [file join $results_dir "${::env(DESIGN_NAME)}_3D.fp.v"] \
-        sdc_in [file join $results_dir "1_synth.sdc"] \
-        def_out [file join $results_dir "2_3_floorplan_3d.def"] \
-        v_out [file join $results_dir "2_3_floorplan_3d.v"] \
-        sdc_out [file join $results_dir "1_synth.sdc"] \
-        image_out [file join $log_dir "2_3_floorplan_3d.webp"]]]
-    }
-    io-place {
-      return [_handoff_stage_dict $stage "ord-3d-io" $results_dir $objects_dir $log_dir [dict create \
-        def_in [file join $results_dir "2_3_floorplan_3d.def"] \
-        v_in [file join $results_dir "2_3_floorplan_3d.v"] \
-        sdc_in [file join $results_dir "1_synth.sdc"] \
-        def_out [file join $results_dir "2_4_floorplan_io.def"] \
-        v_out [file join $results_dir "2_4_floorplan_io.v"] \
-        sdc_out [file join $results_dir "1_synth.sdc"] \
-        image_out [file join $log_dir "2_4_floorplan_io.webp"]]]
-    }
-    split-net {
-      return [_handoff_stage_dict $stage "ord-3d-split-net" $results_dir $objects_dir $log_dir [dict create \
-        def_in [file join $results_dir "2_4_floorplan_io.def"] \
-        v_in [file join $results_dir "2_4_floorplan_io.v"] \
-        sdc_in [file join $results_dir "1_synth.sdc"] \
-        def_out [file join $results_dir "2_4_floorplan_io.def"] \
-        v_out [file join $results_dir "2_4_floorplan_io.v"] \
-        sdc_out [file join $results_dir "1_synth.sdc"] \
-        image_out [file join $log_dir "2_4_floorplan_split.webp"] \
-        summary_out [file join $log_dir "split_net.summary.rpt"]]]
-    }
-    macro-upper {
-      return [_handoff_stage_dict $stage "ord-place-macro-upper" $results_dir $objects_dir $log_dir [dict create \
-        def_in [file join $results_dir "2_4_floorplan_io.def"] \
-        v_in [file join $results_dir "2_4_floorplan_io.v"] \
-        sdc_in [file join $results_dir "1_synth.sdc"] \
-        def_out [file join $results_dir "2_5_place_macro_upper.def"] \
-        v_out [file join $results_dir "2_5_place_macro_upper.v"] \
-        sdc_out [file join $results_dir "1_synth.sdc"] \
-        image_out [file join $log_dir "2_5_place_macro_upper.webp"]]]
-    }
-    macro-bottom {
-      return [_handoff_stage_dict $stage "ord-place-macro-bottom" $results_dir $objects_dir $log_dir [dict create \
-        def_in [file join $results_dir "2_5_place_macro_upper.def"] \
-        v_in [file join $results_dir "2_5_place_macro_upper.v"] \
-        sdc_in [file join $results_dir "1_synth.sdc"] \
-        def_out [file join $results_dir "2_5_place_macro_bottom.def"] \
-        v_out [file join $results_dir "2_5_place_macro_bottom.v"] \
-        sdc_out [file join $results_dir "1_synth.sdc"] \
-        image_out [file join $log_dir "2_5_place_macro_bottom.webp"]]]
-    }
-    pdn-bottom {
-      return [_handoff_stage_dict $stage "ord-3d-pdn-only-bottom" $results_dir $objects_dir $log_dir [dict create \
-        def_in [file join $results_dir "2_5_place_macro_bottom.def"] \
-        v_in [file join $results_dir "2_5_place_macro_bottom.v"] \
-        sdc_in [file join $results_dir "1_synth.sdc"] \
-        def_out [file join $results_dir "2_6_floorplan_pdn_bottom.def"] \
-        v_out [file join $results_dir "2_6_floorplan_pdn_bottom.v"] \
-        sdc_out [file join $results_dir "1_synth.sdc"] \
-        image_out [file join $log_dir "2_6_floorplan_pdn_bottom.webp"]]]
-    }
-    pdn-upper {
-      return [_handoff_stage_dict $stage "ord-3d-pdn-only-upper" $results_dir $objects_dir $log_dir [dict create \
-        def_in [file join $results_dir "2_6_floorplan_pdn_bottom.def"] \
-        v_in [file join $results_dir "2_6_floorplan_pdn_bottom.v"] \
-        sdc_in [file join $results_dir "1_synth.sdc"] \
-        def_out [file join $results_dir "2_6_floorplan_pdn.def"] \
-        v_out [file join $results_dir "2_6_floorplan_pdn.v"] \
-        sdc_out [file join $results_dir "2_floorplan.sdc"] \
-        def_aliases [list [file join $results_dir "2_floorplan.def"]] \
-        v_aliases [list [file join $results_dir "2_floorplan.v"]] \
-        image_out [file join $log_dir "2_6_floorplan_pdn_upper.webp"]]]
-    }
     place-init {
       return [_handoff_stage_dict $stage "ord-place-init" $results_dir $objects_dir $log_dir [dict create \
         def_in [file join $results_dir "2_floorplan.def"] \
@@ -171,15 +98,6 @@ proc handoff_stage_paths {stage {results_dir ""} {objects_dir ""} {log_dir ""}} 
         sdc_out [file join $results_dir "2_floorplan.sdc"] \
         image_out [file join $log_dir "3_place_bottom.webp"]]]
     }
-    gp2lg {
-      return [_handoff_stage_dict $stage "ord-gp2lg" $results_dir $objects_dir $log_dir [dict create \
-        def_in [file join $results_dir "${::env(DESIGN_NAME)}_3D.tmp.def"] \
-        v_in [file join $results_dir "${::env(DESIGN_NAME)}_3D.tmp.v"] \
-        sdc_in [file join $results_dir "2_floorplan.sdc"] \
-        def_out [file join $results_dir "${::env(DESIGN_NAME)}_3D.lg.def"] \
-        v_out [file join $results_dir "${::env(DESIGN_NAME)}_3D.lg.v"] \
-        sdc_out [file join $results_dir "2_floorplan.sdc"]]]
-    }
     legalize-upper {
       return [_handoff_stage_dict $stage "ord-legalize-upper" $results_dir $objects_dir $log_dir [dict create \
         def_in [file join $results_dir "${::env(DESIGN_NAME)}_3D.lg.def"] \
@@ -203,68 +121,6 @@ proc handoff_stage_paths {stage {results_dir ""} {objects_dir ""} {log_dir ""}} 
         def_aliases [list [file join $results_dir "3_place.def"]] \
         v_aliases [list [file join $results_dir "3_place.v"]] \
         image_out [file join $log_dir "3_4_lg_bottom.webp"]]]
-    }
-    cts {
-      return [_handoff_stage_dict $stage "ord-cts" $results_dir $objects_dir $log_dir [dict create \
-        def_in [file join $results_dir "3_place.def"] \
-        v_in [file join $results_dir "3_place.v"] \
-        sdc_in [file join $results_dir "3_place.sdc"] \
-        def_out [file join $results_dir "4_0_cts.def"] \
-        v_out [file join $results_dir "4_0_cts.v"] \
-        sdc_out [file join $results_dir "4_0_cts.sdc"] \
-        odb_out [file join $results_dir "4_0_cts.odb"] \
-        image_out [file join $log_dir "4_0_cts.webp"]]]
-    }
-    cts-post {
-      return [_handoff_stage_dict $stage "ord-cts-post" $results_dir $objects_dir $log_dir [dict create \
-        def_in [file join $results_dir "4_0_cts.def"] \
-        v_in [file join $results_dir "4_0_cts.v"] \
-        sdc_in [file join $results_dir "4_0_cts.sdc"] \
-        def_out [file join $results_dir "4_cts.def"] \
-        v_out [file join $results_dir "4_cts.v"] \
-        sdc_out [file join $results_dir "4_cts.sdc"] \
-        odb_out [file join $results_dir "4_cts.odb"] \
-        image_out [file join $log_dir "4_cts_post.webp"]]]
-    }
-    route-global {
-      return [_handoff_stage_dict $stage "ord-route-global" $results_dir $objects_dir $log_dir [dict create \
-        def_in [file join $results_dir "4_cts.def"] \
-        v_in [file join $results_dir "4_cts.v"] \
-        sdc_in [file join $results_dir "4_cts.sdc"] \
-        odb_out [file join $results_dir "5_1_grt.odb"] \
-        sdc_out [file join $results_dir "5_1_grt.sdc"]]]
-    }
-    route-detail {
-      return [_handoff_stage_dict $stage "ord-route-detail" $results_dir $objects_dir $log_dir [dict create \
-        odb_in [file join $results_dir "5_1_grt.odb"] \
-        sdc_in [file join $results_dir "5_1_grt.sdc"] \
-        def_out [file join $results_dir "5_route.def"] \
-        v_out [file join $results_dir "5_route.v"] \
-        sdc_out [file join $results_dir "5_route.sdc"] \
-        odb_out [file join $results_dir "5_route.odb"]]]
-    }
-    route {
-      return [_handoff_stage_dict $stage "ord-route" $results_dir $objects_dir $log_dir [dict create \
-        def_in [file join $results_dir "4_cts.def"] \
-        v_in [file join $results_dir "4_cts.v"] \
-        sdc_in [file join $results_dir "4_cts.sdc"] \
-        odb_in [file join $results_dir "5_1_grt.odb"] \
-        def_out [file join $results_dir "5_route.def"] \
-        v_out [file join $results_dir "5_route.v"] \
-        sdc_out [file join $results_dir "5_route.sdc"] \
-        odb_out [file join $results_dir "5_route.odb"]]]
-    }
-    final {
-      return [_handoff_stage_dict $stage "ord-final" $results_dir $objects_dir $log_dir [dict create \
-        def_in [file join $results_dir "5_route.def"] \
-        v_in [file join $results_dir "5_route.v"] \
-        sdc_in [file join $results_dir "5_route.sdc"] \
-        odb_in [file join $results_dir "5_route.odb"] \
-        def_out [file join $results_dir "6_final.def"] \
-        v_out [file join $results_dir "6_final.v"] \
-        sdc_out [file join $results_dir "6_final.sdc"] \
-        odb_out [file join $results_dir "6_final.odb"] \
-        summary_out [file join $log_dir "final_summary.txt"]]]
     }
     default {
       error "Unknown OpenROAD handoff stage '$stage'"

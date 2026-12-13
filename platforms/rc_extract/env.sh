@@ -41,7 +41,7 @@ export TCL_GEN_RULES="$PROJ_ROOT/script/03_ord_gen_rules.tcl"
 # ----------------- 基于FLOW_VARIANT的路径 -----------------------
 if [[ "${FLOW_VARIANT}" == "asap7_tech_1x_2A6M7M_hbrdl" ]]; then
     # Keep RC calibration tied to the exact technology LEF used by the
-    # optional HBT redistribution-layer routing flow.
+    # default ASAP7 redistribution-layer routing flow.
     export TECH_LEF="$PROJ_ROOT/../asap7_3D/lef/asap7_tech_1x_2A6M7M_hbrdl.lef"
     # HBM_B/HBM_T use 0.032um wires on a 1.0um center pitch.  The final
     # multiplier samples their actual 0.968um edge-to-edge wire spacing.

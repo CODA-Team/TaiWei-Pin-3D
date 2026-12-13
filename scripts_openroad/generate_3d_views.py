@@ -128,8 +128,7 @@ def parse_partition_file(partition_path: Optional[str]) -> Dict[str, int]:
     if not partition_path:
         return part
     if not os.path.exists(partition_path):
-        print(f"[WARN] partition file '{partition_path}' not found, ignored.")
-        return part
+        raise FileNotFoundError(partition_path)
 
     with open(partition_path, "r", encoding="utf-8", errors="ignore") as f:
         for raw in f:
@@ -146,7 +145,10 @@ def parse_partition_file(partition_path: Optional[str]) -> Dict[str, int]:
             if die_s not in ("0", "1"):
                 continue
             die = int(die_s)
-            part[normalize_name(inst)] = die
+            name = normalize_name(inst)
+            if name in part and part[name] != die:
+                raise ValueError(f"Conflicting partition assignments for {inst}")
+            part[name] = die
     return part
 
 # ------------------------------------------------------------
@@ -886,6 +888,10 @@ def main():
 
     # Partition map (must exist if you want deterministic conversion)
     part = parse_partition_file(args.partition)
+    if args.partition:
+        missing = collect_inst_base_from_def(args.def_in).keys() - part.keys()
+        if missing:
+            ap.error(f"partition missing {len(missing)} DEF instances, e.g. {min(missing)}")
     (
         base_to_bottom,
         base_to_upper,

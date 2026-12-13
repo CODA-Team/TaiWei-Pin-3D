@@ -12,7 +12,8 @@
 # Toolchain paths (override in your shell if needed)
 # ------------------------------------------------------------------------------
 export FLOW_HOME=$(pwd)
-export NUM_CORES="${NUM_CORES:-16}"
+# Supply a fallback after Make has loaded the case's NUM_CORES setting.
+export FLOW_DEFAULT_NUM_CORES="${FLOW_DEFAULT_NUM_CORES:-16}"
 
 # OpenROAD toolchain
 export ORFS_DIR="${ORFS_DIR:-../ORFS-Research}"

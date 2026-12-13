@@ -13,77 +13,24 @@ Arguments:
   make_target     Single make target to run, such as ord-pre or cds-final.
 
 Notes:
-  - This wrapper runs exactly one make target.
-  - *-3d-flow-2dpart automatically uses config2d.mk.
-  - All other targets use config.mk.
+  - ord-show-config and cds-show-config print both configurations without running design tools.
+  - Other requests run one Make target with the corresponding config.
+  - OpenROAD synthesis through tier partition, ord-2d_flow, ord-coarse-partition
+    and ord-3dsyn-handoff use config2d.mk.
+  - cds-synth, cds-floorplan, cds-io, cds-2d-opt, cds-2d_flow, cds-preplace, cds-tier-partition and cds-3d-flow-2dpart use config2d.mk.
+  - Both halves share the selected 3D experiment directory.
+  - ord-tier-partition and cds-tier-partition solve PAR_BAL_ITERATION points
+    (default 11) once each with PAR_SEED (default 1). PAR_JOBS OpenROAD
+    processes (default 2) share the point queue and NUM_CORES.
+  - ord-test-partition uses the same 2D ODB. Set PAR_LOG_ONLY=1 to keep the
+    existing partition. Set PAR_SEED to run a single seed at each point.
+  - Set SKIP_<stage>_REPAIR=1 or skip just one operation, e.g. SKIP_GRT_REPAIR_HOLD=1.
+    See DOC/openroad_3d_cooptimization_strategy.md for stage defaults.
 EOF
   exit 1
 fi
 
-ENABLEMENT="$1"
-FLOW_VARIANT="$2"
-USE_FLOW="$3"
-DESIGN_NICKNAME="$4"
-MAKE_TARGET="$5"
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-FLOW_ROOT="${SCRIPT_DIR}"
-while [[ "${FLOW_ROOT}" != "/" && ! -f "${FLOW_ROOT}/env.sh" ]]; do
-  FLOW_ROOT="$(dirname "${FLOW_ROOT}")"
-done
-
-if [[ ! -f "${FLOW_ROOT}/env.sh" ]]; then
-  echo "ERROR: env.sh not found for ${SCRIPT_DIR}" >&2
-  exit 1
-fi
-
-cd "${FLOW_ROOT}"
-
-DESIGN_CONFIG_3D="designs/${ENABLEMENT}/${DESIGN_NICKNAME}/config.mk"
-DESIGN_CONFIG_2D="designs/${ENABLEMENT}/${DESIGN_NICKNAME}/config2d.mk"
-
-if [[ ! -f "${FLOW_ROOT}/${DESIGN_CONFIG_3D}" ]]; then
-  echo "ERROR: missing design config ${DESIGN_CONFIG_3D}" >&2
-  exit 1
-fi
-
-if [[ ! -f "${FLOW_ROOT}/${DESIGN_CONFIG_2D}" ]]; then
-  echo "ERROR: missing design config ${DESIGN_CONFIG_2D}" >&2
-  exit 1
-fi
-
-export NUM_CORES="${NUM_CORES:-16}"
-source "${FLOW_ROOT}/env.sh"
-
-export DESIGN_DIMENSION="3D"
-export DESIGN_NICKNAME
-export FLOW_VARIANT
-export USE_FLOW
-export LOG_DIR="./logs/${ENABLEMENT}/${DESIGN_NICKNAME}/${FLOW_VARIANT}"
-export OBJECTS_DIR="./objects/${ENABLEMENT}/${DESIGN_NICKNAME}/${FLOW_VARIANT}"
-export REPORTS_DIR="./reports/${ENABLEMENT}/${DESIGN_NICKNAME}/${FLOW_VARIANT}"
-export RESULTS_DIR="./results/${ENABLEMENT}/${DESIGN_NICKNAME}/${FLOW_VARIANT}"
-
-select_design_config() {
-  case "$1" in
-    ord-3d-flow-2dpart|cds-3d-flow-2dpart|ord-tier-partition|cds-tier-partition)
-      echo "${DESIGN_CONFIG_2D}"
-      ;;
-    *)
-      echo "${DESIGN_CONFIG_3D}"
-      ;;
-  esac
-}
-
-DESIGN_CONFIG_SELECTED="$(select_design_config "${MAKE_TARGET}")"
-
-echo "[run] enablement=${ENABLEMENT}"
-echo "[run] design=${DESIGN_NICKNAME}"
-echo "[run] use_flow=${USE_FLOW}"
-echo "[run] flow_variant=${FLOW_VARIANT}"
-echo "[run] make_target=${MAKE_TARGET}"
-echo "[run] design_config=${DESIGN_CONFIG_SELECTED}"
-echo "[run] PIN3D_ALLOW_NET_FLOW=${PIN3D_ALLOW_NET_FLOW:-on}"
-echo "[run] PIN3D_SPLIT_NET_FLOW=${PIN3D_SPLIT_NET_FLOW:-on}"
-
-exec make DESIGN_CONFIG="${DESIGN_CONFIG_SELECTED}" "${MAKE_TARGET}"
+source "$(dirname "${BASH_SOURCE[0]}")/flow_env.sh"
+init_flow "$1" "$2" "$3" "$4"
+[[ "$5" =~ ^(ord-|cds-)[[:alnum:]_-]+$ || "$5" == clean_all || "$5" == prep-libs ]] || flow_error "invalid Make target '$5'"
+run_make "$5"
