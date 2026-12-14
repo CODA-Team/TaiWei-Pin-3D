@@ -2,15 +2,21 @@
 
 ## 入口
 
-从已经有 `4_cts` 检查点的 variant 执行 `cds-route`。需要配对的单元库和平台提供的 via 映射。先用 `cds-show-config` 核对实际配置和来源。
+以下示例在 `TaiWei-Pin-3D/` 下使用 GCD。两遍路由需要配对的单元库和平台提供的 via 映射。OpenROAD 在全局布线阶段执行自己的 `pin_access`，无需运行这里的两遍路由。
+
+先用 `cds-show-config` 核对配置。已有对应的 `4_cts.{def,v,sdc}` 时跳过 `STOP_AFTER` 那条命令。它会从头运行 [Cadence 流程](cadence_3d_cooptimization_strategy.md)，清理同名 variant 并停在 CTS 末尾。
 
 ```bash
+platform=nangate45_3D
+variant=gcd_cds
+design=gcd
 bash test/common/run_stage.sh "$platform" "$variant" cadence "$design" cds-show-config
+STOP_AFTER=cds-cts bash test/commercial/CDS_3D_NEW_FLOW.sh "$platform" "$variant" cadence "$design"
 bash test/common/run_stage.sh "$platform" "$variant" cadence "$design" cds-route
 bash test/common/run_stage.sh "$platform" "$variant" cadence "$design" cds-restore
 ```
 
-有配对单元库和接入映射的工艺默认开启两遍路由。Nangate45 3D 和 ASAP7 3D 的两遍都读取 OpenROAD 使用的技术 LEF，不另写 LEF，也不修改 via 的 DEFAULT 标记。异构平台没有可互换的同名单元，保留单遍路由。设置 `CDS_CELL_FLIP_PIN_ACCESS=0` 可以显式做单遍对照。独立的 `cds-tiered-postroute-eco` 使用单遍路由，不保留接入锚点。
+有配对单元库和接入映射的工艺默认开启两遍路由，第一遍默认使用 `CDS_PIN_ACCESS_ITERATIONS=1`。Nangate45 3D 和 ASAP7 3D 的两遍都读取 OpenROAD 使用的技术 LEF，不另写 LEF，也不修改 via 的 DEFAULT 标记。异构平台没有可互换的同名单元，保留单遍路由。设置 `CDS_CELL_FLIP_PIN_ACCESS=0` 可以显式做单遍对照。独立的 `cds-tiered-postroute-eco` 使用单遍路由，不保留接入锚点。
 
 [Bash 入口](../scripts_cadence/pin_access/run.sh) 隔离各次运行的输入和日志，依次启动两个 Innovus 进程。
 
@@ -24,7 +30,7 @@ bash test/common/run_stage.sh "$platform" "$variant" cadence "$design" cds-resto
 第一遍只选有目标引脚的网。Innovus 仍要执行初始详细布线，才能在 DEF 中取得可回注的实际 via。`CDS_PIN_ACCESS_ITERATIONS` 设置第一遍的 `-drouteEndIteration`，与第二遍的 `DETAILED_ROUTE_END_ITERATION` 独立。
 
 - 设为 `0` 时，第一遍关闭时序和 SI 驱动，保留初始布线、接入层 DRC、连通性和引脚检查。
-- 设为正整数时，第一遍沿用 `CDS_ROUTE_TIMING_DRIVEN` 和 `CDS_ROUTE_SI_DRIVEN`。所有启用两遍路由的平台默认使用 `1`。
+- 设为正整数时，第一遍沿用 `TIMING_DRIVEN_ROUTING` 和 `CDS_ROUTE_SI_DRIVEN`，两项默认都开启。启用两遍路由的平台默认执行 1 轮。
 
 缩短第一遍可能改变固定 via 的位置和数量。对比新设计时，同一份 CTS 输入应同时检查第二遍的信号 DRC、全网 DRC 和引脚覆盖。
 

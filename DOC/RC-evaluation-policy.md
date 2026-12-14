@@ -30,7 +30,7 @@ physical synthesis step uses placement RC.
 
 Keep `PROCESS` equal to the physical platform node. Library units, physical
 verification and the design configuration depend on it. Use
-`bash test/common/run_stage.sh asap7_3D audit cadence gcd cds-show-config`
+`bash test/common/run_stage.sh nangate45_3D gcd_cds cadence gcd cds-show-config`
 to inspect both configuration files without starting Innovus.
 
 - `CDS_RC_MODE=qrc` binds `QRC_FILE` to both RC corners. The runtime
@@ -110,13 +110,23 @@ engines to agree: waveform, coupling, OCV and other settings can still differ.
 ## Preserving experiment controls
 
 Run the same DEF/netlist through the old and new evaluation policies before
-optimizing. Use a separate `WORK_HOME` per experiment. Keep clock period,
+optimizing. Use a distinct `FLOW_VARIANT` for each experiment. The launchers
+organize outputs by platform, design and variant in the flow directory. Keep clock period,
 external IO delays and placement checkpoint fixed. Report setup/hold, DRC,
 ERC, cell area and model/SI policy separately. Parameterize setup repair with
 `SETUP_SLACK_MARGIN` rather than changing the clock or removing IO constraints.
 After netlist or physical changes, reroute and regenerate SPEF.
 
-Policy tests (no EDA license):
+For the [GCD example](gcd.md), check the model and the native power total before converting units.
+
+```bash
+run=nangate45_3D/gcd/gcd_demo
+cat "logs/$run/openrcx_config.txt"
+grep 'Total Power' "logs/$run/openroad_final_summary.txt"
+ls "results/$run/6_final.spef"
+```
+
+Run the policy tests without an EDA license.
 
 ```sh
 python3 tests/unit/test_rc_policy.py

@@ -1,163 +1,37 @@
-# Known Issues
+# Troubleshooting a run
 
-Some archived runs below used an experimental buffering step after IO. Current flows go directly from IO to macro placement. Regenerate the IO checkpoint from the 3D floorplan before reusing those runs.
+Keep the platform, design, variant, commits and the first failing command together. Start with the [GCD checks](gcd.md#check-the-result) to verify the tool installation. A successful GCD run does not exercise SRAM pin access or macro placement.
 
-## Archived macro runs with extra top routing layers
+## Find the last usable checkpoint
 
-Some older Innovus macro runs failed during routing with an experimental
-technology view that added two routing layers above the upper die. The
-current heterogeneous platform uses a shared 16-layer view. Regenerate
-checkpoints with the [current stack](RC-evaluation-policy.md#platform-selection)
-before comparing routing results. The ASAP7 bonding-interface RDLs are
-independent of the retired top layers.
+| Symptom | Check | Recovery |
+| --- | --- | --- |
+| An OpenROAD command such as `apply_tier_policy` is missing | Compare `"$OPENROAD_EXE" -version` and the configured executable with the [research toolchain](../README.md#quick-start). | Source `env.sh` from the flow root and select the matching build. |
+| A result exists alongside a `.incomplete` marker | Read the producer's first error and inspect the preceding checkpoint with [open_gui.sh](../test/README.md#inspect-a-checkpoint-in-the-gui) and `--check`. | Rerun the failed producer and all consumers. A prior attempt may have left valid-looking files in the same directory. |
+| A single target succeeded but the summary is old | Check the stage log and which variant was updated. | Continue with `START_FROM` at the next stage. A single-target run leaves downstream reports untouched. |
+| DRC is zero but timing fails | Read setup and hold counts in `6_finish.rpt` separately from `5_route_drc_count.txt` and electrical checks. | Confirm clocks and [extraction settings](RC-evaluation-policy.md) before changing placement or repair. |
+| Two macros overlap in a combined view | Inspect the upper and bottom images separately and check fixed status, rows, halos and blockages on each die. | Overlap across dies can be legal. Investigate same-die overlaps and blockages that survive an inactive-tier switch. |
 
-## Cadence Legacy Route Can Create Large DRC Regressions After `routeDesign`
+## Innovus tie cell names
 
-### Summary
+A SweRV wrapper DesignOpt run on Nangate45 reached the supply reconnection code and reported `IMPDB-1212`. The failing names contained bus indices such as `[1]`. The log showed an extra pair of braces around an instance name. A placement check alone cannot establish that power connections were accepted.
 
-In the Cadence legacy route flow, applying:
+When debugging [tie_cells.tcl](../scripts_cadence/tie_cells.tcl), check the value returned by `dbGet` and the single instance name passed to `globalNetConnect`. A Tcl list containing one name can have a different string representation from the name itself. Verify the actual PG connections on both tiers and the successful publication of `3_place.{def,v,sdc}` before continuing to CTS. Preserve the original `3_legalize` checkpoint for a retry.
 
-- `apply_tier_policy [cts_owner_tier] -fixlib 1 -allow_net $effective_allow_net`
+## Archived checkpoints
 
-after `routeDesign`, and then running:
+- Older runs could insert split buffers after IO. The current launchers proceed from IO to macro placement. Regenerate 3D IO and downstream files before comparing with an archived run that used the extra step.
+- Some archived Innovus macro designs used an experimental LEF with two extra top routing layers. The current heterogeneous stack has 16 routing layers. Rebuild the physical checkpoints with the [current stack](RC-evaluation-policy.md#platform-selection). The ASAP7 bonding RDLs serve a different purpose.
+- An archived ASAP7 SweRV run reported 50,466 DRC violations after a legacy owner-tier `optDesign -postRoute`. A tier policy change after `routeDesign` was suspected. The archived result does not isolate the cause. Compare the default `cds-route` with [tiered postRoute ECO](cadence_3d_cooptimization_strategy.md#tiered-postroute-eco) from identical `4_cts` inputs and keep signal and all-net checks separate.
 
-- `optDesign -postRoute -outDir $REPORTS_DIR -prefix route_legacy`
+## Archived ariane133 failures
 
-can introduce a large DRC regression.
+These observations describe older experiments. Check the [current case inventory](../README.md#case-selection-on-union) before trying to reproduce them.
 
-This is currently treated as a flow issue in the legacy route sequence, not as
-a normal expectation of the route stage.
+| Platform | Last observation |
+| --- | --- |
+| `nangate45_3D` | `ord-cts` stopped with Make error 11. The `clk_i_regs` tree had about 19,940 sinks and 3,562 buffers before failure. |
+| `asap7_nangate45_3D` | `ord-cts` stopped with Make error 11 after about 19,851 sinks and 5,122 buffers. |
+| `asap7_3D` | Pin access during global routing reported `DRT-0073 No access point` on SRAM pins including `rd_out[15]`. Inspect pin geometry, tracks and surrounding obstructions in the relevant tier view. |
 
-### Affected Scope
-
-- Cadence flow
-- legacy single-stage route:
-  - `cds-route`
-- script:
-  - [innovus_3d_route.tcl](../scripts_cadence/innovus_3d_route.tcl)
-
-### Symptom
-
-The route stage completes, but final DRC is much worse than the pure route
-stage expectation.
-
-Observed example:
-
-- [final_summary.txt](logs/asap7_3D/swerv_wrapper/cadence_route_legacy_cmp/final_summary.txt)
-  - `DRC Violations = 50466`
-
-The corresponding route log shows that the legacy flow explicitly runs
-owner-tier postRoute optimization after `routeDesign`:
-
-- [5_route.log](logs/asap7_3D/swerv_wrapper/cadence_route_legacy_cmp/5_route.log)
-  - `Running optDesign -postRoute ...`
-
-### Current Interpretation
-
-The suspected mechanism is:
-
-- `routeDesign` finishes on one routed topology
-- `apply_tier_policy` is then re-applied after route
-- this changes optimization legality / allowed cell usage / row policy late in
-  the flow
-- `optDesign -postRoute` then perturbs the routed design under a different
-  policy than the one used during the actual route stage
-
-This late policy switch is currently considered unsafe for DRC stability.
-
-### Current Workaround
-
-Prefer either:
-
-- pure route-only flow for cleaner routing behavior
-- or staged postRoute flow with explicit receive/owner separation
-
-Avoid using the legacy postRoute step as the baseline for DRC-sensitive
-comparison until this interaction is better controlled.
-
-## OpenROAD ariane133 Has CTS and Pin-Access Blockers
-
-Historical note: `ariane133` has been removed from the `pesudo-3d` case
-collection. The observations below describe earlier runs and are retained
-for reference; they are not part of this branch's current regression set.
-
-### Summary
-
-The OpenROAD 3D flow currently has unresolved `ariane133` blockers that should
-be tracked separately from the Cadence issues:
-
-- `nangate45_3D/ariane133` fails in `ord-cts`
-- `asap7_nangate45_3D/ariane133` fails in `ord-cts`
-- `asap7_3D/ariane133` can reach route but fails during GRT / detailed-router
-  pin access
-
-These are treated as known OpenROAD flow blockers for the SRAM/macro-heavy
-`ariane133` design.
-
-### Affected Scope
-
-- OpenROAD flow
-- `ariane133`
-- technologies:
-  - `nangate45_3D`
-  - `asap7_nangate45_3D`
-  - `asap7_3D`
-
-### Observed CTS Failure
-
-The 45nm and heterogeneous ariane133 OpenROAD runs fail at `ord-cts`.
-
-Observed logs:
-
-- [nangate45_3D ariane133 run log](run_logs/nangate45_3D/ord/run/ariane133_run.log)
-  - `make: *** [Makefile:447: ord-cts] Error 11`
-  - `clk_i_regs` has about `19940` register sinks
-  - CTS creates about `3562` clock buffers / clock nets before failing
-- [asap7_nangate45_3D ariane133 run log](run_logs/asap7_nangate45_3D/ord/run/ariane133_run.log)
-  - `make: *** [Makefile:447: ord-cts] Error 11`
-  - `clk_i_regs` has about `19851` register sinks
-  - CTS creates about `5122` clock buffers / clock nets before failing
-
-Current interpretation:
-
-- this is likely a CTS robustness / scaling / placement-legality issue in the
-  OpenROAD 3D flow for ariane133
-- the 45nm and mixed-tech cases should not be used as valid final OpenROAD
-  ariane133 results until this CTS blocker is fixed
-
-### Observed GRT / Pin-Access Failure
-
-The 7nm ariane133 OpenROAD run can fail later during global route / detailed
-router pin access.
-
-Observed log:
-
-- [asap7_3D ariane133 GRT log](logs/asap7_3D/ariane133/openroad/5_1_grt.log)
-  - `DRT-0073 No access point`
-  - failures are reported on SRAM pins such as `rd_out[15]`
-  - affected SRAM views include `sram_asap7_16x256_1rw_upper` and corresponding
-    bottom-tier views
-  - the stage exits at `Error: global_route.tcl, 103 DRT-0073`
-
-Current interpretation:
-
-- this points to a macro/SRAM LEF pin-access or route-access geometry issue for
-  the ASAP7 ariane133 macro views
-- it is not expected to be solved by changing only the high-level global route
-  command
-- the next debug target should be the SRAM macro pin shape / access-layer setup
-  in the 7nm upper and bottom LEF views
-
-### Current Status
-
-These OpenROAD ariane133 results should be treated as blocked:
-
-- `nangate45_3D/ariane133`: CTS blocker
-- `asap7_nangate45_3D/ariane133`: CTS blocker
-- `asap7_3D/ariane133`: GRT / DRT pin-access blocker
-
-Recommended next steps:
-
-- isolate CTS behavior on the 45nm and heterogeneous ariane133 runs
-- inspect SRAM macro pin-access geometry for the 7nm ariane133 run
-- track the Cadence placement and routing failures separately
+The CTS logs establish the point of failure. They do not establish the root cause. Exclude interrupted designs from comparisons of final quality.

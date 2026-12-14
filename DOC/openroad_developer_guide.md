@@ -69,6 +69,8 @@ The sample writes a new stem. To measure downstream effects, explicitly select t
 3. Test a single target, `START_FROM`, and a full run in separate variants. Check the output paths, actual commands, stage images and final summary. Cover one small case and a macro design before adopting a new algorithm.
 4. Compare designs with the same technology, constraints, initial partition, thread count and RC policy. Record WNS, TNS, electrical and DRC violations, area, wire length, inter-tier nets and physical HB vias. Inspect the compact summary first. Use `PIN3D_METRIC_REPORT_MODE=full` for net-by-net diagnostics.
 
+Use [GCD](gcd.md) as the first end-to-end test. Run the unmodified flow once, then fork at the last unchanged checkpoint. Check the command log and the new output, rerun its consumers and inspect `6_finish.rpt` and `5_route_drc_count.txt`. GCD has no hard macros. Changes to macro fixing, halos, blockages or row reconstruction need a separate test with macros on both tiers.
+
 From the repository root, run the launcher tests and OpenROAD fixtures after changing orchestration or physical state.
 
 ```bash

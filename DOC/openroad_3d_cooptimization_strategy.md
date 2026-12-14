@@ -2,6 +2,8 @@
 
 Start with the [ordered stage list](../test/openroad/ORD_3D_NEW_FLOW.sh). Each entry is a [Make target](../Makefile) with a main script in [scripts_openroad](../scripts_openroad). Open the main script to see which database is loaded, what runs on each die and which files are written.
 
+For an end-to-end example with screenshots, measured results and a controlled rerun from CTS, see [GCD on Nangate45](gcd.md).
+
 ## Run one design
 
 Run from the repository root with the toolchain configured as described in the [README](../README.md). A fresh run clears only the selected variant under `logs`, `objects`, `reports` and `results`. Use a new variant for each experiment you want to keep.
@@ -23,7 +25,7 @@ REUSE_2DPART_FROM_VARIANT=baseline INITIAL_PLACE_ARGS='-initial_place_max_iter 3
 
 Both wrappers use [flow_env.sh](../test/common/flow_env.sh) to select the design config and output directories. The platform, nickname and variant form a common relative path such as `nangate45_3D/gcd/baseline`. Names may contain letters, numbers, underscores, dots, hyphens and plus signs, and must start with a letter, number or underscore.
 
-- `START_FROM` reruns the named stage and everything after it. The user supplies its existing inputs. `SKIP_2D_PART=1` resumes at `ord-pre` in the same variant.
+- `START_FROM` reruns the named stage and everything after it. Use `run_stage.sh` to run a single target. The OpenROAD launcher has no `STOP_AFTER` option. The user supplies its existing inputs. `SKIP_2D_PART=1` resumes at `ord-pre` in the same variant.
 - `REUSE_2DPART_FROM_VARIANT` checks the source SDC, optimized DEF/Verilog and partition before clearing the destination. With feedback enabled, the pin assignment is also required. This mode copies only the files needed downstream. To rerun partitioning, use the source variant with its optimized ODB.
 - For earlier runs that wrote physical synthesis over `2_2_floorplan_io`, the launcher recognizes the old layout. For direct Make, pass `ORD_PARTITION_INPUT=2_2_floorplan_io` explicitly. In new runs `2_2` is the unoptimized IO checkpoint.
 - For direct Make, source `./env.sh`, export `USE_FLOW=openroad DESIGN_DIMENSION=3D` and use the same `WORK_PLATFORM`, `DESIGN_NICKNAME` and `FLOW_VARIANT` in both halves.
@@ -44,15 +46,15 @@ one file. Neither form cleans a variant, creates run directories or starts
 Yosys or OpenROAD.
 
 ```bash
-bash test/common/run_stage.sh asap7_3D review openroad bp_quad ord-show-config
-make DESIGN_CONFIG=designs/asap7_3D/bp_quad/config.mk ord-show-config
-make DESIGN_CONFIG=designs/asap7_3D/bp_quad/config.mk CORE_UTILIZATION=48 ord-show-config
+bash test/common/run_stage.sh nangate45_3D review openroad gcd ord-show-config
+make DESIGN_CONFIG=designs/nangate45_3D/gcd/config.mk ord-show-config
+make DESIGN_CONFIG=designs/nangate45_3D/gcd/config.mk CORE_UTILIZATION=48 ord-show-config
 ```
 
 | Where to edit | What belongs there |
 | --- | --- |
 | `designs/<platform>/<case>/config2d.mk` | RTL, SDC, synthesis and 2D floorplan settings through `ord-tier-partition`. |
-| `designs/<platform>/<case>/config.mk` | 3D design inputs, outline, density, halo, legalization budgets and case-specific stage choices from `ord-pre` onward. |
+| `designs/<platform>/<case>/config.mk` | 3D design inputs, outline, density, halo, legalization budgets and case-specific 3D choices, also read for mapping at partition or restart. |
 | `platforms/<technology>/config.mk` | Technology LEF, standard cells, libraries, tracks, RC and platform routing requirements. |
 | `platforms/<stack>_3D/partition.mk` | Bond geometry and stack-specific split defaults shared by 2D partitioning and 3D implementation. |
 | [Makefile](../Makefile) | Shared defaults, exports and stage commands. |
@@ -89,6 +91,10 @@ export SKIP_GRT_REPAIR_HOLD ?= 1
   with `PIN3D_CTS_POST_TIMING_DPL_MAX_DISPLACEMENT` specific to the second.
   GRT uses `PIN3D_POST_DESIGN_DPL_MAX_DISPLACEMENT` and
   `PIN3D_POST_TIMING_DPL_MAX_DISPLACEMENT` after their respective repairs.
+- `TIMING_DRIVEN_ROUTING` defaults to 1. OpenROAD uses `-resistance_aware` on
+  initial and incremental global routes in 2D and 3D. Set it to 0 in the case
+  config or on the Make command line to disable the flag, even when listed in
+  `GLOBAL_ROUTE_ARGS`. This switch leaves DRT and timing repair unchanged.
 - `GLOBAL_ROUTE_ARGS` replaces the shared GRT arguments. The platform adds its
   grid once, including when a Make command-line override is used. An explicit
   `-gcell_size` takes precedence. A nonempty `DETAILED_ROUTE_ARGS` replaces
@@ -157,6 +163,8 @@ writes still run.
 | `ord-route-detail` | `SKIP_DRT_REPAIR` | `_PDN_VIAS`, `_ANTENNAS` | Omit `-repair_pdn_vias layer` from `DETAILED_ROUTE_ARGS` or skip the antenna loop. Native DRT iterations, DRC reporting and final antenna checks still run. |
 
 ### Defaults and overrides
+
+The [Nangate45 GCD case](../designs/nangate45_3D/gcd/config.mk) sets `SKIP_GRT_REPAIR ?= 1`. To exercise a particular GRT repair pass on that case, first enable the parent with `SKIP_GRT_REPAIR=0`. Pin access, routing and reporting still run when repair is skipped.
 
 - Set `SKIP_GRT_REPAIR` for new cases and experiments. An explicit legacy
   `SKIP_INCREMENTAL_REPAIR` still overrides a case default. When a caller

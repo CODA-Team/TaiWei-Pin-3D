@@ -2,6 +2,8 @@
 
 Start with the Bash stage list, then follow each Make target to its entry Tcl. Each entry names the checkpoint files, selects options, runs the solver and saves its outputs. PDN, Init, GP and DesignOpt switch tiers inside one process per stage. Macro placement, CTS and the optional post-route ECO passes use separate processes and their own library views. [Makefile](../Makefile) · [Physical stage helpers](../scripts_cadence/physical_stage.tcl)
 
+To try Innovus at just one boundary, start with the [GCD DesignOpt comparison](gcd.md#compare-designopt). It uses a Yosys/OpenROAD front end and requires Innovus only for `cds-design-opt`. The full flow below also needs Genus for synthesis and OpenROAD for partitioning. Check the license and script header notices before running.
+
 ## Running and resuming the flow
 
 Inspect both case files with `bash test/common/run_stage.sh <enablement> <variant> cadence <design> cds-show-config`. A fresh launch checks both configurations before cleaning. Set `NUM_CORES` explicitly to override the case. Without a case setting the launcher defaults to 16 threads and standalone Make defaults to 32.
@@ -21,17 +23,18 @@ cds-cts-owner-tree → cds-cts-receive-opt → cds-cts-finalize → cds-cts-logs
 cds-route → cds-restore
 ```
 
-`START_FROM=<target>` resumes from an existing checkpoint in the same run directory. The grouped targets `cds-global-place` and `cds-cts` start at the first pass of each stage. The older name `staged-prects` resumes at the global placement rounds. Use `START_FROM=cds-design-opt` to continue from `3_legalize` produced by either engine.
+Selecting `cds-synth` as the start also cleans the variant. A later `START_FROM=<target>` consumes an existing checkpoint in the same run directory. The grouped targets `cds-global-place` and `cds-cts` start at the first pass of each stage. The older name `staged-prects` resumes at the global placement rounds. Use `START_FROM=cds-design-opt` to continue from `3_legalize` produced by either engine.
 
 `SKIP_2D_PART=1` starts from the existing variant's partition at `cds-pre`. `REUSE_2DPART_FROM_VARIANT=<variant>` checks the source, retains unrelated files in the destination and copies the source 2D DEF, netlist, SDC and partition artifacts into the new variant. `CDS_3D_ALLOW_NET_MATRIX.sh` drives comparisons through the same launcher. [Launcher](../test/commercial/CDS_3D_NEW_FLOW.sh) · [Comparison launcher](../test/commercial/CDS_3D_ALLOW_NET_MATRIX.sh)
 
 ### Inspect a case before running it
 
 ```bash
-bash test/common/run_stage.sh asap7_3D trial cadence gcd cds-show-config
-bash test/commercial/CDS_3D_NEW_FLOW.sh asap7_3D trial cadence gcd
-START_FROM=cds-design-opt SKIP_CDS_DESIGN_OPT_REPAIR=1 \
-  bash test/commercial/CDS_3D_NEW_FLOW.sh asap7_3D trial cadence gcd
+export NUM_CORES=4
+bash test/common/run_stage.sh nangate45_3D gcd_cds cadence gcd cds-show-config
+STOP_AFTER=cds-design-opt bash test/commercial/CDS_3D_NEW_FLOW.sh nangate45_3D gcd_cds cadence gcd
+bash test/common/open_gui.sh nangate45_3D gcd_cds gcd cds-design-opt --check
+START_FROM=cds-cts bash test/commercial/CDS_3D_NEW_FLOW.sh nangate45_3D gcd_cds cadence gcd
 ```
 
 `cds-show-config` reports values and sources for both `config2d.mk` and
@@ -63,11 +66,11 @@ The 2D pass leaves Genus tie cells intact and defers Innovus `addTieHiLo` to per
 
 ## Switching tools
 
-The [two launchers](../test/common/flow_env.sh) share `1_synth.sdc`, `2_3_physical_synth.def`, `2_3_physical_synth.v` and `partition.txt`. Pass the producing variant to the receiving launcher. Use the same platform, design, mapping and constraints. The OpenROAD launcher cleans its destination on partition reuse. Use a new variant for each comparison.
+The [two launchers](../test/common/flow_env.sh) share `1_synth.sdc`, `2_3_physical_synth.def`, `2_3_physical_synth.v` and `partition.txt`. The examples use `gcd_cds` from the Cadence run above and `gcd_demo` from the [OpenROAD example](gcd.md). Pass the producing variant to the receiving launcher. Use the same platform, design, mapping and constraints. The OpenROAD launcher cleans its destination on partition reuse. Use a new variant for each comparison.
 
 ```bash
-REUSE_2DPART_FROM_VARIANT=cds_front bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D ord_back openroad gcd
-REUSE_2DPART_FROM_VARIANT=ord_front bash test/commercial/CDS_3D_NEW_FLOW.sh nangate45_3D cds_back cadence gcd
+REUSE_2DPART_FROM_VARIANT=gcd_cds bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D ord_back openroad gcd
+REUSE_2DPART_FROM_VARIANT=gcd_demo bash test/commercial/CDS_3D_NEW_FLOW.sh nangate45_3D cds_back cadence gcd
 ```
 
 For placement and CTS, [run_hybrid.sh](../test/common/run_hybrid.sh) copies the input DEF, Verilog and SDC to a **fresh** variant and runs exactly the named Make targets. It accepts these inputs.
@@ -81,10 +84,10 @@ For placement and CTS, [run_hybrid.sh](../test/common/run_hybrid.sh) copies the 
 
 ```bash
 # Cadence placement and DesignOpt are complete. Build the clocks in OpenROAD.
-bash test/common/run_hybrid.sh nangate45_3D gcd cds_place ord_clocks ord-cts ord-cts-post
+bash test/common/run_hybrid.sh nangate45_3D gcd gcd_cds ord_clocks ord-cts ord-cts-post
 
 # OpenROAD has finished ord-legalize. Run Innovus preCTS, then build clocks.
-bash test/common/run_hybrid.sh nangate45_3D gcd ord_legal mix \
+bash test/common/run_hybrid.sh nangate45_3D gcd gcd_demo mix \
   cds-design-opt ord-cts ord-cts-post
 
 # Continue in the resulting variant with the native routing commands.
@@ -141,7 +144,7 @@ Initial placement, GP and DesignOpt each load the full stack once with ordinary 
 
 By default GP runs one round. Each `place_opt_design` explicitly requests full GP because Innovus can skip placement on later calls within a session. Explicit `-incremental` and `-incremental_timing` requests take precedence. With `OUTER_ITERATIONS=0`, GP forwards Init's three files unchanged. It can reuse two successful Init checks when the checkpoint hashes, row settings and LEF metadata match the Init manifest. Otherwise it loads the design and checks both dies again. Innovus handles legalization within placement.
 
-DesignOpt runs `refinePlace` once per die after optional clock grouping, tie repair and supply binding. The opposite die stays fixed until the placement check completes.
+DesignOpt runs `optDesign -preCTS` on upper and then bottom. The default command has no `-incr`. Each pass handles optional clock grouping, repairs ties, binds missing supplies and runs `refinePlace` before checking placement. The opposite die stays fixed during that pass. `SKIP_CDS_DESIGN_OPT_REPAIR_DESIGN=1` disables optimization and clock grouping but keeps tie repair and refinement. `SKIP_CDS_DESIGN_OPT_REPAIR=1` also skips those two operations. Supply binding and placement checks still run. For a failed tie connection, see [Innovus tie cell names](issue.md#innovus-tie-cell-names).
 
 The final GP pass on each die and both DesignOpt passes run `checkPlace -noPreplaced` with the other die fixed. If the final GP check fails with repair enabled, that pass tries `refinePlace` once in the same tier view and records the recheck in `*_refined.rpt`. The original report remains available. A remaining violation or unplaced cell blocks publication. Zero-round GP and repair-disabled passes never run this retry. Check the per-pass reports under `REPORTS_DIR`. An interrupted producer leaves a `.incomplete` marker. Rerun that stage to unblock the next consumer. Each placement manifest lists the saved images in pass order under `images` and keeps `png_out` for the last saved image.
 
@@ -162,7 +165,7 @@ After placement, DesignOpt, CTS and post-route optimization, `cds::connect_missi
 | `cds-cts-finalize` | `4_1_cts_receive_opt.{def,v,sdc}` | `4_cts.{def,v,sdc}` | Report clock crossings and publish the routed clock checkpoint. |
 | `cds-route` with single-pass routing | `4_cts.{def,v,sdc}` | `5_route.{def,v,sdc}` and `${DESIGN}_postRoute.enc.dat` | Propagate clocks and run one `routeDesign` with `LEF_FILES_ROUTE`. |
 | `cds-route` with `CDS_CELL_FLIP_PIN_ACCESS=1` | `4_cts.{def,v,sdc}` and the platform profile | Same route checkpoint, plus the pin and anchor audits | [Route the flipped view, map access vias, route the original view and audit the anchors](cadence_pin_access.md). |
-| `cds-restore` | `5_route.{def,v,sdc}` and optional `${DESIGN}_postRoute.enc.dat` | Final summary, evaluation JSON and reports | Prefer `restoreDesign` on the native checkpoint. Import the text pair when ENC is absent. Run `extract_report -postRoute`. |
+| `cds-restore` | `5_route.{def,v,sdc}` and optional `${DESIGN}_postRoute.enc.dat` | Final summary, evaluation JSON and reports | Prefer `restoreDesign` on the native checkpoint. Import the corresponding text checkpoint when ENC is absent. Run `extract_report -postRoute`. |
 
 `5_route.incomplete` blocks evaluation after a failed route retry. Rerun the failed route before evaluating. For heterogeneous sites the evaluation process temporarily recreates a missing row grid for `timeDesign` without writing to the checkpoint. `cds-final` explicitly imports the text checkpoint and exposes the configured native or SPEF RC evaluation policy.
 
@@ -210,8 +213,8 @@ Run with a working X display. [Snapshot helpers](../scripts_cadence/stage_images
 - [Hybrid runner](../test/common/run_hybrid.sh) replaces the fixed-host AES experiments. Both of the following examples start from an existing legal placement, fork a new variant and stop at `3_place`.
 
 ```bash
-bash test/common/run_hybrid.sh asap7_3D gcd cds cds_to_ord ord-design-opt
-bash test/common/run_hybrid.sh asap7_3D gcd ord ord_to_cds cds-design-opt
+bash test/common/run_hybrid.sh nangate45_3D gcd gcd_cds cds_to_ord ord-design-opt
+bash test/common/run_hybrid.sh nangate45_3D gcd gcd_demo ord_to_cds cds-design-opt
 ```
 
 ## Case options and repair switches
@@ -240,6 +243,7 @@ Set these through the design/platform config or the environment. The `*_ARGS` va
 | `CDS_PIN_ACCESS_PROFILE` | Cell pairs, layer names and via mapping. Nangate45 and ASAP7 share the active OpenROAD technology LEF across passes. |
 | `CDS_ROUTE_USE_AUTO_VIA` | NanoRoute `-routeUseAutoVia`. Default 1. Nangate45 3D uses 0 for the fixed via library mapped by its profile. Independent of `CDS_GENERATE_VIAS`. |
 | `CDS_ROUTE_ARGS` | `routeDesign` in single-pass routing, route-only or the second Cell-Flip pass |
+| `TIMING_DRIVEN_ROUTING` | Defaults to 1. Controls NanoRoute `-routeWithTimingDriven` in 2D and 3D, including staged ECO. Set 0 to disable. SI remains independent. Zero-iteration pin access forces both off during harvest. |
 | `DETAILED_ROUTE_END_ITERATION` | NanoRoute detailed-route end iteration, default 20 |
 | `CDS_POSTROUTE_OPT_ARGS` | Optional staged `optDesign -postRoute` |
 

@@ -27,9 +27,10 @@ This first experiment uses geometry and connectivity, without a new slack or
 cross-tier weighting objective. The incremental placement is not legalization;
 normal downstream per-tier legalization and routing remain required. The XY
 coordinates are mapped, not copied literally, because 2D and 3D dies differ.
-This path is implemented for the OpenROAD `ord-io` → `ord-2d-opt` → `ord-tier-partition` → `ord-pre` →
-`ord-3d-floorplan` → `ord-3d-io` pipeline; it does not change Cadence IO placement
-or legacy PDN entrypoints that separately invoke `io_place.tcl`.
+A fresh OpenROAD run follows `ord-io` → `ord-2d-opt` → `ord-tier-partition`
+→ `ord-3d-floorplan` → `ord-3d-io`. Partitioning maps the winning assignment.
+Only a restart from saved partition files needs `ord-pre`. This switch leaves
+Cadence IO placement and standalone PDN entry points unchanged.
 
 With the flag disabled, the original IO/placement operations are retained and
 any stale feedback handoff in the 2D results directory is removed.
@@ -38,7 +39,7 @@ any stale feedback handoff in the 2D results directory is removed.
 `legacy` (default) groups IO on a single partition for scoring. Both estimates
 are recorded in `partition.result.tcl`. The scoring choice is independent of
 the feedback switch. To compare IO geometry with the same RC and score policy,
-run both variants from RTL.
+run both variants from RTL. Use the same setup as the [GCD walkthrough](gcd.md).
 
 ```bash
 PIN3D_PARTITION_IO_POLICY=assigned PIN3D_PARTITION_ESTIMATE_RC=1 \

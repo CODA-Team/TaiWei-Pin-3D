@@ -1,8 +1,8 @@
 # Test Script Guide
 
-This directory contains the stable entry points for running, rerunning, evaluating, and inspecting 3D flow test cases.
+Start with [GCD on Nangate45](../DOC/gcd.md). All commands run from the repository root. The full launcher takes **platform, variant, tool, design**. The single-stage wrapper adds a Make target. The GUI and hybrid wrappers infer the tool from the target.
 
-Use these scripts as the public interface. Strategy documents under `DOC/` should describe behavior and architecture, but should not embed ad hoc runtime-artifact paths.
+Use a new variant for any run you want to keep. Fresh launches clean that variant in all four output directories. An isolated stage run overwrites its own outputs and leaves downstream results untouched. Regenerate the downstream stages before comparing final reports.
 
 ## Common Wrappers
 
@@ -10,23 +10,17 @@ Use these scripts as the public interface. Strategy documents under `DOC/` shoul
 
 - `test/common/run_case.sh <ord|cds> <case_dir>`
 
-Examples:
-
 ```bash
-bash test/common/run_case.sh ord test/asap7_3D/ibex/ord
-bash test/common/run_case.sh cds test/asap7_3D/ibex/cds
+FLOW_VARIANT=gcd_demo bash test/common/run_case.sh ord test/nangate45_3D/gcd/ord
+FLOW_VARIANT=gcd_cds bash test/common/run_case.sh cds test/nangate45_3D/gcd/cds
 ```
 
-What it does:
-
-- resolves the repo root from the case directory
-- selects the correct launcher
-- forwards `FLOW_VARIANT`, `USE_FLOW`, and other flow environment variables
+The case directory determines the flow root, platform and design. Choose one of the two commands. Without `FLOW_VARIANT`, the wrappers use `openroad` and `cadence` respectively. Use the same name when evaluating the results.
 
 ### Inspect stage options
 
 ```bash
-bash test/common/run_stage.sh asap7_3D review openroad bp_quad ord-show-config
+bash test/common/run_stage.sh nangate45_3D gcd_demo openroad gcd ord-show-config
 ```
 
 This prints the 2D and 3D case settings, their sources and effective repair
@@ -38,36 +32,30 @@ to choose where to set an override.
 
 - `test/common/run_stage.sh <enablement> <flow_variant> <use_flow> <design_nickname> <make_target>`
 
-Examples:
-
 ```bash
-bash test/common/run_stage.sh asap7_3D ORD_CI openroad ibex ord-route
-bash test/common/run_stage.sh asap7_3D cadence cadence ibex cds-route
+bash test/common/run_stage.sh nangate45_3D gcd_demo openroad gcd ord-route
+bash test/common/run_stage.sh nangate45_3D gcd_cds cadence gcd cds-route
 ```
 
-Use this when:
+Both commands require an existing `4_cts`. The grouped `ord-route` target runs global and detailed routing. `cds-route` uses the platform’s Innovus routing policy. Rerun the corresponding evaluation after either command.
 
-- reproducing a bug at a single stage
-- rerunning `cts`, `route`, `final`, or `restore` without launching the whole flow
-- validating a local Tcl change quickly
+`TIMING_DRIVEN_ROUTING=1` is the shared default. OpenROAD adds `-resistance_aware` to initial and incremental GRT. Innovus sets `-routeWithTimingDriven true` for signal routing. Set `TIMING_DRIVEN_ROUTING=0` on the wrapper command or in the case config to disable it. For older Cadence configurations, replace `CDS_ROUTE_TIMING_DRIVEN` with this shared name. The [GCD example](../DOC/gcd.md#keep-the-clock-tree-fixed) compares routing and repair independently.
 
 ### Run evaluation only
 
 - `test/common/eval_case.sh <ord|cds> <case_dir>`
 
-Examples:
-
 ```bash
-bash test/common/eval_case.sh ord test/asap7_3D/ibex/ord
-bash test/common/eval_case.sh cds test/asap7_3D/ibex/cds
+FLOW_VARIANT=gcd_demo bash test/common/eval_case.sh ord test/nangate45_3D/gcd/ord
+FLOW_VARIANT=gcd_cds bash test/common/eval_case.sh cds test/nangate45_3D/gcd/cds
 ```
 
-Behavior:
+Both evaluations require Innovus. For OpenROAD alone, use `ord-final` on a routed OpenROAD variant.
 
 - `ord` evaluation runs `cds-final`
 - `cds` evaluation runs `cds-restore`
 
-This asymmetric contract is the supported CI policy:
+CI uses the following evaluation policy.
 
 - `ord` means OpenROAD-origin results with native OpenROAD metrics plus Cadence `cds-final` eval
 - `cds` means Cadence-origin results with native Cadence metrics plus Cadence `cds-restore` eval
@@ -83,19 +71,21 @@ The `--compare-only` path skips this check.
 
 - `python3 util/run_internal_ci.py <smoke|full>`
 
-Examples:
+The smoke preset uses GCD. Limit it to one platform and one worker for a first run. The OpenROAD contract also requires an Innovus evaluation. Use [the open-source GCD walkthrough](../DOC/gcd.md) when that license is unavailable.
 
 ```bash
-python3 util/run_internal_ci.py smoke
-python3 util/run_internal_ci.py full --jobs 6
-python3 util/run_internal_ci.py smoke --flow ord
-python3 util/run_internal_ci.py smoke --host-list hnode19 hnode21 --max-jobs-per-host 1
-python3 util/run_internal_ci.py smoke --research-cds-openroad-eval
+python3 util/run_internal_ci.py smoke --tech nangate45_3D --case gcd --jobs 1 --flow ord --no-sync-missing
 ```
 
-Behavior:
+For both origins, use the default `--flow all`. Check the inputs before expanding to the `full` preset or using host dispatch.
 
-- runs supported contracts only by default:
+```bash
+python3 util/run_internal_ci.py --help
+```
+
+The default CI runner uses these conventions.
+
+- Supported contracts
   - `ord` flow -> native OpenROAD metrics + Cadence `cds-final` eval
   - `cds` flow -> native Cadence metrics + Cadence `cds-restore` eval
 - default CI variants are derived from `--variant-base`:
@@ -114,7 +104,7 @@ Behavior:
     - `designs/<tech>/<case>/ci/cds/cadence_eval.json`
 - if `--research-cds-openroad-eval` is enabled, it also compares against:
   - `designs/<tech>/<case>/ci/research/cds/openroad_eval.json`
-- if a baseline JSON is missing, seeds it from the current run automatically
+- By default CI seeds a missing baseline JSON from the current run. The example uses `--no-sync-missing` so a missing reference fails the comparison.
 
 ## OpenROAD Entry Points
 
@@ -122,14 +112,11 @@ Behavior:
 
 - `test/openroad/ORD_3D_NEW_FLOW.sh <enablement> <flow_variant> <use_flow> <design_nickname>`
 
-Examples:
-
 ```bash
-bash test/openroad/ORD_3D_NEW_FLOW.sh asap7_3D ORD_CI openroad ibex
-bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D debug_variant openroad swerv_wrapper
+NUM_CORES=4 bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D gcd_demo openroad gcd
 ```
 
-The launcher uses `config2d.mk` through partitioning and `config.mk` from `ord-pre` onward. Both write into the same experiment directory. A new run clears the selected variant. `run_stage.sh` runs only the requested target. `START_FROM` runs that target and all later stages without cleaning.
+A fresh launch uses `config2d.mk` through partitioning. Partitioning also loads the target library settings and maps the winning assignment. The 3D stages use `config.mk`. Only a mapping restart or partition reuse needs `ord-pre`. Both write into the same experiment directory. A new run clears the selected variant. `run_stage.sh` runs only the requested target. `START_FROM` runs that target and all later stages without cleaning.
 
 ```bash
 # Generate one baseline, rerun the 2D optimizer alone, then continue at partitioning.
@@ -146,7 +133,7 @@ See the [stage and option guide](../DOC/openroad_3d_cooptimization_strategy.md) 
 
 ### Allow-net comparison matrix
 
-The matrix varies `PIN3D_ALLOW_NET_FLOW` and uses the same partition for both arms. The source variant must exist for every selected case. Use `FLOW_VARIANT_BASE` to select the output prefix. The default experiment uses unsplit IO.
+The matrix varies `PIN3D_ALLOW_NET_FLOW` and uses the same partition for both arms. The source variant must exist for every selected case. Use `FLOW_VARIANT_BASE` to select the output prefix. Both arms use the same IO policy.
 
 ```bash
 MATRIX_CASES=nangate45_3D:gcd REUSE_2DPART_FROM_VARIANT=example \
@@ -161,18 +148,18 @@ Use one command from the repository root. The Make target selects the viewer.
 An `ord-*` target opens OpenROAD and a `cds-*` target opens Innovus.
 Use the exact variant that produced the requested stage.
 
-```bash
+```text
 bash test/common/open_gui.sh <platform> <variant> <design> <target> [--input] [--check]
 ```
 
 ### 1. Check the files first
 
-Replace `swerv_demo_01` with your variant. These examples assume a completed
-[Swerv hybrid run](#swerv-wrapper-hybrid-flow).
+Use the completed [OpenROAD example](../DOC/gcd.md) for these checks.
 
 ```bash
-bash test/common/open_gui.sh nangate45_3D swerv_demo_01 swerv_wrapper cds-design-opt --check
-bash test/common/open_gui.sh nangate45_3D swerv_demo_01 swerv_wrapper ord-route-global --check
+bash test/common/open_gui.sh nangate45_3D gcd_demo gcd ord-design-opt --input --check
+bash test/common/open_gui.sh nangate45_3D gcd_demo gcd ord-design-opt --check
+bash test/common/open_gui.sh nangate45_3D gcd_demo gcd ord-route-global --check
 ```
 
 `--check` needs Bash and tclsh. It prints the case config, LEF selection and
@@ -197,13 +184,12 @@ If OpenROAD reports a GL driver failure on a remote desktop, try
 `LIBGL_ALWAYS_SOFTWARE=1` for that command. If the X connection itself
 fails, check the display owner and X11 authentication before launching.
 
-Open one view at a time to compare the input and output of Innovus preCTS
-optimization, then inspect the global routes in OpenROAD.
+Open one view at a time. Compare the input and output of DesignOpt, then inspect the routing congestion. After the [hybrid run](#gcd-hybrid-flow), use `gcd_cds_opt gcd cds-design-opt` in place of `gcd_demo gcd ord-design-opt` to inspect the Innovus result.
 
 ```bash
-bash test/common/open_gui.sh nangate45_3D swerv_demo_01 swerv_wrapper cds-design-opt --input
-bash test/common/open_gui.sh nangate45_3D swerv_demo_01 swerv_wrapper cds-design-opt
-bash test/common/open_gui.sh nangate45_3D swerv_demo_01 swerv_wrapper ord-route-global
+bash test/common/open_gui.sh nangate45_3D gcd_demo gcd ord-design-opt --input
+bash test/common/open_gui.sh nangate45_3D gcd_demo gcd ord-design-opt
+bash test/common/open_gui.sh nangate45_3D gcd_demo gcd ord-route-global
 ```
 
 OpenROAD reads ODB or DEF and SDC. Innovus uses the selected stage's
@@ -237,38 +223,20 @@ Use this viewer for physical inspection. Signoff or extracted timing results
 must come from the corresponding evaluation reports. Opening the GUI does
 not replay optimization, SPEF extraction or the timing analysis sequence.
 
-## Swerv Wrapper hybrid flow
+## GCD hybrid flow
 
-Load the Cadence tools and configure the OpenROAD installation in `env.sh` or
-the environment. Run from the repository root with a new variant. The script
-reserves its log directory and stops on the first failed stage.
+Keep the OpenROAD baseline `gcd_demo` intact. The [hybrid launcher](common/run_hybrid.sh) takes **platform, design, source variant, destination variant, targets**. It checks the incoming checkpoint and runs only the named targets. Use a fresh destination and make Innovus available for the first command.
 
 ```bash
-NUM_CORES=16 bash experiment_scripts/HYBRID_SWERV.sh swerv_demo_01
+# Copy 3_legalize.{def,v,sdc}, then publish 3_place with Innovus.
+bash test/common/run_hybrid.sh nangate45_3D gcd gcd_demo gcd_cds_opt cds-design-opt
+bash test/common/open_gui.sh nangate45_3D gcd_cds_opt gcd cds-design-opt --check
+
+# Continue with OpenROAD through routing and final reporting.
+START_FROM=ord-cts bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D gcd_cds_opt openroad gcd
 ```
 
-For a Slurm cluster, submit from the same directory. Adjust the partition,
-CPU count, memory and time to suit the cluster. The launcher uses
-`SLURM_CPUS_PER_TASK` when set.
-
-```bash
-sbatch -p eda -N 1 -n 1 -c 16 --mem=24G --time=06:00:00 experiment_scripts/HYBRID_SWERV.sh swerv_demo_02
-```
-
-The first five targets use `designs/nangate45_3D/swerv_wrapper/config2d.mk`.
-The remaining stages use `config.mk`. The target list is in
-[HYBRID_SWERV.sh](../experiment_scripts/HYBRID_SWERV.sh). To repeat a single
-stage, use `test/common/run_stage.sh` with the existing variant. To fork an
-existing `3_legalize` checkpoint into a fresh placement/CTS experiment, run
-
-```bash
-bash test/common/run_hybrid.sh nangate45_3D swerv_wrapper swerv_demo_01 swerv_opt_01 cds-design-opt ord-cts ord-cts-post
-```
-
-The full experiment ends in `ord-final`. Check `6_finish.rpt` for both setup
-and hold violations, `5_route_drc_count.txt` for routing DRC and
-`openroad_eval.json` for logical cross-tier nets and physical HB vias. All
-three files are under `reports/nangate45_3D/swerv_wrapper/<variant>/`.
+The [DesignOpt comparison](../DOC/gcd.md#compare-designopt) runs the same test with OpenROAD from the identical text checkpoint. Keep routing in a single tool. The separate [SweRV script](../experiment_scripts/HYBRID_SWERV.sh) has its own design and front end.
 
 ## Cadence Entry Points
 
@@ -276,14 +244,11 @@ three files are under `reports/nangate45_3D/swerv_wrapper/<variant>/`.
 
 - `test/commercial/CDS_3D_NEW_FLOW.sh <enablement> <flow_variant> <use_flow> <design_nickname>`
 
-Examples:
-
 ```bash
-bash test/commercial/CDS_3D_NEW_FLOW.sh asap7_3D cadence cadence ibex
-bash test/commercial/CDS_3D_NEW_FLOW.sh asap7_nangate45_3D cadence_debug cadence swerv_wrapper
+NUM_CORES=4 bash test/commercial/CDS_3D_NEW_FLOW.sh nangate45_3D gcd_cds cadence gcd
 ```
 
-Useful environment variables mirror the OpenROAD launcher:
+The launcher accepts these environment settings.
 
 - `NUM_CORES`
 - `OUTER_ITERATIONS`
@@ -299,7 +264,7 @@ STOP_AFTER=cds-design-opt bash test/commercial/CDS_3D_NEW_FLOW.sh nangate45_3D c
 bash test/common/run_hybrid.sh nangate45_3D gcd cds_place hybrid_cts ord-cts ord-cts-post
 ```
 
-Only a fresh start cleans the selected variant. Use a new destination for hybrid runs.
+A fresh start, including `START_FROM=cds-synth`, cleans the selected variant. Use a new destination for hybrid runs.
 
 ### Allow-net comparison matrix
 
@@ -309,39 +274,35 @@ Compare Cadence optimization masks on the same design with `MODE_MATRIX="allowne
 
 ## Per-Case Wrappers
 
-Each design directory also contains tiny per-case wrappers such as:
+Case directories expose the same launchers through short wrappers.
 
-- `test/asap7_3D/ibex/ord/run.sh`
-- `test/asap7_3D/ibex/cds/run.sh`
+- `test/nangate45_3D/gcd/ord/run.sh`
+- `test/nangate45_3D/gcd/cds/run.sh`
 
-These are convenient when:
-
-- you already know the exact case directory
-- you want a short command that plugs into `run_case.sh`
-- you want to keep CI or regression scripts compact
+Use these paths in scripts that already select a case directory.
 
 ## Example Workflows
 
 ### Fresh OpenROAD run
 
 ```bash
-FLOW_VARIANT=ORD_CI bash test/asap7_3D/ibex/ord/run.sh
+FLOW_VARIANT=gcd_demo bash test/nangate45_3D/gcd/ord/run.sh
 ```
 
 ### Resume one OpenROAD stage
 
 ```bash
-bash test/common/run_stage.sh asap7_3D ORD_CI openroad ibex ord-cts-post
+bash test/common/run_stage.sh nangate45_3D gcd_demo openroad gcd ord-cts-post
 ```
 
 ### Fresh Cadence run
 
 ```bash
-FLOW_VARIANT=cadence bash test/asap7_3D/ibex/cds/run.sh
+FLOW_VARIANT=gcd_cds bash test/nangate45_3D/gcd/cds/run.sh
 ```
 
 ### Re-extract final metrics only
 
 ```bash
-bash test/common/run_stage.sh asap7_3D cadence cadence ibex cds-restore
+bash test/common/run_stage.sh nangate45_3D gcd_cds cadence gcd cds-restore
 ```
