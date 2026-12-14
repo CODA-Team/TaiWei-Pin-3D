@@ -115,7 +115,8 @@ class LauncherTests(unittest.TestCase):
         ):
             self.record.unlink()
             line, = self.launch(target=target, SKIP_INCREMENTAL_REPAIR="1",
-                                GLOBAL_ROUTE_ARGS="-congestion_iterations 17", **opts)
+                                GLOBAL_ROUTE_ARGS="-congestion_iterations 17", TIMING_DRIVEN_ROUTING="0", **opts)
+            self.assertEqual("TIMING_DRIVEN_ROUTING=0" in line.split(), "ord-route-global" in members)
             for stage, name in stages.items():
                 self.assertEqual(f"{name}={opts[name]}" in line.split(), stage in members, target)
             if "ord-route-global" in members:

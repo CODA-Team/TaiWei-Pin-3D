@@ -19,6 +19,7 @@ TIER_ALLOW_NET              active (default), all, upper-only or bottom-only for
 CDS_CTS_RECEIVE_ROOTS       Optional pre-CTS pairs of clock net and receiving buffer master
 SKIP_CDS_CTS_OWNER_REPAIR_POSTCTS=1   Skip only the owner postCTS pass after CCOpt
 CDS_ROUTE_TARGET            cds-route (default) or cds-tiered-postroute-eco
+TIMING_DRIVEN_ROUTING       NanoRoute timing-driven routing (default 1, set 0 to disable)
 SKIP_STAGE_IMAGES=1         Disable snapshots and final GUI pictures
 SKIP_CDS_*_REPAIR=1         Skip optional repair in the named Cadence stage
 
@@ -86,7 +87,7 @@ binary_switches=(
   SKIP_CDS_DESIGN_OPT_REPAIR SKIP_CDS_DESIGN_OPT_REPAIR_DESIGN
   SKIP_CDS_CTS_OWNER_REPAIR SKIP_CDS_CTS_OWNER_REPAIR_POSTCTS SKIP_CDS_CTS_RECEIVE_REPAIR SKIP_CDS_POSTROUTE_REPAIR
   SKIP_CDS_ROUTE_REPAIR CDS_CELL_FLIP_PIN_ACCESS CDS_ROUTE_DRC_ECO CDS_PIN_ACCESS_REROUTE_CLOCKS
-  CDS_ROUTE_SI_DRIVEN CDS_ROUTE_USE_AUTO_VIA CDS_ROUTE_TIMING_DRIVEN CDS_GENERATE_VIAS SKIP_STAGE_IMAGES
+  CDS_ROUTE_SI_DRIVEN CDS_ROUTE_USE_AUTO_VIA CDS_GENERATE_VIAS SKIP_STAGE_IMAGES
 )
 for flag in "${binary_switches[@]}"; do
   [[ "${!flag:-0}" =~ ^[01]$ ]] || flow_error "$flag must be 0 or 1"

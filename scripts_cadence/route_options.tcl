@@ -31,15 +31,14 @@ proc route_apply_router_setup {iterations {mode full}} {
   cds::log_cmd setNanoRouteMode -grouteExpWithTimingDriven false
   cds::log_cmd setNanoRouteMode -drouteEndIteration $iterations
   cds::log_cmd setNanoRouteMode -drouteVerboseViolationSummary 1
+  set si [cds_boolean CDS_ROUTE_SI_DRIVEN 1]
+  set timing [cds_boolean TIMING_DRIVEN_ROUTING 1]
   if {$mode eq "-harvest" && $iterations == 0} {
-    cds::log_cmd setNanoRouteMode -routeWithSiDriven false
-    cds::log_cmd setNanoRouteMode -routeWithTimingDriven false
-  } else {
-    set si [cds_boolean CDS_ROUTE_SI_DRIVEN 1]
-    set timing [cds_boolean CDS_ROUTE_TIMING_DRIVEN 1]
-    cds::log_cmd setNanoRouteMode -routeWithSiDriven [expr {$si ? "true" : "false"}]
-    cds::log_cmd setNanoRouteMode -routeWithTimingDriven [expr {$timing ? "true" : "false"}]
+    set si 0
+    set timing 0
   }
+  cds::log_cmd setNanoRouteMode -routeWithSiDriven [expr {$si ? "true" : "false"}]
+  cds::log_cmd setNanoRouteMode -routeWithTimingDriven [expr {$timing ? "true" : "false"}]
   set auto_via [cds_boolean CDS_ROUTE_USE_AUTO_VIA 1]
   cds::log_cmd setNanoRouteMode -routeUseAutoVia [expr {$auto_via ? "true" : "false"}]
   cds::log_cmd setNanoRouteMode -routeWithViaInPin "1:1"

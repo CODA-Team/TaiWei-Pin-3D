@@ -158,6 +158,9 @@ export HB_VIA_DENSITY ?= 0.5
 export CUTS_PER_NET ?= 1
 export CUT_TOL ?= 0
 
+# Resistance-aware OpenROAD GRT or timing-driven Innovus routing.
+export TIMING_DRIVEN_ROUTING ?= 1
+
 # GLOBAL_ROUTE_ARGS replaces the flow defaults. A platform grid still applies
 # to command-line overrides unless the caller selected a grid explicitly.
 export GLOBAL_ROUTE_ARGS ?= -verbose -congestion_iterations 30
@@ -1227,7 +1230,6 @@ else
   export CDS_CELL_FLIP_PIN_ACCESS ?= $(if $(strip $(CDS_PIN_ACCESS_PROFILE)),1,0)
 endif
 export CDS_ROUTE_USE_AUTO_VIA ?= 1
-export CDS_ROUTE_TIMING_DRIVEN ?= 1
 export CDS_ROUTE_SI_DRIVEN ?= 1
 export CDS_PIN_ACCESS_ITERATIONS ?= 1
 export CDS_PIN_ACCESS_REROUTE_CLOCKS ?= 0

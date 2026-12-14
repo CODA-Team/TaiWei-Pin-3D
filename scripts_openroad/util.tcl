@@ -146,6 +146,23 @@ proc get_env_args {env_var} {
   return $extra_args
 }
 
+# One switch owns -resistance_aware, including runs that replace GLOBAL_ROUTE_ARGS.
+proc global_route_args {} {
+  set timing [_get TIMING_DRIVEN_ROUTING 1]
+  if {$timing ni {0 1}} {
+    error "TIMING_DRIVEN_ROUTING must be 0 or 1, got '$timing'"
+  }
+  # Put the flag first so a trailing option with a missing value still fails.
+  set options {}
+  if {$timing} { lappend options -resistance_aware }
+  foreach arg [get_env_args GLOBAL_ROUTE_ARGS] {
+    # OpenSTA also accepts unambiguous prefixes such as -res.
+    if {[string match "-r*" $arg] && [string first $arg -resistance_aware] == 0} { continue }
+    lappend options $arg
+  }
+  return $options
+}
+
 # Stage and operation switches use 0/1. A parent skip always wins. Resolve
 # and log every operation once, before either die modifies the database.
 proc stage_skip_repair {name {fallback ""}} {

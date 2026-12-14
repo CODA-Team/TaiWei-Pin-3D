@@ -48,6 +48,7 @@ init_flow() {
   check_flow_name enablement "$ENABLEMENT"
   check_flow_name variant "$FLOW_VARIANT"
   check_flow_name design "$DESIGN_NICKNAME"
+  [[ "${TIMING_DRIVEN_ROUTING-1}" =~ ^[01]$ ]] || flow_error "TIMING_DRIVEN_ROUTING must be 0 or 1"
   if [[ "$USE_FLOW" == openroad ]]; then check_repair_switches; fi
 
   cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -94,14 +95,14 @@ run_make() {
   local -a owner=(CTS_ARGS CTS_DPL_ARGS "${repair_owner[@]}" OPENROAD_CTS_REPAIR_CLOCK_INVERTERS
                   OPENROAD_CTS_REPAIR_CLOCK_NETS_IN_CTS OPENROAD_CTS_OWNER_REPAIR_CLOCK_NETS)
   local -a receive=(CTS_POST_DPL_ARGS "${repair_post[@]}" SKIP_CTS_REPAIR_TIMING)
-  local -a grt=(GLOBAL_ROUTE_ARGS "${repair_grt[@]}" SKIP_INCREMENTAL_REPAIR)
+  local -a grt=(TIMING_DRIVEN_ROUTING GLOBAL_ROUTE_ARGS "${repair_grt[@]}" SKIP_INCREMENTAL_REPAIR)
   local -a drt=(DETAILED_ROUTE_ARGS "${repair_drt[@]}" SKIP_ANTENNA_REPAIR_POST_DRT MAX_REPAIR_ANTENNAS_ITER_DRT)
   case "$target" in
     cds-floorplan|cds-io|cds-2d-opt|cds-preplace|cds-3d-flow-2dpart)
       overrides=(CDS_PREPLACE_FLOORPLAN_ARGS CDS_2D_OPT_ARGS CDS_2D_OPT_PLACE_ARGS CDS_PREPLACE_ARGS
                  SKIP_CDS_2D_OPT_REPAIR SKIP_CDS_PREPLACE_REPAIR SKIP_2D_OPT_REPAIR) ;;
     cds-2d_flow)
-      overrides=(CDS_2D_OPT_ARGS CDS_2D_OPT_PLACE_ARGS CDS_CTS_ARGS DETAILED_ROUTE_END_ITERATION
+      overrides=(CDS_2D_OPT_ARGS CDS_2D_OPT_PLACE_ARGS CDS_CTS_ARGS TIMING_DRIVEN_ROUTING DETAILED_ROUTE_END_ITERATION
                  SKIP_CDS_2D_OPT_REPAIR SKIP_CDS_CTS_OWNER_REPAIR SKIP_CDS_POSTROUTE_REPAIR) ;;
     cds-global-place*|cds-place-init)
       overrides=(OUTER_ITERATIONS CDS_PLACE_MODE_ARGS CDS_INITIAL_PLACE_ARGS CDS_GLOBAL_PLACE_ARGS CDS_GLOBAL_PLACE_NO_REPAIR_ARGS
@@ -119,7 +120,7 @@ run_make() {
                  CDS_CTS_OWNER_OPT_ARGS CDS_CTS_RECEIVE_OPT_ARGS SKIP_CDS_CTS_OWNER_REPAIR
                  SKIP_CDS_CTS_OWNER_REPAIR_POSTCTS SKIP_CDS_CTS_RECEIVE_REPAIR) ;;
     cds-route|cds-route-only|cds-tiered-postroute-eco|cds-postroute-receive|cds-postroute-owner|cds-postroute-finalize)
-      overrides=(CTS_LAYER "${tier_policy[@]}" CDS_ROUTE_ARGS CDS_ROUTE_TIMING_DRIVEN CDS_ROUTE_SI_DRIVEN
+      overrides=(CTS_LAYER "${tier_policy[@]}" CDS_ROUTE_ARGS TIMING_DRIVEN_ROUTING CDS_ROUTE_SI_DRIVEN
                  CDS_ROUTE_USE_AUTO_VIA DETAILED_ROUTE_END_ITERATION CDS_CELL_FLIP_PIN_ACCESS
                  CDS_PIN_ACCESS_PROFILE CDS_PIN_ACCESS_ITERATIONS CDS_PIN_ACCESS_ROUTE_ARGS
                  CDS_PIN_ACCESS_REROUTE_CLOCKS CDS_ROUTE_DRC_ECO SKIP_CDS_ROUTE_REPAIR

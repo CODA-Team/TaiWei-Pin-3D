@@ -140,6 +140,27 @@ set ::env(SKIP_GRT_REPAIR) 0
 source $stage
 if {$::observe_route_dpl ne $expected} {error "explicit GRT repair did not override the design default"}
 puts "GR_REPAIR_SWITCH_PASS"
+# Check the initial route and both boundaries of every incremental reroute.
+set ::env(GLOBAL_ROUTE_ARGS) {-grid_origin {0 0} -res -resistance_aware}
+proc global_route {args} {
+  incr ::route_calls
+  set flags [lsearch -all -inline -glob $args -res*]
+  if {[llength $flags] != $::env(TIMING_DRIVEN_ROUTING) || "-res" in $flags} {
+    error "Wrong resistance-aware routing flag count in $args"
+  }
+  if {[lindex $args [expr {[lsearch -exact $args -grid_origin] + 1}]] ne "0 0"} {
+    error "Missing grid override in $args"
+  }
+}
+foreach ::env(TIMING_DRIVEN_ROUTING) {0 1} {
+  set ::route_calls 0
+  source $stage
+  if {$::route_calls != 9} {error "Expected 1 initial and 8 incremental route calls"}
+}
+unset ::env(TIMING_DRIVEN_ROUTING)
+set ::env(GLOBAL_ROUTE_ARGS) {}
+proc global_route {args} {}
+puts "GR_TIMING_DRIVEN_PASS"
 # Observe actual stage dispatch, including the shared timing reroute. Each
 # row sets the four child switches, expected commands and DPL limits per die.
 foreach {switches phases budgets} {

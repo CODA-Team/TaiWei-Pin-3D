@@ -6,6 +6,7 @@
 # GLOBAL_ROUTE_ARGS applies to initial and incremental GRT. User guide and
 # congestion report paths apply only to the first pass. The stage controls
 # incremental boundaries, per-repair reports and the final route.guide.
+# TIMING_DRIVEN_ROUTING=1 adds -resistance_aware to every GRT call.
 # SKIP_GRT_REPAIR=1 skips the per-tier design/setup/hold repairs.
 # SKIP_GRT_REPAIR_TIMING=1 skips both SETUP and HOLD, leaving DESIGN alone.
 # SKIP_GRT_REPAIR falls back to the legacy SKIP_INCREMENTAL_REPAIR, then 0.
@@ -61,7 +62,7 @@ set CONGESTION_REPORT [file join $REPORTS_DIR congestion.rpt]
 set gr_incomplete [file rootname $ODB_OUT].incomplete
 close [open $gr_incomplete w]
 
-set route_args [get_env_args GLOBAL_ROUTE_ARGS]
+set route_args [global_route_args]
 set incremental_route_args [pin3d_incremental_route_args $route_args]
 set skip_repair [stage_skip_repair SKIP_GRT_REPAIR]
 set skip_design [repair_step_skipped SKIP_GRT_REPAIR_DESIGN $skip_repair]

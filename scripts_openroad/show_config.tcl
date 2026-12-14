@@ -43,7 +43,10 @@ puts "Platform file  $::env(PLATFORM_DIR)/config.mk"
 show_options {Technology and routing view} {
   USE_FLOW PROCESS TECH_LEF SC_LEF SET_RC_TCL MAKE_TRACKS FASTROUTE_TCL
   TAPCELL_TCL PDN_TCL MIN_ROUTING_LAYER MIN_CLK_ROUTING_LAYER MAX_ROUTING_LAYER
-  RCX_RULES PIN3D_REQUIRE_RCX_LAYER_MATCH
+  RCX_RULES PIN3D_REQUIRE_RCX_LAYER_MATCH TIMING_DRIVEN_ROUTING
+}
+if {"-resistance_aware" in [global_route_args]} {
+  puts "  GRT will use -resistance_aware for initial and incremental routing."
 }
 show_bond_options
 show_options {Run and floorplan (CORE_UTILIZATION in percent)} {

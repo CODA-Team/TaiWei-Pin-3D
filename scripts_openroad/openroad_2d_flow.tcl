@@ -175,8 +175,13 @@ set skip_hold [repair_step_skipped SKIP_GRT_REPAIR_HOLD $skip_timing]
 source_env_var_if_exists PRE_GLOBAL_ROUTE_TCL
 log_cmd source $::env(FASTROUTE_TCL)
 log_cmd pin_access
+set route_args [global_route_args]
+# GRT resets resistance awareness on each call. Keep other 2D overrides
+# on the initial pass, as before.
+set incremental_route_args {}
+if {"-resistance_aware" in $route_args} { lappend incremental_route_args -resistance_aware }
 try {
-  log_cmd global_route -congestion_report_file $global_route_congestion_report {*}[get_env_args GLOBAL_ROUTE_ARGS]
+  log_cmd global_route -congestion_report_file $global_route_congestion_report {*}$route_args
 } on error {message options} {
   catch {write_db $::env(RESULTS_DIR)/5_1_grt-failed.odb}
   if {[_get GENERATE_ARTIFACTS_ON_FAILURE 1]} {
@@ -194,9 +199,9 @@ if {[env_var_exists_and_non_empty DONT_USE_CELLS]} {
 }
 if {!$skip_design} {
   log_cmd repair_design {*}[repair_design_args] {*}[get_env_args REPAIR_DESIGN_ARGS]
-  log_cmd global_route -start_incremental
+  log_cmd global_route {*}$incremental_route_args -start_incremental
   legalize_inserted_cells post_repair_design
-  log_cmd global_route -end_incremental \
+  log_cmd global_route {*}$incremental_route_args -end_incremental \
     -congestion_report_file $::env(REPORTS_DIR)/congestion_post_repair_design.rpt
 }
 if {!$skip_setup || !$skip_hold} {
@@ -206,9 +211,9 @@ if {!$skip_setup || !$skip_hold} {
   if {$skip_setup} { lappend timing_args -hold }
   if {$skip_hold}  { lappend timing_args -setup }
   repair_timing_helper {*}$timing_args
-  log_cmd global_route -start_incremental
+  log_cmd global_route {*}$incremental_route_args -start_incremental
   legalize_inserted_cells post_repair_timing
-  log_cmd global_route -end_incremental \
+  log_cmd global_route {*}$incremental_route_args -end_incremental \
     -congestion_report_file $::env(REPORTS_DIR)/congestion_post_repair_timing.rpt
 }
 log_cmd estimate_parasitics -global_routing

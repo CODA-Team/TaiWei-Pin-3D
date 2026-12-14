@@ -27,6 +27,7 @@ set SDC_OUT     [file join $RESULTS_DIR 5_route.sdc]
 set ENC_OUT     [file join $OBJECTS_DIR ${DESIGN}_postRoute.enc]
 set PNG_OUT     [file join $LOG_DIR 5_route.png]
 set iterations  [_get DETAILED_ROUTE_END_ITERATION 20]
+set route_timing [cds_boolean TIMING_DRIVEN_ROUTING 1]
 set skip_place  [cds_skip SKIP_CDS_2D_OPT_REPAIR]
 set skip_cts    [cds_skip SKIP_CDS_CTS_OWNER_REPAIR]
 set skip_route  [cds_skip SKIP_CDS_POSTROUTE_REPAIR]
@@ -102,7 +103,7 @@ cds_stage_image [file join $LOG_DIR 4_cts.png] clock
 cds::log_cmd setNanoRouteMode -grouteExpWithTimingDriven false
 cds::log_cmd setNanoRouteMode -drouteEndIteration $iterations
 cds::log_cmd setNanoRouteMode -routeWithSiDriven true
-cds::log_cmd setNanoRouteMode -routeWithTimingDriven true
+cds::log_cmd setNanoRouteMode -routeWithTimingDriven [expr {$route_timing ? "true" : "false"}]
 cds::log_cmd setNanoRouteMode -routeUseAutoVia true
 cds::log_cmd setNanoRouteMode -routeWithViaInPin "1:1"
 cds::log_cmd setNanoRouteMode -routeWithViaOnlyForStandardCellPin "1:1"

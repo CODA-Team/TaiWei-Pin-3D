@@ -92,6 +92,15 @@ source [lindex $argv 0]
         self.assertIn("-routeWithTimingDriven true", harvest)
         self.assertIn("-routeWithSiDriven true", harvest)
 
+    def test_timing_driven_routing_does_not_change_si(self):
+        for phase in ("harvest", "route"):
+            log = self.stage(phase, TIMING_DRIVEN_ROUTING="0")
+            self.assertIn("-routeWithTimingDriven false", log)
+            self.assertIn("-routeWithSiDriven true", log)
+            log = self.stage(phase, TIMING_DRIVEN_ROUTING="1", CDS_ROUTE_SI_DRIVEN="0")
+            self.assertIn("-routeWithTimingDriven true", log)
+            self.assertIn("-routeWithSiDriven false", log)
+
     def test_short_harvest_keeps_checks_and_full_route_options(self):
         harvest = self.stage("harvest", CDS_PIN_ACCESS_ITERATIONS="0")
         self.assertIn("-drouteEndIteration 0", harvest)

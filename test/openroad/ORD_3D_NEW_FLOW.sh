@@ -34,6 +34,7 @@ Optional environment variables:
   CTS_ARGS, CTS_DPL_ARGS, CTS_POST_DPL_ARGS, REPAIR_DESIGN_ARGS, RCX_ARGS
                           See each stage Tcl for option defaults and precedence
   GLOBAL_ROUTE_ARGS       Replace GRT options, retaining the platform grid unless specified
+  TIMING_DRIVEN_ROUTING   Resistance-aware initial and incremental GRT (default 1, set 0 to disable)
   DETAILED_ROUTE_ARGS     Replace the default DRT tuning options
   SKIP_STAGE_IMAGES=1     Disable OpenROAD stage/final images (default: enabled)
   DISPLAY=:N              Optional X display; default batch rendering uses Qt offscreen

@@ -61,6 +61,20 @@ class FlowConfigTests(unittest.TestCase):
         for key in ("PIN3D_DPL_MAX_DISPLACEMENT_UPPER", "PIN3D_CTS_DPL_MAX_DISPLACEMENT"):
             self.assertEqual(self.value(out, key), ("60 80", "PIN3D_DPL_MAX_DISPLACEMENT"))
 
+    def test_shared_timing_driven_routing(self):
+        case = "nangate45_3D/gcd"
+        key = "TIMING_DRIVEN_ROUTING"
+        for flow, target in (("openroad", "ord-show-config"), ("cadence", "cds-show-config")):
+            for config in ("config2d.mk", "config.mk"):
+                options = dict(config=config, target=target, USE_FLOW=flow)
+                default = self.make(case, **options)
+                disabled = self.make(case, f"{key}=0", **options)
+                self.assertEqual(self.value(default, key), ("1", "Makefile"))
+                self.assertEqual(self.value(disabled, key), ("0", "command line"))
+                if flow == "openroad":
+                    self.assertIn("-resistance_aware", default)
+                    self.assertNotIn("-resistance_aware", disabled)
+
     def test_platform_grid_with_route_overrides(self):
         case = "asap7_3D/gcd"
         args = "-allow_congestion -grid_origin {0 0}"
