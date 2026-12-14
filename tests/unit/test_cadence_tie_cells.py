@@ -233,6 +233,59 @@ def test_cadence_tie_pg_reconnect_runtime_guards():
     )
 
 
+def test_cadence_tie_pg_reconnect_uses_single_instance():
+    tie_cells = read("scripts_cadence/tie_cells.tcl")
+
+    require(
+        "-singleInstance $inst" in tie_cells,
+        "tie PG reconnect must target one instance with -singleInstance",
+    )
+    require(
+        re.search(r"-inst\s+\$inst\b", tie_cells) is None,
+        "globalNetConnect has no -inst option, and an abbreviated -inst resolves to "
+        "-instBasename pattern matching, which silently misses bracketed instance names",
+    )
+
+    output = run_tcl(
+        r"""
+        source scripts_cadence/tie_cells.tcl
+        set ::calls {}
+        proc dbGet {args} {
+          set query [lindex $args 0]
+          if {$query eq "-e"} { set query [lindex $args 1] }
+          switch -- $query {
+            top.insts { return {tie0} }
+            top.nets { return {vdd vss} }
+            top.pgNets { return {} }
+            vdd.name { return VDD }
+            vss.name { return VSS }
+            tie0.cell.name { return LOGIC1_X1 }
+            tie0.name { return {{PIN3D_tie[0]}} }
+            default { return "" }
+          }
+        }
+        proc globalNetConnect {args} { lappend ::calls $args }
+        pc::_connect_tie_cell_pg {LOGIC1_X1 LOGIC0_X1} unit
+        if {[llength $::calls] != 4} {
+          error "expected 4 globalNetConnect calls for one tie instance, got [llength $::calls]: $::calls"
+        }
+        foreach call $::calls {
+          if {[lsearch -exact $call "-singleInstance"] < 0} {
+            error "globalNetConnect must use -singleInstance, got: $call"
+          }
+          if {[lsearch -exact $call "-inst"] >= 0} {
+            error "globalNetConnect must not use -inst, got: $call"
+          }
+          if {[lindex $call end-1] ne "PIN3D_tie\[0\]"} {
+            error "tie instance name must be passed without Tcl list braces, got: $call"
+          }
+        }
+        puts "OK single-instance reconnect"
+        """
+    )
+    require("OK single-instance reconnect" in output, "runtime single-instance check did not run")
+
+
 def main():
     tests = [
         test_asap7_nangate45_bottom_tie_polarity,
@@ -240,6 +293,7 @@ def main():
         test_cadence_tie_repair_commands,
         test_cadence_tie_pg_reconnect_filters_null_handles_and_missing_nets,
         test_cadence_tie_pg_reconnect_runtime_guards,
+        test_cadence_tie_pg_reconnect_uses_single_instance,
     ]
     for test in tests:
         test()

@@ -72,7 +72,7 @@ proc pc::_inst_matches_active_tier {inst_ptr} {
   set ref_name ""
   set inst_name ""
   catch { set ref_name [dbGet $inst_ptr.cell.name] }
-  catch { set inst_name [dbGet $inst_ptr.name] }
+  catch { set inst_name [lindex [dbGet $inst_ptr.name] 0] }
 
   switch -- $tier {
     upper {
@@ -140,7 +140,7 @@ proc pc::_tie_cell_instance_names {tie_cells} {
     }
 
     set inst_name ""
-    catch { set inst_name [dbGet $inst_ptr.name] }
+    catch { set inst_name [lindex [dbGet $inst_ptr.name] 0] }
     if {$inst_name eq "" || $inst_name eq "0x0"} {
       continue
     }
@@ -174,10 +174,10 @@ proc pc::_connect_tie_cell_pg {tie_cells {stage "tie_hilo"}} {
 
   puts "INFO\[pc\]: reconnect tie PG stage=$stage tie_instances=[llength $inst_names] pwr=$pwr_net gnd=$gnd_net"
   foreach inst $inst_names {
-    globalNetConnect $pwr_net -type pgpin -pin VDD -inst $inst -override
-    globalNetConnect $gnd_net -type pgpin -pin VSS -inst $inst -override
-    globalNetConnect $pwr_net -type tiehi -inst $inst -override
-    globalNetConnect $gnd_net -type tielo -inst $inst -override
+    globalNetConnect $pwr_net -type pgpin -pin VDD -singleInstance $inst -override
+    globalNetConnect $gnd_net -type pgpin -pin VSS -singleInstance $inst -override
+    globalNetConnect $pwr_net -type tiehi -singleInstance $inst -override
+    globalNetConnect $gnd_net -type tielo -singleInstance $inst -override
   }
 }
 
