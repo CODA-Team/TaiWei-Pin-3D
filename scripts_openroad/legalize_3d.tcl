@@ -1,7 +1,7 @@
 # ============================================================
 # legalize_3d.tcl
 # Legalize each die in the same full-stack OpenROAD database.
-# Input:  3_global_place.odb/.sdc from ord-global-place.
+# Input:  3_global_place.{def,v,sdc} or a current native ODB with its SDC.
 # Output: 3_legalize.{odb,def,v,sdc}. DEF and Verilog also support Innovus.
 # Upper then bottom. LEGALIZE_ARGS appends DPL options. The displacement
 # budget uses PIN3D_DPL_MAX_DISPLACEMENT_<TIER> then the shared fallback.
@@ -20,6 +20,7 @@ set RESULTS_DIR [_get RESULTS_DIR]
 set IMAGES_DIR  [file join [_get REPORTS_DIR] images]
 set stage_name  legalize
 set ODB_IN      [file join $RESULTS_DIR 3_global_place.odb]
+set DEF_IN      [file join $RESULTS_DIR 3_global_place.def]
 set SDC_IN      [file join $RESULTS_DIR 3_global_place.sdc]
 set ODB_OUT     [file join $RESULTS_DIR 3_legalize.odb]
 set DEF_OUT     [file join $RESULTS_DIR 3_legalize.def]
@@ -29,11 +30,13 @@ set SDC_OUT     [file join $RESULTS_DIR 3_legalize.sdc]
 set legalize_args [get_env_args LEGALIZE_ARGS]
 set padding [_get CELL_PAD_IN_SITES_DETAIL_PLACEMENT]
 
-# 3. Use the native GP database. Cross-tool handoff starts after legalization.
+# 3. Retain native state when available. A portable import starts in a
+# fresh variant with a connected DEF and no tool-specific database.
+set design_in $ODB_IN
 if {![file isfile $ODB_IN] || [file exists $ODB_IN.stale]} {
-  error "Run ord-global-place to produce a current $ODB_IN before ord-legalize"
+  set design_in $DEF_IN
 }
-load_design $ODB_IN $SDC_IN "Starting 3D legalization"
+load_design $design_in $SDC_IN "Starting 3D legalization"
 utl::set_metrics_stage "place__legalize__{}"
 report_placement_metrics legalize before
 

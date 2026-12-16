@@ -1,7 +1,7 @@
 # ============================================================
 # pdn_3d.tcl
 # Generate bottom, then upper PDN using one full-stack database.
-# Input:  2_5_place_macro_bottom.def, 1_synth.sdc.
+# Input:  2_5_place_macro_bottom.def/.sdc.
 # Output: 2_floorplan.def/.v/.sdc; one image after each die.
 # PDN_ONLY_TIER selects both (default), bottom, or upper. Standalone bottom
 # writes 2_6_floorplan_pdn_bottom.def/.v as the standalone upper input.
@@ -34,7 +34,7 @@ proc validate_pdn_args {args} {
 set RESULTS_DIR [_get RESULTS_DIR]
 set IMAGES_DIR  [file join [_get REPORTS_DIR] images]
 set DEF_IN      [file join $RESULTS_DIR 2_5_place_macro_bottom.def]
-set SDC_IN      [file join $RESULTS_DIR 1_synth.sdc]
+set SDC_IN      [pin3d_checkpoint_sdc $DEF_IN]
 set DEF_OUT     [file join $RESULTS_DIR 2_floorplan.def]
 set V_OUT       [file join $RESULTS_DIR 2_floorplan.v]
 set SDC_OUT     [file join $RESULTS_DIR 2_floorplan.sdc]
@@ -47,11 +47,12 @@ switch -- [_get PDN_ONLY_TIER both] {
     set pdn_tiers {bottom}
     set DEF_OUT [file join $RESULTS_DIR 2_6_floorplan_pdn_bottom.def]
     set V_OUT   [file join $RESULTS_DIR 2_6_floorplan_pdn_bottom.v]
-    set SDC_OUT $SDC_IN
+    set SDC_OUT [file rootname $DEF_OUT].sdc
   }
   upper {
     set pdn_tiers {upper}
     set DEF_IN [file join $RESULTS_DIR 2_6_floorplan_pdn_bottom.def]
+    set SDC_IN [pin3d_checkpoint_sdc $DEF_IN]
   }
   default { error "PDN_ONLY_TIER must be both, bottom or upper" }
 }

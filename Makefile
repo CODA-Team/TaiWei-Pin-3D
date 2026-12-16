@@ -256,6 +256,19 @@ define _start_checkpoint
 	done
 endef
 
+# List the native checkpoint order once. Updating an upstream stage
+# invalidates existing descendants, including results left by failed retries.
+ord_checkpoints := 2_3_floorplan_3d 2_4_floorplan_io 2_5_place_macro_upper \
+                   2_5_place_macro_bottom 2_floorplan 3_global_place 3_legalize \
+                   3_place 4_0_cts 4_cts 5_1_grt 5_route 6_final
+_ord_tail = $(wordlist 2,$(words $(1)),$(1))
+_ord_after = $(if $(strip $(1)),\
+  $(if $(filter $(2),$(firstword $(1))),$(call _ord_tail,$(1)),\
+    $(call _ord_after,$(call _ord_tail,$(1)),$(2))))
+define _start_ord_checkpoint
+	$(call _start_checkpoint,$(1),$(2),$(call _ord_after,$(ord_checkpoints),$(2)))
+endef
+
 # The Tcl completion line also catches an early exit with a zero process status.
 define _finish_cds_checkpoint
 	@grep -Fxq '$(3) $(1)' "$(LOG_DIR)/$(2).log" || { echo "[ERROR][CDS] $@ did not publish $(1)" >&2; exit 1; }
@@ -602,32 +615,42 @@ ord-pre:
 ord-3d-floorplan:
 	@echo "[ORD] 3D floorplan"
 	@$(call _mkstdirs)
+	$(call _start_ord_checkpoint,$(DESIGN_NAME)_3D.fp,2_3_floorplan_3d)
 	$(call _run_with_tmp_log,$(LOG_DIR)/2_3_floorplan_3d.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/floorplan_3d.tcl)
+	@rm -f -- "$(RESULTS_DIR)/2_3_floorplan_3d.incomplete"
 
 .PHONY: ord-3d-io
 ord-3d-io:
 	@echo "[ORD] 3D IO placement"
 	@$(call _mkstdirs)
+	$(call _start_ord_checkpoint,2_3_floorplan_3d,2_4_floorplan_io)
 	$(call _run_with_tmp_log,$(LOG_DIR)/2_4_floorplan_io.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/io_place_3d.tcl)
+	@rm -f -- "$(RESULTS_DIR)/2_4_floorplan_io.incomplete"
 
 .PHONY: ord-place-macro-upper
 ord-place-macro-upper:
 	@echo "[ORD] Macro placement upper"
 	@$(call _mkstdirs)
+	$(call _start_ord_checkpoint,2_4_floorplan_io,2_5_place_macro_upper)
 	$(call _run_with_tmp_log,$(LOG_DIR)/2_5_place_macro_upper.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/place_macro_upper.tcl)
+	@rm -f -- "$(RESULTS_DIR)/2_5_place_macro_upper.incomplete"
 
 .PHONY: ord-place-macro-bottom
 ord-place-macro-bottom:
 	@echo "[ORD] Macro placement bottom"
 	@$(call _mkstdirs)
+	$(call _start_ord_checkpoint,2_5_place_macro_upper,2_5_place_macro_bottom)
 	$(call _run_with_tmp_log,$(LOG_DIR)/2_5_place_macro_bottom.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/place_macro_bottom.tcl)
+	@rm -f -- "$(RESULTS_DIR)/2_5_place_macro_bottom.incomplete"
 
 # Default PDN is one process; single-die targets are explicit debug entries.
 .PHONY: ord-3d-pdn-only ord-3d-pdn-only-bottom ord-3d-pdn-only-upper
 ord-3d-pdn-only:
 	@echo "[ORD] 3D PDN (bottom then upper)"
 	@$(call _mkstdirs)
+	$(call _start_ord_checkpoint,2_5_place_macro_bottom,2_floorplan)
 	$(call _run_with_tmp_log,$(LOG_DIR)/2_6_floorplan_pdn.log,PDN_ONLY_TIER=both LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/pdn_3d.tcl)
+	@rm -f -- "$(RESULTS_DIR)/2_floorplan.incomplete"
 
 ord-3d-pdn-only-bottom:
 	@echo "[ORD] 3D PDN only bottom"
@@ -641,6 +664,17 @@ ord-3d-pdn-only-upper:
 
 # ----- Pre-CTS 3D placement (full LEF, in-memory die switching) -----
 # All OpenROAD physical stages after 2_floorplan load LEF_FILES, not COVER LEFs.
+# Use the same single-corner Liberty models as the physical flow.
+.PHONY: ord-handoff-libs
+ord-handoff-libs:
+	@test -n "$(strip $(LIB_FILES))" || { echo "Set TAIWEI_LEC_LIBS for an explicit Liberty corner" >&2; exit 1; }
+	@printf 'HANDOFF_LIB %s\n' $(LIB_FILES)
+
+# Read-only technology checks for an isolated portable checkpoint.
+.PHONY: ord-check-handoff
+ord-check-handoff:
+	@LEF_FILES="$(LEF_FILES)" $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/check_handoff.tcl
+
 # Validate the resolved 3D configuration before invalidating a checkpoint.
 .PHONY: ord-check-design-opt
 ord-check-design-opt:
@@ -652,21 +686,21 @@ ord-design-opt ord-placement ord-3d-flow: ord-check-design-opt
 ord-global-place:
 	@echo "[ORD] 3D global placement"
 	@$(call _mkstdirs)
-	$(call _start_checkpoint,2_floorplan,3_global_place,3_legalize 3_place)
+	$(call _start_ord_checkpoint,2_floorplan,3_global_place)
 	$(call _run_with_tmp_log,$(LOG_DIR)/3_global_place.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/global_place_3d.tcl)
 	@rm -f -- "$(RESULTS_DIR)/3_global_place.incomplete"
 
 ord-legalize:
 	@echo "[ORD] 3D legalization"
 	@$(call _mkstdirs)
-	$(call _start_checkpoint,3_global_place,3_legalize,3_place)
+	$(call _start_ord_checkpoint,3_global_place,3_legalize)
 	$(call _run_with_tmp_log,$(LOG_DIR)/3_legalize.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/legalize_3d.tcl)
 	@rm -f -- "$(RESULTS_DIR)/3_legalize.incomplete"
 
 ord-design-opt:
 	@echo "[ORD] 3D design optimization and legalization"
 	@$(call _mkstdirs)
-	$(call _start_checkpoint,3_legalize,3_place)
+	$(call _start_ord_checkpoint,3_legalize,3_place)
 	$(call _run_with_tmp_log,$(LOG_DIR)/3_design_opt.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/design_opt_3d.tcl)
 	@rm -f -- "$(RESULTS_DIR)/3_place.incomplete"
 
@@ -679,38 +713,46 @@ ord-placement:
 # ----- CTS / Route / Finish -----
 .PHONY: ord-cts
 ord-cts:
-	$(call _require_checkpoint,3_place)
 	@echo "[ORD] CTS owner-tree"
 	@$(call _mkstdirs)
+	$(call _start_ord_checkpoint,3_place,4_0_cts)
 	$(call _run_with_tmp_log,$(LOG_DIR)/4_0_cts.log,LEF_FILES="$(LEF_FILES)" COVER_LAYER="$(COVER_LAYER)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/cts.tcl)
+	@rm -f -- "$(RESULTS_DIR)/4_0_cts.incomplete"
 
 .PHONY: ord-cts-post
 ord-cts-post:
 	@echo "[ORD] CTS receive-opt"
 	@$(call _mkstdirs)
+	$(call _start_ord_checkpoint,4_0_cts,4_cts)
 	$(call _run_with_tmp_log,$(LOG_DIR)/4_1_cts_post.log,LEF_FILES="$(LEF_FILES)" COVER_LAYER="$(COVER_LAYER)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/cts_post.tcl)
+	@rm -f -- "$(RESULTS_DIR)/4_cts.incomplete"
 
 .PHONY: ord-cts-3d
 ord-cts-3d:
-	$(call _require_checkpoint,3_place)
 	@echo "[ORD] True 3D CTS"
 	@$(call _mkstdirs)
+	$(call _start_ord_checkpoint,3_place,4_cts)
 	@mkdir -p "$(CTS3D_WORK_DIR)"
 	$(call _run_with_tmp_log,$(LOG_DIR)/4_cts_3d.log,. "$(SCRIPTS_3DCTS_DIR)/cts_params.env"; LEF_FILES="$(LEF_FILES)" COVER_LAYER="$(COVER_LAYER)" $(TIME_CMD) $(OPENROAD_CMD) $(SCRIPTS_3DCTS_DIR)/cts_3d.tcl)
 	$(call _run_with_tmp_log,$(LOG_DIR)/4_cts_3d_owner_legalize.log,LEF_FILES="$(LEF_FILES)" COVER_LAYER="$(COVER_LAYER)" CTS3D_ACTIVE_TIER="$(CTS_LAYER)" CTS3D_LEGALIZE_INPUT_DEF="$(RESULTS_DIR)/4_cts_3d_raw.def" CTS3D_LEGALIZE_OUTPUT_DEF="$(RESULTS_DIR)/4_cts_3d_owner_legal.def" CTS3D_LEGALIZE_DIRTY_FILE="$(CTS3D_WORK_DIR)/dirty_$(CTS_LAYER).tcl" CTS3D_WRITE_CANONICAL=0 $(TIME_CMD) $(OPENROAD_CMD) $(SCRIPTS_3DCTS_DIR)/cts_3d_finalize_tier.tcl)
 	$(call _run_with_tmp_log,$(LOG_DIR)/4_cts_3d_receive_legalize.log,LEF_FILES="$(LEF_FILES)" COVER_LAYER="$(COVER_LAYER)" CTS3D_ACTIVE_TIER="$(COVER_LAYER)" CTS3D_LEGALIZE_INPUT_DEF="$(RESULTS_DIR)/4_cts_3d_owner_legal.def" CTS3D_LEGALIZE_OUTPUT_DEF="$(RESULTS_DIR)/4_cts.def" CTS3D_LEGALIZE_DIRTY_FILE="$(CTS3D_WORK_DIR)/dirty_$(COVER_LAYER).tcl" CTS3D_WRITE_CANONICAL=1 $(TIME_CMD) $(OPENROAD_CMD) $(SCRIPTS_3DCTS_DIR)/cts_3d_finalize_tier.tcl)
+	@rm -f -- "$(RESULTS_DIR)/4_cts.incomplete"
 
 .PHONY: ord-route-global
 ord-route-global:
 	@echo "[ORD] Global route"
 	@$(call _mkstdirs)
+	$(call _start_ord_checkpoint,4_cts,5_1_grt)
 	$(call _run_with_tmp_log,$(LOG_DIR)/5_1_grt.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/global_route.tcl)
+	@rm -f -- "$(RESULTS_DIR)/5_1_grt.incomplete"
 
 .PHONY: ord-route-detail
 ord-route-detail:
 	@echo "[ORD] Detailed route"
 	@$(call _mkstdirs)
+	$(call _start_ord_checkpoint,5_1_grt,5_route)
 	$(call _run_with_tmp_log,$(LOG_DIR)/5_2_route.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/detail_route.tcl)
+	@rm -f -- "$(RESULTS_DIR)/5_route.incomplete"
 
 .PHONY: ord-route
 ord-route:
@@ -725,6 +767,7 @@ ord-route-3d-cts: ord-route
 ord-final:
 	@echo "[ORD] final_report ..."
 	@$(call _mkstdirs)
+	$(call _start_ord_checkpoint,5_route,6_final)
 	$(call _run_with_tmp_log,$(LOG_DIR)/6_report.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/final_report.tcl)
 ifneq ($(SKIP_REPORT_METRICS),1)
 	@echo "[ORD] Extract eval JSON"
@@ -734,6 +777,7 @@ ifneq ($(SKIP_REPORT_METRICS),1)
 		--openroad-result-dir "$(RESULTS_DIR)" \
 		--openroad-output "$(REPORTS_DIR)/openroad_eval.json"
 endif
+	@rm -f -- "$(RESULTS_DIR)/6_final.incomplete"
 
 .PHONY: ord-3d-flow-2dpart
 ord-3d-flow-2dpart:

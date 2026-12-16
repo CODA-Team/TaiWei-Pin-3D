@@ -1,9 +1,9 @@
 # ============================================================
 # io_place_3d.tcl  (ord-3d-io)
 # Place signal ports on their partition-assigned die, bottom then upper.
-# Input:  2_3_floorplan_3d.def, 1_synth.sdc, partition.txt.
+# Input:  2_3_floorplan_3d.def/.sdc, partition.txt.
 # PIN3D_IO_FEEDBACK=1 also reads io_feedback_assignment.list from ord-io.
-# Output: 2_4_floorplan_io.def/.v and a verified two-die IO listing.
+# Output: 2_4_floorplan_io.def/.v/.sdc and a verified two-die IO listing.
 # ============================================================
 
 source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
@@ -20,7 +20,7 @@ set LOG_DIR      [_get LOG_DIR]
 set RESULTS_DIR  [_get RESULTS_DIR]
 set IMAGES_DIR   [file join [_get REPORTS_DIR] images]
 set DEF_IN       [file join $RESULTS_DIR 2_3_floorplan_3d.def]
-set SDC_IN       [file join $RESULTS_DIR 1_synth.sdc]
+set SDC_IN       [pin3d_checkpoint_sdc $DEF_IN]
 set PARTITION_IN [file join $RESULTS_DIR partition.txt]
 set FEEDBACK_IN  [file join $RESULTS_DIR io_feedback_assignment.list]
 set AUDIT_OUT    [file join $LOG_DIR io_feedback_mapping.rpt]
@@ -73,4 +73,5 @@ report_floorplan_metrics 2_4_floorplan_io
 pin3d_save_stage_image [file join $IMAGES_DIR 2_4_floorplan_io.webp] io
 log_cmd write_def $DEF_OUT
 log_cmd write_verilog $V_OUT
+file copy -force $SDC_IN [file rootname $DEF_OUT].sdc
 exit

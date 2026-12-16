@@ -1,5 +1,8 @@
 # Adding an OpenROAD stage
 
+For external executables, start with the [portable DEF, Verilog and SDC interface](stage_exchange.md). The example below is for an in-process OpenROAD extension.
+
+
 Use the [stage map](openroad_3d_cooptimization_strategy.md#stage-map) to find the upstream checkpoint and its first downstream reader. Start with a separate Make target and a new experiment variant so the existing flow remains reproducible.
 
 ## Expose the algorithm to Tcl

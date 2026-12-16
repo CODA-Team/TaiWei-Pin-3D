@@ -98,6 +98,27 @@ proc report_power_with_inputs {filename} {
   }
 }
 
+# Run each check independently. OpenSTA returns true for a clean check and
+# prints the count on failure. Preserve the original warning in 6_finish.rpt.
+proc _check_setup_count {filename option label} {
+  set start [file size $filename]
+  if {[catch {check_setup $option >> $filename} passed]} {
+    puts "WARN(OR): check_setup $option unavailable: $passed"
+    return N/A
+  }
+  if {$passed eq "1"} { return 0 }
+  if {$passed eq "0"} {
+    set fh [open $filename r]
+    seek $fh $start
+    set text [string trim [read $fh]]
+    close $fh
+    set pattern [format {^Warning: There (?:is|are) ([0-9]+) %ss?\.$} $label]
+    if {[regexp $pattern $text _ count] && $count > 0} { return $count }
+  }
+  puts "WARN(OR): unknown result for check_setup $option"
+  return N/A
+}
+
 proc report_metrics { stage when { include_erc true } { include_clock_skew true } } {
   if { [env_var_equals SKIP_REPORT_METRICS 1] } {
     return
@@ -106,10 +127,22 @@ proc report_metrics { stage when { include_erc true } { include_clock_skew true 
   set filename $::env(REPORTS_DIR)/${stage}_[string map {" " "_"} $when].rpt
   set fileId [open $filename w]
   close $fileId
+  set precision {}
+  if {$when eq "finish"} {
+    # The STA UI unit can differ from the SPEF time unit. Preserve small
+    # violations and positive slack in both analysis directions.
+    report_puts "Time Unit [sta::unit_scale_suffix time]"
+    set unconstrained [_check_setup_count $filename -unconstrained_endpoints {unconstrained endpoint}]
+    set unclocked [_check_setup_count $filename -no_clock {unclocked register/latch pin}]
+    report_puts "unconstrained endpoint count $unconstrained"
+    report_puts "unclocked register/latch pin count $unclocked"
+    set precision {-digits 6}
+  }
   report_puts "\n=========================================================================="
   report_puts "$when report_tns"
   report_puts "--------------------------------------------------------------------------"
-  report_tns >> $filename
+  report_tns {*}$precision >> $filename
+  if {$when eq "finish"} { report_tns -min {*}$precision >> $filename }
   report_tns_metric
   report_tns_metric -hold
   
@@ -124,12 +157,14 @@ proc report_metrics { stage when { include_erc true } { include_clock_skew true 
   report_puts "\n=========================================================================="
   report_puts "$when report_wns"
   report_puts "--------------------------------------------------------------------------"
-  report_wns >> $filename
+  report_wns {*}$precision >> $filename
+  if {$when eq "finish"} { report_wns -min {*}$precision >> $filename }
 
   report_puts "\n=========================================================================="
   report_puts "$when report_worst_slack"
   report_puts "--------------------------------------------------------------------------"
-  report_worst_slack >> $filename
+  report_worst_slack {*}$precision >> $filename
+  if {$when eq "finish"} { report_worst_slack -min {*}$precision >> $filename }
   report_worst_slack_metric
   report_worst_slack_metric -hold
 
@@ -143,7 +178,8 @@ proc report_metrics { stage when { include_erc true } { include_clock_skew true 
     report_puts "\n=========================================================================="
     report_puts "$when report_clock_skew"
     report_puts "--------------------------------------------------------------------------"
-    report_clock_skew >> $filename
+    report_clock_skew -setup {*}$precision >> $filename
+    if {$when eq "finish"} { report_clock_skew -hold {*}$precision >> $filename }
     report_clock_skew_metric
     report_clock_skew_metric -hold
   }

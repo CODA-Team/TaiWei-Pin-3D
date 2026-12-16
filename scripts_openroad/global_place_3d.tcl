@@ -2,7 +2,7 @@
 # global_place_3d.tcl
 # Global placement for both tiers using one in-memory 3D database.
 # Input:  2_floorplan.def, 2_floorplan.sdc.
-# Output: 3_global_place.odb/.sdc for ord-legalize. Exchange begins at 3_legalize.
+# Output: 3_global_place.{def,v,sdc} plus a native ODB for ord-legalize.
 # Bootstrap uses full GPL passes on upper, upper, bottom. Then alternate
 # upper and bottom for OUTER_ITERATIONS routability-driven rounds (default 1).
 # INITIAL_PLACE_ARGS and GLOBAL_PLACE_ARGS append stage-local GPL options.
@@ -58,6 +58,8 @@ set stage_name  global_place
 set DEF_IN      [file join $RESULTS_DIR 2_floorplan.def]
 set SDC_IN      [file join $RESULTS_DIR 2_floorplan.sdc]
 set ODB_OUT     [file join $RESULTS_DIR 3_global_place.odb]
+set DEF_OUT     [file join $RESULTS_DIR 3_global_place.def]
+set V_OUT       [file join $RESULTS_DIR 3_global_place.v]
 set SDC_OUT     [file join $RESULTS_DIR 3_global_place.sdc]
 
 set initial_place_args [get_env_args INITIAL_PLACE_ARGS]
@@ -104,6 +106,8 @@ for {set i 1} {$i <= $iterations} {incr i} {
 report_placement_metrics global_place after
 pin3d_clear_macro_halos
 log_cmd write_db $ODB_OUT
+log_cmd write_def $DEF_OUT
+log_cmd write_verilog $V_OUT
 file delete -- $ODB_OUT.stale
 
 # Placement does not change timing constraints. Copy the input SDC verbatim

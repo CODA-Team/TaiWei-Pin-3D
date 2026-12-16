@@ -121,13 +121,13 @@ The first five targets use `config2d.mk`. The remaining targets use `config.mk`.
 | `ord-2d-opt` | [technology_dependent_optimization](../scripts_openroad/technology_dependent_optimization.tcl) | `1_synth.v` for baseline, `2_2_floorplan_io.def` for optimization | `2_3_physical_synth.odb/.def/.v` |
 | `ord-tier-partition` | [tier_partition](../scripts_openroad/tier_partition.tcl) | `2_3_physical_synth.odb`, `1_synth.sdc` | `partition.txt`, `partition.result.tcl`, `partition.simple_plan.txt`, `partition_sweep/`, `<design>_3D.fp.{v,def}` |
 | `ord-pre` (restart only) | [generate_3d_views](../scripts_openroad/generate_3d_views.tcl) | optimized `.v/.def`, `partition.txt`, platform cell map | `<design>_3D.fp.v/.def` |
-| `ord-3d-floorplan` | [floorplan_3d](../scripts_openroad/floorplan_3d.tcl) | `<design>_3D.fp.v` | `2_3_floorplan_3d.def/.v` |
-| `ord-3d-io` | [io_place_3d](../scripts_openroad/io_place_3d.tcl) | `2_3_floorplan_3d.def`, `partition.txt`, optional feedback | `2_4_floorplan_io.def/.v` |
-| `ord-place-macro-upper` | [place_macro_upper](../scripts_openroad/place_macro_upper.tcl) | `2_4_floorplan_io.def` | `2_5_place_macro_upper.def/.v` |
-| `ord-place-macro-bottom` | [place_macro_bottom](../scripts_openroad/place_macro_bottom.tcl) | `2_5_place_macro_upper.def` | `2_5_place_macro_bottom.def/.v` |
-| `ord-3d-pdn-only` | [pdn_3d](../scripts_openroad/pdn_3d.tcl) | `2_5_place_macro_bottom.def` | `2_floorplan.def/.v/.sdc` |
-| `ord-global-place` | [global_place_3d](../scripts_openroad/global_place_3d.tcl) | `2_floorplan.def/.sdc` | `3_global_place.odb/.sdc` |
-| `ord-legalize` | [legalize_3d](../scripts_openroad/legalize_3d.tcl) | `3_global_place.odb/.sdc` | `3_legalize.odb/.def/.v/.sdc` |
+| `ord-3d-floorplan` | [floorplan_3d](../scripts_openroad/floorplan_3d.tcl) | `<design>_3D.fp.v` | `2_3_floorplan_3d.def/.v/.sdc` |
+| `ord-3d-io` | [io_place_3d](../scripts_openroad/io_place_3d.tcl) | `2_3_floorplan_3d.def/.sdc`, `partition.txt`, optional feedback | `2_4_floorplan_io.def/.v/.sdc` |
+| `ord-place-macro-upper` | [place_macro_upper](../scripts_openroad/place_macro_upper.tcl) | `2_4_floorplan_io.def/.sdc` | `2_5_place_macro_upper.def/.v/.sdc` |
+| `ord-place-macro-bottom` | [place_macro_bottom](../scripts_openroad/place_macro_bottom.tcl) | `2_5_place_macro_upper.def/.sdc` | `2_5_place_macro_bottom.def/.v/.sdc` |
+| `ord-3d-pdn-only` | [pdn_3d](../scripts_openroad/pdn_3d.tcl) | `2_5_place_macro_bottom.def/.sdc` | `2_floorplan.def/.v/.sdc` |
+| `ord-global-place` | [global_place_3d](../scripts_openroad/global_place_3d.tcl) | `2_floorplan.def/.sdc` | `3_global_place.odb/.def/.v/.sdc` |
+| `ord-legalize` | [legalize_3d](../scripts_openroad/legalize_3d.tcl) | `3_global_place.odb` or `3_global_place.def`, plus `3_global_place.sdc` | `3_legalize.odb/.def/.v/.sdc` |
 | `ord-design-opt` | [design_opt_3d](../scripts_openroad/design_opt_3d.tcl) | `3_legalize.odb` or `3_legalize.def`, plus `3_legalize.sdc` | `3_place.odb/.def/.v/.sdc` |
 | `ord-cts` | [cts](../scripts_openroad/cts.tcl) | `3_place.def/.sdc` | `4_0_cts.odb/.def/.v/.sdc` |
 | `ord-cts-post` | [cts_post](../scripts_openroad/cts_post.tcl) | `4_0_cts.def/.sdc` | `4_cts.odb/.def/.v/.sdc` |
@@ -135,7 +135,7 @@ The first five targets use `config2d.mk`. The remaining targets use `config.mk`.
 | `ord-route-detail` | [detail_route](../scripts_openroad/detail_route.tcl) | `5_1_grt.odb/.sdc` | `5_route.odb/.def/.v/.sdc` |
 | `ord-final` | [final_report](../scripts_openroad/final_report.tcl) | `5_route.odb` (DEF fallback), `5_route.sdc` | `6_final.odb/.def/.v/.sdc`, `6_final.spef` with RCX |
 
-Run `ord-global-place` followed by `ord-legalize` before switching tools. The GP database is an internal restart point. Both tools exchange `3_legalize.{def,v,sdc}`. Innovus produces these files in `cds-global-place`, so `ord-design-opt` can read them directly.
+Use the [external stage interface](stage_exchange.md) to exchange DEF, structural Verilog and SDC from the initialized 3D floorplan through detailed routing. A native global placement also stores ODB for local restarts. Legalization accepts a connected DEF in a fresh variant. The existing OpenROAD/Innovus hybrid launcher groups GP and legalization and uses `3_legalize.{def,v,sdc}` at that boundary. Older pre-PDN restarts fall back to `1_synth.sdc` when a stage SDC is absent.
 
 `ord-preplace` groups 2D floorplan, IO and optimization. `ord-placement` groups GP, legalization and DesignOpt. `ord-route` runs GRT and DRT. These wrappers preserve each step's own log and checkpoint.
 

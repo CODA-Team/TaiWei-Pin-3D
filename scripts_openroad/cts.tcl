@@ -159,6 +159,8 @@ if {![env_var_equals SKIP_REPORT_METRICS 1]} {
 }
 
 pin3d_clear_macro_halos
+# Bind new buffers before exporting. External readers do not run load_design.
+pin3d_connect_existing_stdcell_pg
 log_cmd write_db $ODB_OUT
 log_cmd write_def $DEF_OUT
 log_cmd write_verilog $V_OUT

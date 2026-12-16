@@ -1,8 +1,8 @@
 # ============================================================
 # place_macro_bottom.tcl
 # Place bottom-tier macros in a separate OpenROAD process.
-# Input:  2_5_place_macro_upper.def, 1_synth.sdc (full LEF).
-# Output: 2_5_place_macro_bottom.def/.v, with unchanged constraints.
+# Input:  2_5_place_macro_upper.def/.sdc (full LEF).
+# Output: 2_5_place_macro_bottom.def/.v/.sdc, with unchanged constraints.
 # ============================================================
 
 # 1. Load utilities
@@ -18,7 +18,7 @@ set RESULTS_DIR [_get RESULTS_DIR]
 set IMAGES_DIR  [file join [_get REPORTS_DIR] images]
 set stage_name  macro-bottom
 set DEF_IN      [file join $RESULTS_DIR 2_5_place_macro_upper.def]
-set SDC_IN      [file join $RESULTS_DIR 1_synth.sdc]
+set SDC_IN      [pin3d_checkpoint_sdc $DEF_IN]
 set DEF_OUT     [file join $RESULTS_DIR 2_5_place_macro_bottom.def]
 set V_OUT       [file join $RESULTS_DIR 2_5_place_macro_bottom.v]
 set IMAGE_OUT   [file join $IMAGES_DIR 2_5_place_macro_bottom.webp]
@@ -36,4 +36,5 @@ pin3d_with_tier_view bottom {
 pin3d_clear_macro_halos
 log_cmd write_def $DEF_OUT
 log_cmd write_verilog $V_OUT
+file copy -force $SDC_IN [file rootname $DEF_OUT].sdc
 exit

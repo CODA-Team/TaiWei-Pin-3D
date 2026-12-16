@@ -14,6 +14,14 @@ proc _resolve_flow_path {path} {
   return [file normalize [file join $::env(RESULTS_DIR) $path]]
 }
 
+# Current 3D floorplan checkpoints carry their own constraints. Older
+# native runs stored one synthesis SDC shared by these early stages.
+proc pin3d_checkpoint_sdc {def} {
+  set local [file rootname $def].sdc
+  if {[file exists $local]} { return $local }
+  return [file join [file dirname $def] 1_synth.sdc]
+}
+
 proc load_design {design_file sdc_file msg} {
   set design_file [_resolve_flow_path $design_file]
   set sdc_file [_resolve_flow_path $sdc_file]

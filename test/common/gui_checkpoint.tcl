@@ -43,10 +43,11 @@ proc openroad_files {target side dir} {
   set root [file join $dir $stem]
   check_complete $root
 
-  # Before PDN the 3D flow still uses the synthesis constraints.
+  # Older floorplan checkpoints refer back to the synthesis constraints.
   set sdc $root.sdc
-  if {$stem in {2_2_floorplan_io 2_3_physical_synth 2_3_floorplan_3d 2_4_floorplan_io
-                2_5_place_macro_upper 2_5_place_macro_bottom 2_6_floorplan_pdn_bottom}
+  if {$stem in {2_2_floorplan_io 2_3_physical_synth}
+      || (![file exists $sdc] && $stem in {2_3_floorplan_3d 2_4_floorplan_io
+                2_5_place_macro_upper 2_5_place_macro_bottom 2_6_floorplan_pdn_bottom})
       || ($target eq "ord-io" && $side eq "in")} {
     set sdc [file join $dir 1_synth.sdc]
   }
@@ -55,7 +56,7 @@ proc openroad_files {target side dir} {
   # only copy of an exchanged placement in a hybrid variant.
   set design $root.odb
   if {($side eq "in" && $target in {ord-cts ord-cts-post ord-route-global ord-route})
-      || ![file exists $design]} {
+      || ![file exists $design] || [file exists $design.stale]} {
     set design $root.def
   }
   require_file $design

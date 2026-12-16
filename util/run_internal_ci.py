@@ -17,7 +17,9 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import run_experiments_remote as remote
-from run_experiments import discover_available_tasks
+from util.compare_eval_baselines import (
+    check_references, compare, evaluation_pairs, flow_variant, parse_comparison_args, selected_cases,
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -28,50 +30,6 @@ def parse_args() -> argparse.Namespace:
             "Cadence eval, and cds-origin with native Cadence plus cds-restore "
             "eval. Research-only cross-eval paths must be enabled explicitly."
         )
-    )
-    parser.add_argument(
-        "mode",
-        nargs="?",
-        choices=("smoke", "full"),
-        default="smoke",
-        help="smoke runs gcd only by default; full runs all matching cases.",
-    )
-    parser.add_argument(
-        "--flow",
-        choices=("ord", "cds", "all"),
-        default="all",
-        help="Which supported flow-origin contract(s) to run (default: all).",
-    )
-    parser.add_argument(
-        "--variant-base",
-        default="ORD_CI",
-        help="Base CI variant. Derived defaults are <base>__ord and <base>__cds.",
-    )
-    parser.add_argument(
-        "--ord-flow-variant",
-        help="Explicit variant for ord-flow outputs.",
-    )
-    parser.add_argument(
-        "--cds-flow-variant",
-        help="Explicit variant for cds-flow outputs.",
-    )
-    parser.add_argument(
-        "--repo-root",
-        type=Path,
-        default=REPO_ROOT,
-        help="Repository root (default: script parent).",
-    )
-    parser.add_argument(
-        "--tech",
-        action="append",
-        default=[],
-        help="Tech filter. Repeatable. Default: all matched techs.",
-    )
-    parser.add_argument(
-        "--case",
-        action="append",
-        default=[],
-        help="Case filter. Repeatable. Default: all matched cases.",
     )
     parser.add_argument(
         "--jobs",
@@ -98,18 +56,6 @@ def parse_args() -> argparse.Namespace:
         help="Status interval for run_experiments.py monitor mode.",
     )
     parser.add_argument(
-        "--num-shards",
-        type=int,
-        default=1,
-        help="Deterministic sharding forwarded to run_experiments.py.",
-    )
-    parser.add_argument(
-        "--shard-index",
-        type=int,
-        default=0,
-        help="Shard index forwarded to run_experiments.py.",
-    )
-    parser.add_argument(
         "--compare-only",
         action="store_true",
         help="Skip running experiments and compare existing outputs only.",
@@ -122,62 +68,7 @@ def parse_args() -> argparse.Namespace:
             "wrapper backend used for per-task jobs, then exit immediately."
         ),
     )
-    parser.add_argument(
-        "--research-cds-openroad-eval",
-        action="store_true",
-        help=(
-            "Also run the research-only cds-origin -> OpenROAD ord-final eval "
-            "path. This path is reported but does not block CI."
-        ),
-    )
-    parser.add_argument(
-        "--no-sync-missing",
-        dest="sync_missing",
-        action="store_false",
-        help="Fail instead of seeding missing baseline JSONs.",
-    )
-    parser.set_defaults(sync_missing=True)
-    return parser.parse_args()
-
-
-def _selected_cases(
-    repo_root: Path,
-    flows: list[str],
-    mode: str,
-    tech_filters: list[str],
-    case_filters: list[str],
-) -> list[tuple[str, str]]:
-    seen: set[tuple[str, str]] = set()
-    selected: list[tuple[str, str]] = []
-    tech_set = set(tech_filters)
-    if case_filters:
-        case_set = set(case_filters)
-    elif mode == "smoke":
-        case_set = {"gcd"}
-    else:
-        case_set = set()
-
-    for flow, tech, case in discover_available_tasks(repo_root):
-        if flow not in flows:
-            continue
-        if tech_set and tech not in tech_set:
-            continue
-        if case_set and case not in case_set:
-            continue
-        key = (tech, case)
-        if key in seen:
-            continue
-        seen.add(key)
-        selected.append(key)
-    return selected
-
-
-def _flow_variant(args: argparse.Namespace, flow: str) -> str:
-    if flow == "ord":
-        return args.ord_flow_variant or f"{args.variant_base}__ord"
-    if flow == "cds":
-        return args.cds_flow_variant or f"{args.variant_base}__cds"
-    raise ValueError(f"unsupported flow {flow}")
+    return parse_comparison_args(parser)
 
 
 def _common_runner_args(args: argparse.Namespace) -> list[str]:
@@ -352,77 +243,56 @@ def _run_openroad_eval_on_cds(
 def main() -> int:
     args = parse_args()
     repo_root = args.repo_root.resolve()
-    if args.detach:
-        return _detach_self(args)
-    flows = ["ord", "cds"] if args.flow == "all" else [args.flow]
-    tasks = _selected_cases(repo_root, flows, args.mode, args.tech, args.case)
+    tasks = selected_cases(args)
     if not tasks:
         print("[ci] No tasks matched the requested filters.")
         return 2
+    if not args.compare_only and check_references(args, tasks):
+        return 1
+    if args.detach:
+        return _detach_self(args)
+    if args.compare_only:
+        return compare(args, tasks)
 
     base_env = os.environ.copy()
     runner = [sys.executable, str(repo_root / "run_experiments.py")]
-    compare = [sys.executable, str(repo_root / "util" / "compare_eval_baselines.py")]
     common_args = _common_runner_args(args)
-
-    if not args.compare_only:
-        # Both flow origins use Cadence for evaluation. Check before scheduling jobs.
+    if args.openroad_only:
+        common_args.append("--run-only")
+    else:
         header_test = repo_root / "tests" / "unit" / "test_cadence_headers.py"
         _run_subprocess([sys.executable, str(header_test)], env=base_env, cwd=repo_root)
-        for flow in flows:
-            env = base_env.copy()
-            env["FLOW_VARIANT"] = _flow_variant(args, flow)
-            run_cmd = runner + ["--flow", flow] + common_args
-            if args.host_list:
-                run_cmd.extend(["--host-list", *args.host_list])
-                run_cmd.extend(["--max-jobs-per-host", str(args.max_jobs_per_host)])
-            _run_subprocess(run_cmd, env=env, cwd=repo_root)
+    if args.host_list:
+        common_args.extend(["--host-list", *args.host_list])
+        common_args.extend(["--max-jobs-per-host", str(args.max_jobs_per_host)])
 
-            status_failures = _check_statuses(repo_root, tasks, flow)
-            if status_failures:
-                print(f"[ci] {flow} runner completed with {status_failures} failed task(s).")
-                return 1
+    for flow, cases in tasks.items():
+        env = base_env.copy()
+        env["FLOW_VARIANT"] = flow_variant(args, flow)
+        # The runner caches successful tasks by flow, tech and case, independent
+        # of the variant. A cached status must not silently reuse an old report.
+        before = {path: path.stat().st_mtime_ns for tech, case in cases
+                  for _, path, _, research in evaluation_pairs(args, flow, tech, case)
+                  if not research and path.is_file()}
+        _run_subprocess(runner + ["--flow", flow] + common_args, env=env, cwd=repo_root)
+        for tech, case in cases:
+            for _, path, _, research in evaluation_pairs(args, flow, tech, case):
+                if not research and path in before and path.is_file() and path.stat().st_mtime_ns == before[path]:
+                    print(f"[ci] stale report {path}. Check cached status {_status_path(repo_root, flow, tech, case)} "
+                          "or use --compare-only to review existing results.")
+                    return 1
+        status_failures = _check_statuses(repo_root, cases, flow)
+        if status_failures:
+            print(f"[ci] {flow} runner completed with {status_failures} failed task(s).")
+            return 1
 
-        if args.research_cds_openroad_eval:
-            if "cds" not in flows:
-                print("[research] --research-cds-openroad-eval ignored because cds flow is not selected.")
-            else:
-                research_failures = _run_openroad_eval_on_cds(
-                    repo_root=repo_root,
-                    tasks=tasks,
-                    flow_variant=_flow_variant(args, "cds"),
-                    jobs=args.jobs or 1,
-                )
-                if research_failures:
-                    print(
-                        "[research] cds-flow OpenROAD eval failed for "
-                        f"{research_failures} task(s). This does not block CI."
-                    )
-
-    compare_cmd = compare + [
-        args.mode,
-        "--flow",
-        args.flow,
-        "--variant-base",
-        args.variant_base,
-        "--repo-root",
-        str(repo_root),
-    ]
-    if args.ord_flow_variant:
-        compare_cmd.extend(["--ord-flow-variant", args.ord_flow_variant])
-    if args.cds_flow_variant:
-        compare_cmd.extend(["--cds-flow-variant", args.cds_flow_variant])
-    if args.research_cds_openroad_eval:
-        compare_cmd.append("--research-cds-openroad-eval")
-    for tech in args.tech:
-        compare_cmd.extend(["--tech", tech])
-    for case in args.case:
-        compare_cmd.extend(["--case", case])
-    if not args.sync_missing:
-        compare_cmd.append("--no-sync-missing")
-
-    _run_subprocess(compare_cmd, env=base_env, cwd=repo_root)
-    return 0
+    if args.research_cds_openroad_eval and "cds" in tasks:
+        research_failures = _run_openroad_eval_on_cds(
+            repo_root, tasks["cds"], flow_variant(args, "cds"), args.jobs or 1
+        )
+        if research_failures:
+            print(f"[research] cds-flow OpenROAD eval failed for {research_failures} task(s).")
+    return compare(args, tasks)
 
 
 if __name__ == "__main__":

@@ -40,6 +40,7 @@ set EVAL_JSON         [file join $REPORTS_DIR openroad_eval.json]
 # A rerun may disable extraction or reporting. Remove only this stage's
 # previous optional products before generating any new ones.
 file delete -- $SPEF_OUT $RCX_CONFIG_OUT $FINISH_REPORT $EVAL_JSON
+file delete -- [file join $REPORTS_DIR 6_def_drc_status.txt] [file join $REPORTS_DIR 6_def_drc.rpt]
 set rcx_rules [_get RCX_RULES]
 set rcx_args  [get_env_args RCX_ARGS]
 set skip_metrics [env_var_equals SKIP_REPORT_METRICS 1]
@@ -48,10 +49,13 @@ set skip_metrics [env_var_equals SKIP_REPORT_METRICS 1]
 # Prefer ODB, which retains pin access and the routing-layer range.
 utl::set_metrics_stage "finish__{}"
 set design_in $ODB_IN
-if {![file isfile $design_in]} {
+if {![file isfile $design_in] || [file exists $design_in.stale]} {
   set design_in $DEF_IN
 }
 load_design $design_in $SDC_IN "Starting final report"
+if {$design_in eq $DEF_IN} {
+  pin3d_recheck_routed_def $REPORTS_DIR
+}
 set_propagated_clock [all_clocks]
 log_cmd global_connect
 log_cmd deleteRoutingObstructions
@@ -95,7 +99,7 @@ if {$rcx_rules ne ""} {
 _configure_openroad_power_activity_for_eval
 set finish_report ""
 if {!$skip_metrics} {
-  report_metrics 6 finish true false
+  report_metrics 6 finish true true
   set finish_report $FINISH_REPORT
 }
 set cross_tier_stats [report_final_cross_tier_metrics $CROSS_TIER_REPORT $CROSS_TIER_SUMMARY]

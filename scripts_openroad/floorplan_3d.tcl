@@ -2,7 +2,7 @@
 # floorplan_3d.tcl  (ord-3d-floorplan)
 # Build a new 3D outline from the mapped netlist, without 2D coordinates.
 # Input:  <design>_3D.fp.v and 1_synth.sdc.
-# Output: 2_3_floorplan_3d.def/.v. IO reuses the input SDC.
+# Output: 2_3_floorplan_3d.def/.v/.sdc.
 # ============================================================
 
 source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
@@ -58,4 +58,5 @@ report_floorplan_metrics 2_3_floorplan_3d
 pin3d_save_stage_image $IMAGE_OUT floorplan
 log_cmd write_def $DEF_OUT
 log_cmd write_verilog $V_OUT
+file copy -force $SDC_IN [file rootname $DEF_OUT].sdc
 exit

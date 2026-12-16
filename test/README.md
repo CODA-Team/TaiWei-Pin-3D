@@ -63,18 +63,18 @@ CI uses the following evaluation policy.
 
 ### Run internal CI regression
 
-Both flow origins use Cadence during evaluation. Before submitting jobs, CI checks the
+The default contracts for both flow origins use Cadence during evaluation. Before submitting jobs, CI checks the
 four-line notice at the top of Cadence Tcl files. Copy it from
 [`innovus_3d_route.tcl`](../scripts_cadence/innovus_3d_route.tcl) when adding a script.
 Run `python3 tests/unit/test_cadence_headers.py` to check the headers without EDA tools.
-The `--compare-only` path skips this check.
+The `--compare-only` and `--openroad-only` paths skip this check.
 
 - `python3 util/run_internal_ci.py <smoke|full>`
 
-The smoke preset uses GCD. Limit it to one platform and one worker for a first run. The OpenROAD contract also requires an Innovus evaluation. Use [the open-source GCD walkthrough](../DOC/gcd.md) when that license is unavailable.
+The smoke preset uses GCD. Limit it to one platform and one worker for a first run. Use `--openroad-only` for the native open-source contract. Use `--flow ord` alone to include Innovus evaluation.
 
 ```bash
-python3 util/run_internal_ci.py smoke --tech nangate45_3D --case gcd --jobs 1 --flow ord --no-sync-missing
+python3 util/run_internal_ci.py smoke --tech nangate45_3D --case gcd --jobs 1 --openroad-only
 ```
 
 For both origins, use the default `--flow all`. Check the inputs before expanding to the `full` preset or using host dispatch.
@@ -104,7 +104,11 @@ The default CI runner uses these conventions.
     - `designs/<tech>/<case>/ci/cds/cadence_eval.json`
 - if `--research-cds-openroad-eval` is enabled, it also compares against:
   - `designs/<tech>/<case>/ci/research/cds/openroad_eval.json`
-- By default CI seeds a missing baseline JSON from the current run. The example uses `--no-sync-missing` so a missing reference fails the comparison.
+- Missing references fail by default. Only `--seed-missing` can create a new reference. Read [baseline policy](../DOC/baselines.md) and [strict evaluation](../DOC/evaluation.md) before promotion.
+
+## Portable stage regression
+
+Use the [external stage guide](../DOC/stage_exchange.md) for a Python-only demo and a single-threaded GCD integration test. The latter checks every import, runs its first downstream target and compares the two routed views.
 
 ## OpenROAD Entry Points
 

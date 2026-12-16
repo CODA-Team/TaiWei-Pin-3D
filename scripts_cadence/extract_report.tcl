@@ -83,9 +83,9 @@ proc extract_cell_area {} {
 }
 
 proc extract_wire_length {} {
-  set val 0
-  catch { set val [expr [join [dbget top.nets.wires.length] +]] }
-  if {$val eq ""} { set val 0 }
+  if {[catch {set val [expr [join [dbget top.nets.wires.length] +]]}] || $val eq ""} {
+    return N/A
+  }
   return $val
 }
 
@@ -225,8 +225,11 @@ proc run_erc_report_check_types {rpt} {
 }
 
 proc _parse_erc_check_types {rpt} {
-  set ms 0; set mc 0; set mf 0
-  if {![file exists $rpt]} { return [list 0 0 0 0] }
+  # _capture_cmd_to_file can leave only a REPORT_FAILED line. A clean
+  # check requires an explicit result for each requested constraint.
+  set missing [list N/A N/A N/A N/A]
+  if {![file isfile $rpt]} { return $missing }
+  set counts [dict create]
   set fp [open $rpt r]
   set mode "none"
   while {[gets $fp line] >= 0} {
@@ -235,16 +238,21 @@ proc _parse_erc_check_types {rpt} {
     if {[regexp -nocase {Check\s*type\s*:\s*max_transition} $l]} { set mode "slew"; continue }
     if {[regexp -nocase {Check\s*type\s*:\s*max_capacitance} $l]} { set mode "cap"; continue }
     if {[regexp -nocase {Check\s*type\s*:\s*max_fanout} $l]} { set mode "fanout"; continue }
-    if {[string match "*No Violations found*" $l]} { continue }
+    if {$mode eq "none"} { continue }
+    if {[string match "*No Violations found*" $l]} {
+      dict set counts $mode 0
+      set mode none
+      continue
+    }
     if {[string match "-*" $l] || [string match "+*" $l]} { continue }
     if {[string first "Pin Name" $l] != -1} { continue }
-    switch -- $mode {
-      "slew"   { incr ms }
-      "cap"    { incr mc }
-      "fanout" { incr mf }
-    }
+    dict incr counts $mode
   }
   close $fp
+  if {[dict size $counts] != 3} { return $missing }
+  set ms [dict get $counts slew]
+  set mc [dict get $counts cap]
+  set mf [dict get $counts fanout]
   set total [expr {$ms + $mc + $mf}]
   return [list $ms $mc $mf $total]
 }

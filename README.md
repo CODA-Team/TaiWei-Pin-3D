@@ -38,6 +38,22 @@ Both backends default to `TIMING_DRIVEN_ROUTING=1`. OpenROAD uses resistance-awa
   <em>GCD after detailed routing. Open the image to see both placement views and global routing congestion.</em>
 </p>
 
+## Test a third-party tool
+
+Use the [portable stage interface](DOC/stage_exchange.md) for IO, macro placement, PDN, placement, DesignOpt, CTS or routing. Each tool reads and writes only **DEF, Verilog and SDC**. Keep the original SDC unchanged. The interface checks the returned files before publishing them in a fresh variant.
+
+Try the pass-through DesignOpt example on the GCD result above. The command runs a technology-aware check and a Yosys equivalence proof. It prints the command to resume CTS. The adapter simply copies the legalized design.
+
+```bash
+work=$(mktemp -d)
+python3 util/stage_exchange.py run --platform nangate45_3D --design gcd \
+  --source gcd_demo --stage design-opt --bundle "$work/demo" --variant gcd_trial \
+  --physical --equivalence-script util/yosys_equivalence.py \
+  -- python3 util/example_design_opt.py --input '{input}' --output '{output}'
+```
+
+For a first test with no EDA installation, use the [one-buffer example](DOC/stage_exchange.md#try-the-adapter-without-an-eda-run). For a reproducible comparison, [freeze the experiment inputs](DOC/baselines.md#freeze-experiment-inputs), run the same downstream steps, and [validate both evaluations](DOC/evaluation.md) before [comparing variants](DOC/baselines.md#compare-existing-results).
+
 ## How the 3D flow works
 
 The [OpenROAD launcher](test/openroad/ORD_3D_NEW_FLOW.sh) lists the steps in execution order. Follow a target through the [Makefile](Makefile) to its main Tcl to see inputs, options, die order and outputs. The [stage map](DOC/openroad_3d_cooptimization_strategy.md#stage-map) links each target to its script.
@@ -47,7 +63,7 @@ The [OpenROAD launcher](test/openroad/ORD_3D_NEW_FLOW.sh) lists the steps in exe
 | 2D physical synthesis | Synthesize, floorplan, place IO and optimize a placed design. | `2_3_physical_synth` |
 | Partition and mapping | TritonPart scores the candidates. Map the selected cells to tier libraries and move or duplicate ties where needed. | `partition.result.tcl`, `partition.txt`, `<design>_3D.fp.{v,def}` |
 | 3D floorplan | Assign IO, place upper and bottom macros separately, then build the two power networks. | `2_floorplan` |
-| Placement | Run initial and global placement, then legalize each die. | `3_global_place.odb`, `3_legalize` |
+| Placement | Run initial and global placement, then legalize each die. | `3_global_place`, `3_legalize` |
 | DesignOpt | Improve placement, optimize orientation, build eligible local trees, repair electrical limits and tie fanout, then legalize again. | `3_place` |
 | Clock tree | Build the owner tree and optimize the receiving tier. | `4_0_cts`, `4_cts` |
 | Routing | Run global routing, optionally repair and legalize by tier, then run detailed routing. | `5_1_grt.odb`, `5_route` |

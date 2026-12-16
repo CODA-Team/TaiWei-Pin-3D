@@ -1,8 +1,8 @@
 # ============================================================
 # place_macro_upper.tcl
 # Place upper-tier macros in a separate OpenROAD process.
-# Input:  2_4_floorplan_io.def, 1_synth.sdc (full LEF).
-# Output: 2_5_place_macro_upper.def/.v, with unchanged constraints.
+# Input:  2_4_floorplan_io.def/.sdc (full LEF).
+# Output: 2_5_place_macro_upper.def/.v/.sdc, with unchanged constraints.
 # ============================================================
 
 # 1. Load utilities
@@ -18,7 +18,7 @@ set RESULTS_DIR [_get RESULTS_DIR]
 set IMAGES_DIR  [file join [_get REPORTS_DIR] images]
 set stage_name  macro-upper
 set DEF_IN      [file join $RESULTS_DIR 2_4_floorplan_io.def]
-set SDC_IN      [file join $RESULTS_DIR 1_synth.sdc]
+set SDC_IN      [pin3d_checkpoint_sdc $DEF_IN]
 set DEF_OUT     [file join $RESULTS_DIR 2_5_place_macro_upper.def]
 set V_OUT       [file join $RESULTS_DIR 2_5_place_macro_upper.v]
 set IMAGE_OUT   [file join $IMAGES_DIR 2_5_place_macro_upper.webp]
@@ -36,4 +36,5 @@ pin3d_with_tier_view upper {
 pin3d_clear_macro_halos
 log_cmd write_def $DEF_OUT
 log_cmd write_verilog $V_OUT
+file copy -force $SDC_IN [file rootname $DEF_OUT].sdc
 exit

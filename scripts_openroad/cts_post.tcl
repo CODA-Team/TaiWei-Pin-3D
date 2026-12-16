@@ -47,6 +47,8 @@ set skip_timing [repair_step_skipped SKIP_CTS_POST_REPAIR_TIMING $skip_repair]
 # 3. Load the owner-tree checkpoint and select the opposite die.
 utl::set_metrics_stage "cts__{}"
 load_design $DEF_IN $SDC_IN "Starting post-CTS optimization"
+# A portable owner-tree handoff retains its original pre-CTS constraints.
+set_propagated_clock [all_clocks]
 set input_locks [pin3d_capture_placement_locks]
 
 set active_tier [or_cts_receive_tier]
@@ -124,6 +126,8 @@ if {![env_var_equals SKIP_REPORT_METRICS 1]} {
 }
 
 pin3d_clear_macro_halos
+# Bind new buffers before exporting. External readers do not run load_design.
+pin3d_connect_existing_stdcell_pg
 log_cmd write_db $ODB_OUT
 log_cmd write_def $DEF_OUT
 log_cmd write_verilog $V_OUT
