@@ -156,7 +156,7 @@ writes still run.
 | --- | --- | --- | --- |
 | `ord-floorplan` | `SKIP_FLOORPLAN_REPAIR` | `_DESIGN`, `_TIMING` | Both sides of the optional timing restructure. |
 | `ord-2d-opt` | `SKIP_2D_OPT_REPAIR` | `_DESIGN`, `_TIMING`, `_TIE_FANOUT` | `_DESIGN` disables the resizer inside timing-driven GPL. Routability-driven GPL stays on. `_TIMING` controls the later `repair_timing` command. |
-| `ord-design-opt` | `SKIP_DESIGN_OPT_REPAIR` | `_DESIGN`, `_TIE_FANOUT` | Electrical and tie repair on both dies. `PIN3D_LOCAL_TREE_ENABLE` separately controls local trees. |
+| `ord-design-opt` | `SKIP_DESIGN_OPT_REPAIR` | `_DESIGN`, `_TIMING`, `_TIE_FANOUT` | `_DESIGN` skips buffer removal and electrical repair. `_TIMING` skips setup and power recovery. `PIN3D_LOCAL_TREE_ENABLE` separately controls local trees. |
 | `ord-cts` | `SKIP_CTS_OWNER_REPAIR` | `_CLOCK_INVERTERS`, `_CLOCK_NETS`, `_TIMING` | `_CLOCK_NETS` covers both `-repair_clock_nets` in `CTS_ARGS` and optional extra repair after building the tree. |
 | `ord-cts-post` | `SKIP_CTS_POST_REPAIR` | `_CLOCK_NETS`, `_TIMING` | Receive-side repairs. The first legalization always runs. The second follows timing repair. |
 | `ord-route-global` | `SKIP_GRT_REPAIR` | `_DESIGN`, `_TIMING`, `_SETUP`, `_HOLD` | `_TIMING=1` skips both setup and hold. Each die reroutes once after design repair and once after any enabled timing repair. |
@@ -192,6 +192,45 @@ SKIP_DESIGN_OPT_REPAIR_TIE_FANOUT=1 SKIP_CTS_POST_REPAIR_TIMING=1 \
 # With existing CTS outputs in this variant, run only GRT setup repair on each die.
 SKIP_GRT_REPAIR=0 SKIP_GRT_REPAIR_DESIGN=1 SKIP_GRT_REPAIR_HOLD=1 \
   bash test/common/run_stage.sh nangate45_3D baseline openroad gcd ord-route-global
+```
+
+### Pre-CTS DesignOpt
+
+The [option resolver](../scripts_openroad/design_opt_options.tcl) runs before
+the launcher clears a variant, including partition imports. Direct Make
+targets check the options before modifying checkpoints. Use `ord-check-design-opt`
+for validation alone or `ord-show-config` to see the active values and their
+sources. Both use the 3D case configuration. Neither needs a loaded design.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `DESIGN_OPT_REMOVE_BUFFERS` | `1` | Remove eligible buffers before rebuilding local trees. Set to `0` to retain them. |
+| `DESIGN_OPT_CAP_MARGIN` / `DESIGN_OPT_SLEW_MARGIN` | `15` / `15` | Electrical headroom in percent for the normal pass or the final pass with recovery. |
+| `DESIGN_OPT_SETUP_MARGIN_PCT` | `2.0` | Setup headroom as a percentage of the shortest positive clock period. |
+| `DESIGN_OPT_RECOVER_POWER` | `0` | A positive percentage enables recovery after setup repair. |
+| `DESIGN_OPT_INIT_CAP_MARGIN` / `DESIGN_OPT_INIT_SLEW_MARGIN` | `10` / `10` | Initial electrical margins when recovery runs. |
+| `DESIGN_OPT_RECOVER_POWER_ITERS` | `2` | Maximum passes per tier. Stop early if no changes are reported. |
+| `DESIGN_OPT_POST_SETUP_MARGIN_PCT` | `0.8` | Setup headroom after recovery and the final electrical pass. |
+
+All numbers must be finite. Electrical margins must be at least zero and
+below 100. Setup percentages must be nonnegative. Recovery and `TNS_END_PERCENT`
+(default 100) accept 0 through 100. The iteration limit must be a positive integer.
+
+For each electrical margin the last matching flag in `REPAIR_DESIGN_ARGS`
+wins, including abbreviations such as `-cap` and `-sl`. Next come `CAP_MARGIN`
+and `SLEW_MARGIN`, then the pass-specific defaults. The first two sources
+apply to both passes. Use the `DESIGN_OPT_*` settings to tune only this stage
+since other stages also read the shared RSZ options.
+
+An explicit `SETUP_SLACK_MARGIN`, including zero, overrides both setup
+percentages in the design's time unit. With a 2.6 ns clock the default 2%
+gives 0.052 ns. With no positive clock period the computed margin is zero.
+The stage logs the resolved options and the calculated absolute margins.
+
+```bash
+# Inspect both passes without starting OpenROAD.
+DESIGN_OPT_RECOVER_POWER=100 DESIGN_OPT_INIT_CAP_MARGIN=8 \
+  bash test/common/run_stage.sh nangate45_3D review openroad swerv_wrapper ord-show-config
 ```
 
 ### Alternative targets
@@ -334,7 +373,7 @@ PAR_LOG_ONLY=1 PAR_SEED=4 \
 - Placement blockages have a separate lifetime. On entry the flow sets aside component blockages attached to the opposite tier. On exit it removes temporary macro halos and anonymous placement rectangles created by the pass, then restores incoming component constraints. Global input blockages and system floorplan boundaries stay in force. Routing obstructions use a separate interface.
 - For an older DEF with RTLMP `PLACEMENT + SOFT + COMPONENT` entries, restart at macro placement before a mixed-tool run. Innovus preserves the component tag during DEF I/O but cannot use it to isolate placement. When retaining a fixed layout, remove only known RTLMP-generated entries from a copy and restart at PDN. Check both `Placement halo` and `Available Free Area` in GP.
 - GP executes upper twice and bottom once, then `OUTER_ITERATIONS` routability rounds (one by default) in upper/bottom order. `INITIAL_PLACE_ARGS` and `GLOBAL_PLACE_ARGS` append options to the respective passes. The stage controls density and padding and keeps timing-driven resizing disabled.
-- `LEGALIZE_ARGS` extends each die's detailed placement. DesignOpt runs improvement, mirroring, local buffer trees, placement RC, electrical repair, tie-fanout repair, legalization and placement checks. `DESIGN_OPT_IMPROVE_ARGS`, `DESIGN_OPT_DPL_ARGS` and `REPAIR_DESIGN_ARGS` extend those commands. `PIN3D_DPL_MAX_DISPLACEMENT_UPPER` and `PIN3D_DPL_MAX_DISPLACEMENT_BOTTOM` set per-tier limits.
+- `LEGALIZE_ARGS` extends each die's detailed placement. On each die, DesignOpt improves placement, mirrors cells, refreshes placement RC and removes eligible buffers. It then builds local trees, refreshes RC, repairs electrical and setup violations, optionally recovers power and repeats electrical and setup repair, repairs tie fanout, legalizes and checks placement. `DESIGN_OPT_IMPROVE_ARGS`, `DESIGN_OPT_DPL_ARGS` and `REPAIR_DESIGN_ARGS` extend those commands. `PIN3D_DPL_MAX_DISPLACEMENT_UPPER` and `PIN3D_DPL_MAX_DISPLACEMENT_BOTTOM` set per-tier limits.
 - DesignOpt builds one local buffer tree per qualifying input net and tier. `PIN3D_LOCAL_TREE_ENABLE=0` disables the pass. The legacy port switch `PIN3D_PORT_TREE_ENABLE=0` also suppresses insertion. The per-tier input threshold is `PIN3D_PORT_ROOT_MIN_FANOUT` (default 32, falling back to `PIN3D_LOCAL_TREE_MIN_FANOUT`). `PIN3D_LOCAL_TREE_BRANCH_FACTOR` limits each group to 32 loads by default. `PIN3D_LOCAL_TREE_FANOUT_PER_DRIVE` defaults to 24. The builder skips clock, power and ground nets and leaves the opposite tier's loads in place. See `reports/.../3_design_opt_<tier>.local_tree.rpt` for the selected cells and fanouts.
 - `CTS_LAYER` selects the tree owner. The receive tier repairs the existing tree. Temporary freezes preserve previously fixed cells. Nonempty `CTS_ARGS` replaces native defaults. `CTS_DPL_ARGS` and `CTS_POST_DPL_ARGS` extend the respective placement passes.
 - Both tools use [the shared net policy](../util/tier_options.tcl). `TIER_ALLOW_NET=active` follows each die, `all` leaves nets unrestricted and `upper-only` or `bottom-only` pins the class across passes. Geometry-only GP and legalization do not need an optimization mask.

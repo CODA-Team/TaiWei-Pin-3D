@@ -41,10 +41,24 @@ Optional environment variables:
   NUM_CORES=N             Exported before sourcing the flow environment
   PIN3D_ALLOW_NET_FLOW    on/off, default on
 
+Pre-CTS DesignOpt options (ord-check-design-opt validates without running OpenROAD):
+  DESIGN_OPT_REMOVE_BUFFERS=0|1         Clear eligible buffers before repair (default 1)
+  DESIGN_OPT_CAP_MARGIN / DESIGN_OPT_SLEW_MARGIN
+                                        Electrical margins in percent (default 15/15)
+  DESIGN_OPT_SETUP_MARGIN_PCT           Percent of the shortest clock period (default 2.0)
+  DESIGN_OPT_RECOVER_POWER              Percent of eligible paths (0 disables, maximum 100)
+  DESIGN_OPT_RECOVER_POWER_ITERS        Maximum recovery passes (default 2)
+  DESIGN_OPT_INIT_CAP_MARGIN / DESIGN_OPT_INIT_SLEW_MARGIN
+                                        First pass with recovery (default 10/10)
+  DESIGN_OPT_POST_SETUP_MARGIN_PCT      Final setup pass with recovery (default 0.8)
+  REPAIR_DESIGN_ARGS overrides CAP_MARGIN/SLEW_MARGIN, then DesignOpt defaults apply.
+  SETUP_SLACK_MARGIN overrides both setup percentages in the design time unit.
+  TNS_END_PERCENT sets the percentage for -repair_tns (default 100).
+
 Stage repair switches (1 skips repair, 0 follows that stage's normal settings):
   SKIP_FLOORPLAN_REPAIR   Skip repair around optional 2D timing restructure
   SKIP_2D_OPT_REPAIR      Omit timing-driven GPL, timing and tie repair
-  SKIP_DESIGN_OPT_REPAIR  Skip electrical and tie repair on both dies
+  SKIP_DESIGN_OPT_REPAIR  Skip buffer removal, electrical, timing and tie repair on both dies
   SKIP_CTS_OWNER_REPAIR   Build the tree without inverter, clock-net or timing repair
   SKIP_CTS_POST_REPAIR    Skip receive-side clock-net and timing repair
   SKIP_GRT_REPAIR         Skip incremental design and timing repair after GRT
@@ -53,7 +67,9 @@ Stage repair switches (1 skips repair, 0 follows that stage's normal settings):
   SKIP_GRT_REPAIR=0 explicitly enables GRT repair even when a design skips it.
 
 Skip one operation by appending its name to the stage switch. Examples:
-  SKIP_DESIGN_OPT_REPAIR_TIE_FANOUT=1   Keep electrical repair on both dies
+  SKIP_DESIGN_OPT_REPAIR_DESIGN=1       Skip buffer removal and both electrical passes
+  SKIP_DESIGN_OPT_REPAIR_TIMING=1       Skip pre-CTS setup and power recovery
+  SKIP_DESIGN_OPT_REPAIR_TIE_FANOUT=1   Keep electrical and timing repair on both dies
   SKIP_CTS_POST_REPAIR_TIMING=1         Keep receive-side clock-net repair
   SKIP_GRT_REPAIR=0 SKIP_GRT_REPAIR_HOLD=1
                                         Run electrical and setup repair only
@@ -152,7 +168,7 @@ echo "[run] $ENABLEMENT/$DESIGN_NICKNAME/$FLOW_VARIANT"
 echo "[run] stage order: ${stages[*]:start_index}"
 if [[ -z "$start" ]]; then
   [[ -f "$DESIGN_CONFIG_2D" ]] || flow_error "missing $DESIGN_CONFIG_2D"
-  run_make clean_all
+  clean_openroad_variant
 elif [[ "$start" == ord-pre ]]; then
   prepare_partition "$reuse"
 fi

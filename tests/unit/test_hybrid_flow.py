@@ -182,7 +182,10 @@ class HybridFlow(unittest.TestCase):
             marker.unlink()
             self.launch(*args, REUSE_2DPART_FROM_VARIANT="src")
             calls = [l.split()[-1] for l in self.record.read_text().splitlines()]
-            self.assertEqual([t for t in calls if t != "clean_all"][0], first)
+            if tool == "openroad":
+                self.assertEqual(calls[:3], ["ord-check-design-opt", "clean_all", first])
+            else:
+                self.assertEqual(calls[0], first)
             self.assertNotIn("cds-synth", calls)
             self.assertNotIn("ord-synth", calls)
             self.record.unlink()

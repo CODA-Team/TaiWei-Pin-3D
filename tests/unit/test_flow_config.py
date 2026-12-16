@@ -61,6 +61,95 @@ class FlowConfigTests(unittest.TestCase):
         for key in ("PIN3D_DPL_MAX_DISPLACEMENT_UPPER", "PIN3D_CTS_DPL_MAX_DISPLACEMENT"):
             self.assertEqual(self.value(out, key), ("60 80", "PIN3D_DPL_MAX_DISPLACEMENT"))
 
+    def test_design_opt_active_settings_and_override_sources(self):
+        case = "nangate45_3D/swerv_wrapper"
+        default = self.make(case)
+        for key, expected in (("REMOVE_BUFFERS", "1"), ("CAP_MARGIN", "15"), ("SLEW_MARGIN", "15"),
+                              ("SETUP_MARGIN_PCT", "2.0"), ("RECOVER_POWER", "0")):
+            self.assertEqual(self.value(default, "DESIGN_OPT_" + key), (expected, "Makefile"))
+        for key in ("INIT_CAP_MARGIN", "INIT_SLEW_MARGIN", "POST_SETUP_MARGIN_PCT", "RECOVER_POWER_ITERS"):
+            self.assertNotIn("DESIGN_OPT_" + key, default)
+        frontend = self.make(case, config="config2d.mk", DESIGN_OPT_REMOVE_BUFFERS="bad")
+        self.assertNotIn("DESIGN_OPT_REMOVE_BUFFERS", frontend)
+
+        power = self.make(case, "DESIGN_OPT_RECOVER_POWER=100", "DESIGN_OPT_INIT_CAP_MARGIN=9",
+                          DESIGN_OPT_CAP_MARGIN="12")
+        self.assertEqual(self.value(power, "DESIGN_OPT_INIT_CAP_MARGIN"), ("9", "command line"))
+        self.assertEqual(self.value(power, "DESIGN_OPT_INIT_SLEW_MARGIN"), ("10", "Makefile"))
+        self.assertEqual(self.value(power, "DESIGN_OPT_CAP_MARGIN"), ("12", "environment"))
+        self.assertEqual(self.value(power, "DESIGN_OPT_POST_SETUP_MARGIN_PCT")[0], "0.8")
+        self.assertEqual(self.value(power, "DESIGN_OPT_RECOVER_POWER_ITERS")[0], "2")
+
+        absolute = self.make(case, "DESIGN_OPT_RECOVER_POWER=50", "SETUP_SLACK_MARGIN=0",
+                             "REPAIR_DESIGN_ARGS=-sl 8 -slew_margin 0", SLEW_MARGIN="2", CAP_MARGIN="5")
+        for prefix in ("DESIGN_OPT_", "DESIGN_OPT_INIT_"):
+            self.assertEqual(self.value(absolute, prefix + "CAP_MARGIN"), ("5", "CAP_MARGIN from environment"))
+            self.assertEqual(self.value(absolute, prefix + "SLEW_MARGIN"),
+                             ("0", "REPAIR_DESIGN_ARGS from command line"))
+        self.assertEqual(self.value(absolute, "SETUP_SLACK_MARGIN"), ("0", "command line"))
+        self.assertNotIn("SETUP_MARGIN_PCT", absolute)
+        skipped = self.make(case, "SKIP_DESIGN_OPT_REPAIR_TIMING=1", DESIGN_OPT_RECOVER_POWER="100")
+        self.assertNotIn("DESIGN_OPT_RECOVER_POWER", skipped)
+        self.assertNotIn("DESIGN_OPT_INIT_", skipped)
+        self.assertEqual(self.value(skipped, "DESIGN_OPT_CAP_MARGIN")[0], "15")
+        self.assertEqual(list(self.work.iterdir()), [])
+
+    def test_design_opt_repair_commands_follow_report(self):
+        case = "nangate45_3D/swerv_wrapper"
+        # Give the resolver the real stage environment, without loading a database.
+        script = self.work / "probe.tcl"
+        script.write_text("""
+source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/design_opt_options.tcl
+set opt [pin3d_design_opt_options]
+pin3d_log_design_opt_options $opt
+puts "first [dict get $opt init_repair_args]"
+puts "last [dict get $opt post_repair_args]"
+""")
+        stub = self.work / "openroad"
+        stub.write_text(f'#!/bin/sh\nexec tclsh "{script}"\n')
+        stub.chmod(0o755)
+        opts = dict(CAP_MARGIN="17", DESIGN_OPT_RECOVER_POWER="60", DESIGN_OPT_INIT_SLEW_MARGIN="7",
+                    REPAIR_DESIGN_ARGS="-max_utilization 75 -cap 10 -c 0", SETUP_SLACK_MARGIN="0.03")
+        report = self.make(case, **opts)
+        actual = self.make(case, target="ord-design-opt", OPENROAD_EXE=str(stub), **opts)
+        self.assertIn("design_opt effective", actual)
+        self.assertIn("setup_margin=0.03", actual)
+        for name, prefix in (("first", "DESIGN_OPT_INIT_"), ("last", "DESIGN_OPT_")):
+            cap = self.value(report, prefix + "CAP_MARGIN")[0]
+            slew = self.value(report, prefix + "SLEW_MARGIN")[0]
+            self.assertEqual(cap, "0")
+            self.assertEqual(slew, "7" if name == "first" else "15")
+            self.assertIn(f"{name} -verbose -max_utilization 75 -cap_margin {cap} -slew_margin {slew}",
+                          actual.splitlines())
+
+    def test_design_opt_bad_inputs_fail_before_writes(self):
+        command = ["make", "-s", "DESIGN_CONFIG=designs/nangate45_3D/swerv_wrapper/config.mk",
+                   "OPENROAD_EXE=false"]
+        bad = (("DESIGN_OPT_REMOVE_BUFFERS", "2"), ("DESIGN_OPT_REMOVE_BUFFERS", "flase"),
+               ("DESIGN_OPT_CAP_MARGIN", "abc"), ("DESIGN_OPT_SLEW_MARGIN", "-1"),
+               ("DESIGN_OPT_INIT_CAP_MARGIN", "100"), ("DESIGN_OPT_INIT_SLEW_MARGIN", "NaN"),
+               ("DESIGN_OPT_SETUP_MARGIN_PCT", "Inf"), ("DESIGN_OPT_POST_SETUP_MARGIN_PCT", "-0.1"),
+               ("DESIGN_OPT_RECOVER_POWER", "101"), ("DESIGN_OPT_RECOVER_POWER", "-1"),
+               ("DESIGN_OPT_RECOVER_POWER_ITERS", "0"), ("DESIGN_OPT_RECOVER_POWER_ITERS", "1.5"),
+               ("CAP_MARGIN", "1e999"), ("SLEW_MARGIN", "-1"), ("TNS_END_PERCENT", "100.1"),
+               ("SETUP_SLACK_MARGIN", "invalid"), ("REPAIR_DESIGN_ARGS", "-cap"),
+               ("REPAIR_DESIGN_ARGS", "-slew Inf"), ("DESIGN_OPT_DPL_ARGS", "{"))
+        for key, value in bad:
+            with self.subTest(key=key, value=value):
+                result = subprocess.run([*command, f"{key}={value}", "ord-show-config"], cwd=ROOT,
+                                        env=self.env, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(key, result.stderr)
+        for target in ("ord-design-opt", "ord-placement", "ord-3d-flow"):
+            result = subprocess.run([*command, "DESIGN_OPT_RECOVER_POWER=100",
+                                     "DESIGN_OPT_RECOVER_POWER_ITERS=0", target], cwd=ROOT,
+                                    env=self.env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("DESIGN_OPT_RECOVER_POWER_ITERS", result.stderr)
+        self.assertEqual(list(self.work.iterdir()), [])
+
     def test_shared_timing_driven_routing(self):
         case = "nangate45_3D/gcd"
         key = "TIMING_DRIVEN_ROUTING"

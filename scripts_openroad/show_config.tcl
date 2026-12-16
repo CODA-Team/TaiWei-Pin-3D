@@ -2,10 +2,52 @@
 # Run under tclsh. Do not load a database, create run directories or call tools.
 source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
+set check_design_opt [expr {$argv eq "--check-design-opt"}]
+if {$check_design_opt || [file tail $::env(CONFIG_FILE)] ne "config2d.mk"} {
+  source $::env(OPENROAD_SCRIPTS_DIR)/design_opt_options.tcl
+  if {[catch {pin3d_design_opt_options} design_opt]} {
+    puts stderr "ERROR: $design_opt"
+    exit 1
+  }
+  if {$check_design_opt} { exit }
+}
+
 source $::env(UTILS_DIR)/tier_options.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/tier_partition_helpers.tcl
 
 source $::env(UTILS_DIR)/config_report.tcl
+
+proc show_design_opt {options} {
+  show_options {DesignOpt (pre-CTS)} {DESIGN_OPT_IMPROVE_ARGS DESIGN_OPT_DPL_ARGS}
+  dict with options {
+    if {!$skip_design} {
+      show_effective_option DESIGN_OPT_REMOVE_BUFFERS $remove_buffers
+      show_effective_option REPAIR_DESIGN_ARGS [_get REPAIR_DESIGN_ARGS <unset>]
+      dict for {name setting} $margins {
+        lassign $setting value key
+        set source [setting_source $key]
+        if {$name ne $key} { set source "$key from $source" }
+        show_value $name $value $source
+      }
+    }
+    if {!$skip_timing} {
+      show_effective_option TNS_END_PERCENT [_get TNS_END_PERCENT]
+      show_effective_option SKIP_GATE_CLONING [_get SKIP_GATE_CLONING]
+      if {$setup_margin_pct eq ""} {
+        show_effective_option SETUP_SLACK_MARGIN [_get SETUP_SLACK_MARGIN]
+      } else {
+        show_effective_option DESIGN_OPT_SETUP_MARGIN_PCT $setup_margin_pct
+      }
+      show_effective_option DESIGN_OPT_RECOVER_POWER $recover_power
+      if {$recover_power > 0} {
+        show_effective_option DESIGN_OPT_RECOVER_POWER_ITERS $recover_power_iters
+        if {$post_setup_margin_pct ne ""} {
+          show_effective_option DESIGN_OPT_POST_SETUP_MARGIN_PCT $post_setup_margin_pct
+        }
+      }
+    }
+  }
+}
 
 proc show_limit {name args} {
   foreach key [list $name {*}$args PIN3D_DPL_MAX_DISPLACEMENT] {
@@ -69,10 +111,10 @@ if {[file tail $::env(CONFIG_FILE)] eq "config2d.mk"} {
   show_options {Macro placement, PDN and placement} {
     PIN3D_MACRO_PLACER MACRO_PLACE_HALO MACRO_PLACE_HALO_UPPER MACRO_PLACE_HALO_BOTTOM
     RTLMP_ARGS PDN_TCL_UPPER PDN_TCL_BOTTOM PDN_ARGS INITIAL_PLACE_ARGS GLOBAL_PLACE_ARGS OUTER_ITERATIONS
-    LEGALIZE_ARGS DESIGN_OPT_IMPROVE_ARGS DESIGN_OPT_DPL_ARGS REPAIR_DESIGN_ARGS
-    PIN3D_INACTIVE_TIER_DONT_TOUCH TNS_END_PERCENT SKIP_GATE_CLONING
+    LEGALIZE_ARGS PIN3D_INACTIVE_TIER_DONT_TOUCH
   }
   show_tier_options
+  show_design_opt $design_opt
   show_options {DesignOpt local trees} {
     PIN3D_LOCAL_TREE_ENABLE PIN3D_LOCAL_TREE_MIN_FANOUT PIN3D_LOCAL_TREE_BRANCH_FACTOR
     PIN3D_PORT_ROOT_MIN_FANOUT PIN3D_LOCAL_TREE_FANOUT_PER_DRIVE PIN3D_PORT_TREE_ENABLE
@@ -91,7 +133,7 @@ if {[file tail $::env(CONFIG_FILE)] eq "config2d.mk"} {
     DETAILED_ROUTE_END_ITERATION DETAILED_ROUTE_ARGS MAX_REPAIR_ANTENNAS_ITER_DRT RCX_ARGS
   }
   puts "\nRepair switches (1 skips, 0 follows stage policy)"
-  show_repair DESIGN_OPT {DESIGN TIE_FANOUT}
+  show_repair DESIGN_OPT {DESIGN TIMING TIE_FANOUT}
   show_repair CTS_OWNER {CLOCK_INVERTERS CLOCK_NETS TIMING}
   show_repair CTS_POST {CLOCK_NETS TIMING}
   show_repair GRT {DESIGN TIMING}

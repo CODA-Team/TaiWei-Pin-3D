@@ -10,7 +10,7 @@ check_flow_name() {
 # runs before clean_all so an invalid switch cannot destroy an earlier run.
 repair_floorplan=(SKIP_FLOORPLAN_REPAIR SKIP_FLOORPLAN_REPAIR_DESIGN SKIP_FLOORPLAN_REPAIR_TIMING)
 repair_2d_opt=(SKIP_2D_OPT_REPAIR SKIP_2D_OPT_REPAIR_DESIGN SKIP_2D_OPT_REPAIR_TIMING SKIP_2D_OPT_REPAIR_TIE_FANOUT)
-repair_design_opt=(SKIP_DESIGN_OPT_REPAIR SKIP_DESIGN_OPT_REPAIR_DESIGN SKIP_DESIGN_OPT_REPAIR_TIE_FANOUT)
+repair_design_opt=(SKIP_DESIGN_OPT_REPAIR SKIP_DESIGN_OPT_REPAIR_DESIGN SKIP_DESIGN_OPT_REPAIR_TIMING SKIP_DESIGN_OPT_REPAIR_TIE_FANOUT)
 repair_owner=(SKIP_CTS_OWNER_REPAIR SKIP_CTS_OWNER_REPAIR_CLOCK_INVERTERS
               SKIP_CTS_OWNER_REPAIR_CLOCK_NETS SKIP_CTS_OWNER_REPAIR_TIMING)
 repair_post=(SKIP_CTS_POST_REPAIR SKIP_CTS_POST_REPAIR_CLOCK_NETS SKIP_CTS_POST_REPAIR_TIMING)
@@ -24,7 +24,7 @@ check_repair_switches() {
   local name value
   for name in "${repair_floorplan[@]}" "${repair_2d_opt[@]}" "${repair_design_opt[@]}" \
               "${repair_owner[@]}" "${repair_post[@]}" "${repair_grt[@]}" "${repair_drt[@]}" \
-              "${repair_3d_dp[@]}" "${repair_3d_cts[@]}" SKIP_DESIGN_OPT_REPAIR_TIMING; do
+              "${repair_3d_dp[@]}" "${repair_3d_cts[@]}"; do
     [[ "${!name:-0}" =~ ^[01]$ ]] || flow_error "$name must be 0 or 1"
   done
   # Older design and experiment settings also accept text booleans.
@@ -67,11 +67,10 @@ run_make() {
   local -a options=() overrides=()
   # Inspect each half in its own Make process, just like a real run.
   if [[ "$target" == ord-show-config || "$target" == cds-show-config ]]; then
-    for config in "$DESIGN_CONFIG_2D" "$DESIGN_CONFIG_3D"; do
-      [[ -f "$config" ]] || flow_error "missing design config $config"
-      make "DESIGN_CONFIG=$config" "DESIGN_NICKNAME=$DESIGN_NICKNAME" "FLOW_VARIANT=$FLOW_VARIANT" "$target" || return $?
-    done
-    return
+    [[ -f "$DESIGN_CONFIG_2D" ]] || flow_error "missing design config $DESIGN_CONFIG_2D"
+    make "DESIGN_CONFIG=$DESIGN_CONFIG_2D" "DESIGN_NICKNAME=$DESIGN_NICKNAME" \
+      "FLOW_VARIANT=$FLOW_VARIANT" "$target" || return $?
+    # Continue with the 3D config and the same overrides as the stage.
   fi
   case "$target" in
     ord-synth|ord-floorplan|ord-io|ord-2d-opt|ord-preplace|ord-tier-partition|ord-test-partition|ord-3d-flow-2dpart|\
@@ -91,6 +90,11 @@ run_make() {
   local -a gp=(INITIAL_PLACE_ARGS GLOBAL_PLACE_ARGS OUTER_ITERATIONS)
   local -a legacy_opt=(OPENROAD_OPT_LG_ENABLE_REPAIR_DESIGN OPENROAD_OPT_LG_ENABLE_TIE_FANOUT)
   local -a opt=("${tier_policy[@]}" DESIGN_OPT_IMPROVE_ARGS DESIGN_OPT_DPL_ARGS PIN3D_LOCAL_TREE_ENABLE
+                DESIGN_OPT_REMOVE_BUFFERS DESIGN_OPT_CAP_MARGIN DESIGN_OPT_SLEW_MARGIN
+                DESIGN_OPT_INIT_CAP_MARGIN DESIGN_OPT_INIT_SLEW_MARGIN
+                DESIGN_OPT_SETUP_MARGIN_PCT DESIGN_OPT_POST_SETUP_MARGIN_PCT
+                DESIGN_OPT_RECOVER_POWER DESIGN_OPT_RECOVER_POWER_ITERS
+                REPAIR_DESIGN_ARGS CAP_MARGIN SLEW_MARGIN SETUP_SLACK_MARGIN TNS_END_PERCENT
                 "${repair_design_opt[@]}" "${legacy_opt[@]}")
   local -a owner=(CTS_ARGS CTS_DPL_ARGS "${repair_owner[@]}" OPENROAD_CTS_REPAIR_CLOCK_INVERTERS
                   OPENROAD_CTS_REPAIR_CLOCK_NETS_IN_CTS OPENROAD_CTS_OWNER_REPAIR_CLOCK_NETS)
@@ -139,8 +143,8 @@ run_make() {
     ord-3d-pdn-only*) overrides=(PDN_ARGS) ;;
     ord-global-place) overrides=("${gp[@]}") ;;
     ord-legalize) overrides=(LEGALIZE_ARGS) ;;
-    ord-design-opt) overrides=("${opt[@]}" REPAIR_DESIGN_ARGS) ;;
-    ord-placement) overrides=("${gp[@]}" LEGALIZE_ARGS "${opt[@]}" REPAIR_DESIGN_ARGS) ;;
+    ord-design-opt|ord-check-design-opt|ord-show-config) overrides=("${opt[@]}") ;;
+    ord-placement) overrides=("${gp[@]}" LEGALIZE_ARGS "${opt[@]}") ;;
     ord-cts) overrides=("${tier_policy[@]}" "${owner[@]}") ;;
     ord-cts-post) overrides=("${tier_policy[@]}" "${receive[@]}") ;;
     ord-route-global) overrides=("${tier_policy[@]}" "${grt[@]}" REPAIR_DESIGN_ARGS) ;;
@@ -160,7 +164,7 @@ run_make() {
                  "${repair_post[@]}" SKIP_CTS_REPAIR_TIMING "${grt[@]}" REPAIR_DESIGN_ARGS "${drt[@]}") ;;
     ord-3d-flow)
       overrides=(PIN3D_IO_FEEDBACK RTLMP_ARGS PIN3D_MACRO_PLACER PDN_ARGS
-                 "${gp[@]}" LEGALIZE_ARGS "${opt[@]}" REPAIR_DESIGN_ARGS
+                 "${gp[@]}" LEGALIZE_ARGS "${opt[@]}"
                  "${owner[@]}" "${receive[@]}" "${grt[@]}" "${drt[@]}" RCX_ARGS) ;;
   esac
   if [[ "$target" == cds-3d-flow-2dpart ]]; then overrides+=("${partition[@]}"); fi
@@ -171,6 +175,13 @@ run_make() {
   done
   echo "[run] make DESIGN_CONFIG=$config FLOW_VARIANT=$FLOW_VARIANT $target"
   make "${options[@]}" "$target"
+}
+
+# Check the merged design, platform and command-line settings before either
+# a fresh OpenROAD run or a partition import can remove an existing variant.
+clean_openroad_variant() {
+  run_make ord-check-design-opt || return $?
+  run_make clean_all
 }
 
 # Both 3D mappers consume the same partition, DEF, Verilog and source SDC.
@@ -211,7 +222,7 @@ prepare_partition() {
 
   # Preserve each launcher's cleanup contract. Cadence retains unrelated
   # logs and results. In both flows replace symlinks without following them.
-  if [[ "$USE_FLOW" == openroad ]]; then run_make clean_all; fi
+  if [[ "$USE_FLOW" == openroad ]]; then clean_openroad_variant; fi
   mkdir -p "$RESULTS_DIR"
   scratch=$(mktemp -d -- "$RESULTS_DIR/.partition.XXXXXXXX")
   for file in "${required[@]}" "${optional[@]}"; do

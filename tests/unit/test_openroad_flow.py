@@ -47,21 +47,22 @@ class LauncherTests(unittest.TestCase):
     def test_tier_overrides_reach_only_netlist_optimization_stages(self):
         calls = self.launch(TIER_ALLOW_NET="all", PIN3D_ALLOW_NET_FLOW="on")
         stages = [line.split()[-1] for line in calls if "TIER_ALLOW_NET=all" in line]
-        self.assertEqual(stages, ["ord-design-opt", "ord-cts", "ord-cts-post", "ord-route-global"])
+        self.assertEqual(stages, ["ord-check-design-opt", "ord-design-opt", "ord-cts",
+                                  "ord-cts-post", "ord-route-global"])
         self.assertEqual(sum("PIN3D_ALLOW_NET_FLOW=on" in line for line in calls), len(stages))
 
     def test_default_order_and_configs(self):
         lines = self.launch(INITIAL_PLACE_ARGS="-initial_place_max_iter 30")
         targets = [line.split()[-1] for line in lines]
         self.assertEqual(targets, [
-            "clean_all", "ord-synth", "ord-floorplan", "ord-io", "ord-2d-opt", "ord-tier-partition",
+            "ord-check-design-opt", "clean_all", "ord-synth", "ord-floorplan", "ord-io", "ord-2d-opt", "ord-tier-partition",
             "ord-3d-floorplan", "ord-3d-io", "ord-place-macro-upper",
             "ord-place-macro-bottom", "ord-3d-pdn-only", "ord-global-place", "ord-legalize",
             "ord-design-opt", "ord-cts", "ord-cts-post", "ord-route-global", "ord-route-detail",
             "ord-final",
         ])
         self.assertTrue(all(line.startswith("./results/demo_3D/tiny/next\t") for line in lines))
-        self.assertEqual([i for i, line in enumerate(lines) if "config2d.mk" in line], list(range(1, 6)))
+        self.assertEqual([i for i, line in enumerate(lines) if "config2d.mk" in line], list(range(2, 7)))
         self.assertEqual([i for i, line in enumerate(lines) if "INITIAL_PLACE_ARGS=" in line], [targets.index("ord-global-place")])
 
     def test_show_config_reads_both_halves_without_clean(self):
@@ -71,6 +72,50 @@ class LauncherTests(unittest.TestCase):
         self.assertIn("config.mk", lines[1])
         self.assertTrue(all(line.endswith(" ord-show-config") for line in lines))
         self.assertTrue((self.dest / "keep").is_file())
+
+    def test_design_opt_overrides_reach_preflight_stage_and_aggregates(self):
+        opts = dict(DESIGN_OPT_REMOVE_BUFFERS="0", DESIGN_OPT_INIT_CAP_MARGIN="8",
+                    DESIGN_OPT_INIT_SLEW_MARGIN="7", DESIGN_OPT_CAP_MARGIN="11",
+                    DESIGN_OPT_SLEW_MARGIN="12", DESIGN_OPT_SETUP_MARGIN_PCT="0",
+                    DESIGN_OPT_POST_SETUP_MARGIN_PCT="0.5", DESIGN_OPT_RECOVER_POWER="50",
+                    DESIGN_OPT_RECOVER_POWER_ITERS="3", SKIP_DESIGN_OPT_REPAIR_TIMING="0",
+                    CAP_MARGIN="6", SLEW_MARGIN="9", SETUP_SLACK_MARGIN="0.03",
+                    TNS_END_PERCENT="85", REPAIR_DESIGN_ARGS="-cap 5 -slew 6")
+        for target in ("ord-check-design-opt", "ord-design-opt", "ord-placement", "ord-3d-flow",
+                       "ord-show-config", "ord-route-global", "ord-2d-opt"):
+            calls = self.launch(target=target, **opts)
+            self.record.unlink()
+            for line in calls:
+                for key, value in opts.items():
+                    expected = "config2d.mk" not in line and (
+                        target != "ord-route-global" or key == "REPAIR_DESIGN_ARGS")
+                    self.assertEqual(line.count(f" {key}={value} "), int(expected), (target, key, line))
+
+    def test_design_opt_preflight_protects_existing_variant(self):
+        # Run the real Make/Tcl validator. Record any attempted cleanup or stage.
+        (self.root / "make").write_text(
+            '#!/usr/bin/env bash\n'
+            'if [[ "${!#}" == ord-check-design-opt ]]; then exec "$REAL_MAKE" "$@"; fi\n'
+            'echo "$*" >> commands\n')
+        env = dict(REAL_MAKE=shutil.which("make"),
+                   OPENROAD_SCRIPTS_DIR=str(ROOT / "scripts_openroad"))
+        for key, value in (("DESIGN_OPT_REMOVE_BUFFERS", "flase"),
+                           ("DESIGN_OPT_RECOVER_POWER", "abc"),
+                           ("DESIGN_OPT_CAP_MARGIN", "Inf"),
+                           ("REPAIR_DESIGN_ARGS", "-sl")):
+            self.launch(success=False, **env, **{key: value})
+        prior = self.results / "prior"
+        prior.mkdir()
+        for name in ("1_synth.sdc", "partition.txt", "2_3_physical_synth.def", "2_3_physical_synth.v"):
+            (prior / name).write_text("data")
+        with (self.root / self.config).open("a") as stream:
+            stream.write("DESIGN_OPT_RECOVER_POWER_ITERS = 0\n")
+        self.launch(REUSE_2DPART_FROM_VARIANT="prior", success=False, **env)
+        self.assertFalse(self.record.exists())
+        self.assertEqual(list(self.dest.iterdir()), [self.dest / "keep"])
+        # A command-line override must win even over an unconditional design setting.
+        calls = self.launch(DESIGN_OPT_RECOVER_POWER_ITERS="1", **env)
+        self.assertTrue(calls[0].endswith(" clean_all"))
 
     def test_one_stage_and_resume(self):
         single = self.launch(target="ord-2d-opt")
@@ -102,6 +147,8 @@ class LauncherTests(unittest.TestCase):
         opts["SKIP_GRT_REPAIR"] = "0"
         for line in self.launch(**opts):
             target = line.split()[-1]
+            if target == "ord-check-design-opt":
+                target = "ord-design-opt"
             actual = {word for word in line.split() if word.startswith("SKIP_")}
             expected = {f"{stages[target]}={opts[stages[target]]}"} if target in stages else set()
             self.assertEqual(actual, expected, target)
@@ -137,6 +184,8 @@ class LauncherTests(unittest.TestCase):
         opts["SKIP_CTS_POST_REPAIR_TIMING"] = "0"
         for line in self.launch(**opts):
             target = line.split()[-1]
+            if target == "ord-check-design-opt":
+                target = "ord-design-opt"
             actual = {word for word in line.split() if word.startswith("SKIP_")}
             expected = {f"{stages[target]}={opts[stages[target]]}"} if target in stages else set()
             self.assertEqual(actual, expected, target)
@@ -191,7 +240,8 @@ class LauncherTests(unittest.TestCase):
         self.assertTrue((self.dest / "keep").exists())
         marker.unlink()
         lines = self.launch(**opts)
-        self.assertEqual([line.split()[-1] for line in lines[:2]], ["clean_all", "ord-pre"])
+        self.assertEqual([line.split()[-1] for line in lines[:3]],
+                         ["ord-check-design-opt", "clean_all", "ord-pre"])
         self.assertEqual((self.dest / "io_feedback_assignment.list").read_text(), "pins")
 
     def test_clean_all_checks_every_directory_before_removal(self):

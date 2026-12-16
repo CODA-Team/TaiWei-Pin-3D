@@ -126,6 +126,18 @@ ifneq (,$(filter %_3D,$(PLATFORM)))
   export PIN3D_INACTIVE_TIER_DONT_TOUCH ?= 1
   export TNS_END_PERCENT ?= 100
   export SKIP_GATE_CLONING ?= 0
+  # Pre-CTS DesignOpt. The initial margins only apply with power recovery.
+  export DESIGN_OPT_REMOVE_BUFFERS        ?= 1
+  export DESIGN_OPT_CAP_MARGIN            ?= 15
+  export DESIGN_OPT_SLEW_MARGIN           ?= 15
+  export DESIGN_OPT_SETUP_MARGIN_PCT      ?= 2.0
+  export DESIGN_OPT_RECOVER_POWER         ?= 0
+  export DESIGN_OPT_RECOVER_POWER_ITERS   ?= 2
+  export DESIGN_OPT_INIT_CAP_MARGIN       ?= 10
+  export DESIGN_OPT_INIT_SLEW_MARGIN      ?= 10
+  export DESIGN_OPT_POST_SETUP_MARGIN_PCT ?= 0.8
+  export CAP_MARGIN SLEW_MARGIN SETUP_SLACK_MARGIN
+
   # DesignOpt groups high-fanout port loads separately on each tier.
   export PIN3D_LOCAL_TREE_ENABLE ?= 1
   export PIN3D_LOCAL_TREE_MIN_FANOUT ?= 32
@@ -363,14 +375,13 @@ export RCX_ARGS                ?=
 # Tcl checks 0/1 and logs the effective setting before running each stage.
 export SKIP_FLOORPLAN_REPAIR SKIP_FLOORPLAN_REPAIR_DESIGN SKIP_FLOORPLAN_REPAIR_TIMING
 export SKIP_2D_OPT_REPAIR SKIP_2D_OPT_REPAIR_DESIGN SKIP_2D_OPT_REPAIR_TIMING SKIP_2D_OPT_REPAIR_TIE_FANOUT
-export SKIP_DESIGN_OPT_REPAIR SKIP_DESIGN_OPT_REPAIR_DESIGN SKIP_DESIGN_OPT_REPAIR_TIE_FANOUT
+export SKIP_DESIGN_OPT_REPAIR SKIP_DESIGN_OPT_REPAIR_DESIGN SKIP_DESIGN_OPT_REPAIR_TIMING SKIP_DESIGN_OPT_REPAIR_TIE_FANOUT
 export SKIP_CTS_OWNER_REPAIR SKIP_CTS_OWNER_REPAIR_CLOCK_INVERTERS SKIP_CTS_OWNER_REPAIR_CLOCK_NETS SKIP_CTS_OWNER_REPAIR_TIMING
 export SKIP_CTS_POST_REPAIR SKIP_CTS_POST_REPAIR_CLOCK_NETS SKIP_CTS_POST_REPAIR_TIMING
 export SKIP_GRT_REPAIR SKIP_GRT_REPAIR_DESIGN SKIP_GRT_REPAIR_TIMING SKIP_GRT_REPAIR_SETUP SKIP_GRT_REPAIR_HOLD
 export SKIP_DRT_REPAIR SKIP_DRT_REPAIR_PDN_VIAS SKIP_DRT_REPAIR_ANTENNAS
 
 # Native and legacy placement / clock targets.
-export SKIP_DESIGN_OPT_REPAIR_TIMING
 export SKIP_3D_DP_REPAIR SKIP_3D_DP_REPAIR_TIMING SKIP_3D_DP_REPAIR_TIE_FANOUT
 export SKIP_CTS_3D_REPAIR SKIP_CTS_3D_REPAIR_CLOCK_INVERTERS SKIP_CTS_3D_REPAIR_CLOCK_NETS
 export SKIP_CTS_3D_REPAIR_TIMING SKIP_CTS_3D_REPAIR_HOLD
@@ -630,6 +641,13 @@ ord-3d-pdn-only-upper:
 
 # ----- Pre-CTS 3D placement (full LEF, in-memory die switching) -----
 # All OpenROAD physical stages after 2_floorplan load LEF_FILES, not COVER LEFs.
+# Validate the resolved 3D configuration before invalidating a checkpoint.
+.PHONY: ord-check-design-opt
+ord-check-design-opt:
+	@tclsh "$(OPENROAD_SCRIPTS_DIR)/show_config.tcl" --check-design-opt
+
+ord-design-opt ord-placement ord-3d-flow: ord-check-design-opt
+
 .PHONY: ord-global-place ord-legalize ord-design-opt ord-placement
 ord-global-place:
 	@echo "[ORD] 3D global placement"
