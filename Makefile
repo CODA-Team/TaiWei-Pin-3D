@@ -669,25 +669,23 @@ ord-3d-pdn-only-upper:
 	@$(call _mkstdirs)
 	$(call _run_with_tmp_log,$(LOG_DIR)/2_6_floorplan_pdn_upper.log,PDN_ONLY_TIER=upper LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/pdn_3d.tcl)
 
-# ----- Pre-CTS 3D placement (full LEF, in-memory die switching) -----
-# All OpenROAD physical stages after 2_floorplan load LEF_FILES, not COVER LEFs.
-# Use the same single-corner Liberty models as the physical flow.
+# ----- External 3D stages -----
+# Standalone, offline Yosys checks resolve libraries through this target.
 .PHONY: ord-handoff-libs
 ord-handoff-libs:
 	@test -n "$(strip $(LIB_FILES))" || { echo "Set TAIWEI_LEC_LIBS for an explicit Liberty corner" >&2; exit 1; }
 	@printf 'HANDOFF_LIB %s\n' $(LIB_FILES)
 
-# Run one external stage, check it and print the next OpenROAD command.
-# The stage name after "external-" selects the I/O in util/handoff_stages.py.
-# Keep the raw tool output and log separate from the published checkpoint.
+# Run one tool at the boundary defined in util/handoff_stages.py.
+# Reuse the case's Liberty files unless the user selected another LEC corner.
 ifneq (,$(external_goals))
 export SOURCE_VARIANT EXTERNAL_TOOL EQUIVALENCE_SCRIPT
+export TAIWEI_LEC_LIBS ?= $(LIB_FILES)
 .PHONY: $(external_goals)
 $(external_goals): external-%:
 	@"$(PYTHON_EXE)" "$(UTILS_DIR)/stage_exchange.py" --repo-root "$$WORK_HOME" run \
 	  --platform "$$PLATFORM" --design "$$DESIGN_NICKNAME" --stage "$*" \
 	  --source "$$SOURCE_VARIANT" --variant "$$FLOW_VARIANT" \
-	  --bundle "$$WORK_HOME/objects/$$PLATFORM/$$DESIGN_NICKNAME/.exchange/$$FLOW_VARIANT" \
 	  --physical $(if $(strip $(EQUIVALENCE_SCRIPT)),--equivalence-script "$$EQUIVALENCE_SCRIPT") \
 	  -- "$$EXTERNAL_TOOL"
 endif
@@ -697,6 +695,7 @@ endif
 ord-check-handoff:
 	@LEF_FILES="$(LEF_FILES)" $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/check_handoff.tcl
 
+# ----- Pre-CTS 3D placement (full LEF, in-memory die switching) -----
 # Validate the resolved 3D configuration before invalidating a checkpoint.
 .PHONY: ord-check-design-opt
 ord-check-design-opt:

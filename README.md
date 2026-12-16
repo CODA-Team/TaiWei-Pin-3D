@@ -45,15 +45,14 @@ Replace one stage while keeping the original run intact. This example starts at 
 ```bash
 make external-design-opt DESIGN_CONFIG=designs/nangate45_3D/gcd/config.mk \
   SOURCE_VARIANT=gcd_demo FLOW_VARIANT=gcd_trial \
-  EXTERNAL_TOOL=./util/example_design_opt.py \
-  EQUIVALENCE_SCRIPT=util/yosys_equivalence.py
+  EXTERNAL_TOOL=./util/example_design_opt.py
 ```
 
 | Read from `gcd_demo` | Tool writes | TaiWei publishes in `gcd_trial` | Resume at |
 | --- | --- | --- | --- |
 | `3_legalize.{def,v,sdc}` | `3_place.{def,v}` | `3_place.{def,v,sdc}` | `ord-cts` |
 
-Make runs structural and OpenROAD physical checks. This example also requests a Yosys proof. TaiWei preserves the input SDC and prints the next command. Run it when you are ready to start CTS.
+TaiWei keeps the original SDC, checks the files and runs OpenROAD physical checks. Review the result before running the printed CTS command. For a netlist change, see [how to request a logic proof](DOC/stage_exchange.md#logic-equivalence).
 
 [Write an adapter](DOC/stage_exchange.md#write-an-adapter) · [See all 13 stages](DOC/stage_exchange.md#pick-a-boundary) · [Try it without EDA tools](DOC/stage_exchange.md#try-the-adapter-without-an-eda-run) · [Compare variants](DOC/baselines.md#compare-existing-results)
 

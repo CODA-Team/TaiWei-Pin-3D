@@ -1,27 +1,14 @@
 #!/usr/bin/env python3
-"""No-op DesignOpt adapter for testing a new external tool installation."""
+"""Exercise the DesignOpt interface without optimizing the design."""
 
-import argparse
-import os
-from pathlib import Path
-import shutil
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, default=os.getenv("TAIWEI_INPUT_DIR"))
-    parser.add_argument("--output", type=Path, default=os.getenv("TAIWEI_OUTPUT_DIR"))
-    args = parser.parse_args()
-    if not args.input or not args.output:
-        parser.error("Run make external-design-opt or supply --input and --output")
-
-    # An optimizer writes its placed DEF and matching netlist here.
-    # TaiWei carries the source SDC into the published checkpoint.
-    for ext in ("def", "v"):
-        with (args.input / f"3_legalize.{ext}").open("rb") as src:
-            with (args.output / f"3_place.{ext}").open("xb") as dst:
-                shutil.copyfileobj(src, dst)
+from os import environ
+from shutil import copyfile
 
 
 if __name__ == "__main__":
-    main()
+    if not all(environ.get(name) for name in ("DEF_IN", "DEF_OUT", "V_IN", "V_OUT")):
+        raise SystemExit("Run this example with make external-design-opt. See DOC/stage_exchange.md.")
+
+    # Replace these two copies with your optimizer. TaiWei keeps the input SDC.
+    copyfile(environ["DEF_IN"], environ["DEF_OUT"])
+    copyfile(environ["V_IN"], environ["V_OUT"])

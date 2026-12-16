@@ -38,7 +38,8 @@ def parse_args():
         ("run", "Export, invoke a tool, verify and publish into a new variant"),
     ):
         sub = commands.add_parser(action, help=help_text, description=help_text)
-        sub.add_argument("--bundle", required=True, type=Path)
+        sub.add_argument("--bundle", required=action != "run", type=Path,
+                         help="Exchange directory (run defaults to objects/<platform>/<design>/.exchange/<variant>)")
         if action in ("export", "run"):
             sub.add_argument("--platform", required=True)
             sub.add_argument("--design", required=True)
@@ -55,6 +56,8 @@ def parse_args():
                              help="-- executable [args ...], with optional {input} and {output} placeholders")
     args = parser.parse_args()
     if args.action == "run":
+        if args.bundle is None:
+            args.bundle = args.repo_root / "objects" / args.platform / args.design / ".exchange" / args.variant
         if args.command[:1] == ["--"]:
             args.command.pop(0)
         if not args.command:
@@ -120,8 +123,6 @@ def prepare_output(src, dst, payload, meta):
             expected[name] = meta["input_sha256"][original]
             inherited.append(name)
 
-    if expected[stem + ".sdc"] != meta["input_sha256"][meta["input_stem"] + ".sdc"]:
-        raise ValueError("SDC changed. Omit it to reuse the original constraints.")
     if checkpoint(payload, stem, exact=True) != expected:
         raise ValueError("Checkpoint changed while preparing the output")
     return expected, inherited
@@ -176,53 +177,79 @@ def print_resume(root, case, variant, stage):
         print(command)
 
 
+def read_manifest(bundle):
+    manifest = bundle / "manifest.json"
+    if bundle.is_symlink() or manifest.is_symlink() or os.path.lexists(bundle / "run.incomplete"):
+        raise ValueError("Invalid exchange bundle or incomplete external run")
+    meta = json.loads(manifest.read_text(encoding="utf-8"))
+    if not isinstance(meta, dict) or meta.get("schema") != 1:
+        raise ValueError("Unsupported exchange manifest")
+    stage = STAGES.get(flow_name(meta.get("stage")))
+    if not stage or any(meta.get(key) != value for key, value in stage._asdict().items()):
+        raise ValueError("Stage and checkpoint names disagree")
+    return meta
+
+
+def export_input(bundle, prior, stage, meta):
+    """Snapshot and check the source before an external tool can read it."""
+    src, dst = bundle / "input", bundle / "output"
+    if prior.resolve() in bundle.resolve().parents:
+        raise ValueError("Keep the bundle outside the source variant")
+    if os.path.lexists(bundle):
+        raise ValueError(f"Exchange directory already exists: {bundle}. Use a fresh bundle or variant.")
+    original = checkpoint(prior, stage.input_stem)
+    bundle.mkdir(parents=True)
+    copy_files(prior, src, original)
+    dst.mkdir()
+    if checkpoint(src, stage.input_stem, exact=True) != original:
+        raise ValueError("Source changed during export")
+    check_input(src, stage.input_stem)
+    meta.update(input_sha256=original, **stage._asdict())
+    write_json(bundle / "manifest.json", meta)
+    name = meta["stage"]
+    required = ".def" if name in OPTIONAL_VERILOG else ".{def,v}"
+    print(f"[{name}] {prior / stage.input_stem}.{{def,v,sdc}} -> {stage.output_stem} -> {stage.resume}")
+    print(f"Tool input: {src / stage.input_stem}.{{def,v,sdc}}")
+    if name == "route":
+        required += f" (also write {stage.output_stem}.v if the netlist changes)"
+    print(f"Required output: {dst / stage.output_stem}{required}", flush=True)
+
+
+def prove_equivalence(script, src, output, meta):
+    script = script.resolve(strict=True)
+    if not script.is_file() or not os.access(script, os.X_OK):
+        raise ValueError(f"Expected an executable file: {script}")
+    digest = sha256(script)
+    result = subprocess.run([script, src, meta["input_stem"], output, meta["output_stem"]],
+                            env=dict(os.environ, TAIWEI_PLATFORM=meta["platform"],
+                                     TAIWEI_DESIGN=meta["design"]), stdout=sys.stderr)
+    if result.returncode:
+        raise ValueError(f"Equivalence script exited with {result.returncode}: {script}")
+    return {"status": "passed", "script": str(script), "sha256": digest}
+
+
 def exchange(args):
     root = args.repo_root.resolve()
     bundle = args.bundle.absolute()
     src, dst = bundle / "input", bundle / "output"
-    manifest = bundle / "manifest.json"
     exporting = args.action in ("export", "run")
     publishing = args.action in ("import", "run")
     if exporting:
         meta = dict(schema=1, platform=args.platform, design=args.design, source=args.source, stage=args.stage)
     else:
-        if bundle.is_symlink() or manifest.is_symlink() or os.path.lexists(bundle / "run.incomplete"):
-            raise ValueError("Invalid exchange bundle or incomplete external run")
-        meta = json.loads(manifest.read_text(encoding="utf-8"))
-        if not isinstance(meta, dict) or meta.get("schema") != 1:
-            raise ValueError("Unsupported exchange manifest")
-    stage = STAGES.get(flow_name(meta.get("stage")))
-    if stage is None:
-        raise ValueError("Unknown exchange stage")
+        meta = read_manifest(bundle)
+    stage = STAGES[meta["stage"]]
     case = Path(flow_name(meta.get("platform"))) / flow_name(meta.get("design"))
     prior = root / "results" / case / flow_name(meta.get("source"))
     if publishing:
         target = fresh_destination(root, case, args.variant, bundle.resolve())
+
     if exporting:
-        if prior.resolve() in bundle.resolve().parents:
-            raise ValueError("Keep the bundle outside the source variant")
-        original = checkpoint(prior, stage.input_stem)
-        if os.path.lexists(bundle):
-            raise ValueError(f"Exchange directory already exists: {bundle}. Use a fresh bundle or variant.")
-        bundle.mkdir(parents=True)
-        copy_files(prior, src, original)
-        dst.mkdir()
-        if checkpoint(src, stage.input_stem, exact=True) != original:
-            raise ValueError("Source changed during export")
-        check_input(src, stage.input_stem)
-        meta.update(input_sha256=original, **stage._asdict())
-        write_json(manifest, meta)
-        required = ".def" if args.stage in OPTIONAL_VERILOG else ".{def,v}"
-        print(f"[{args.stage}] {prior / stage.input_stem}.{{def,v,sdc}} -> {stage.output_stem} -> {stage.resume}")
-        print(f"Tool input: {src / stage.input_stem}.{{def,v,sdc}}")
-        if args.stage == "route":
-            required += f" (also write {stage.output_stem}.v if the netlist changes)"
-        print(f"Required output: {dst / stage.output_stem}{required}", flush=True)
+        export_input(bundle, prior, stage, meta)
         if args.action == "export":
             return
         invoke(bundle, stage, args.command)
-    if any(meta.get(key) != value for key, value in stage._asdict().items()):
-        raise ValueError("Stage and checkpoint names disagree")
+
     if checkpoint(src, stage.input_stem, exact=True) != meta.get("input_sha256"):
         raise ValueError("Bundle input changed after export")
     # Native validation reads the original SDC as Tcl. Verify its provenance
@@ -230,33 +257,20 @@ def exchange(args):
     if (publishing or args.physical) and checkpoint(prior, stage.input_stem) != meta["input_sha256"]:
         raise ValueError("Source variant changed after export")
 
-    def validate(output, output_hashes):
-        checks = check_handoff(src, stage.input_stem, output, stage.output_stem, stage=meta["stage"],
-                               platform=meta["platform"], design=meta["design"], physical=args.physical)
-        if args.equivalence_script:
-            script = args.equivalence_script.resolve(strict=True)
-            if not script.is_file():
-                raise ValueError(f"Expected an executable file: {script}")
-            digest = sha256(script)
-            result = subprocess.run([script, src, stage.input_stem, output, stage.output_stem],
-                                    env=dict(os.environ, TAIWEI_PLATFORM=meta["platform"],
-                                             TAIWEI_DESIGN=meta["design"]), stdout=sys.stderr)
-            if result.returncode:
-                raise ValueError(f"Equivalence script exited with {result.returncode}: {script}")
-            checks["equivalence"] = {"status": "passed", "script": str(script), "sha256": digest}
-        if args.equivalence_script or args.physical:
-            if (checkpoint(src, stage.input_stem, exact=True) != meta["input_sha256"]
-                    or checkpoint(output, stage.output_stem, exact=True) != output_hashes):
-                raise ValueError("Checker changed the input or output checkpoint")
-        return checks
-
     # Validate the same three files for offline checks and publication. Stage
     # imports on the destination filesystem so the final rename is atomic.
     parent = target.parent if publishing else None
     with tempfile.TemporaryDirectory(dir=parent, prefix=".exchange-") as tmp:
         payload = Path(tmp) / "checkpoint"
         output_hashes, inherited = prepare_output(src, dst, payload, meta)
-        checks = validate(payload, output_hashes)
+        checks = check_handoff(src, stage.input_stem, payload, stage.output_stem, stage=meta["stage"],
+                               platform=meta["platform"], design=meta["design"], physical=args.physical)
+        if args.equivalence_script:
+            checks["equivalence"] = prove_equivalence(args.equivalence_script, src, payload, meta)
+        if args.physical or args.equivalence_script:
+            if (checkpoint(src, stage.input_stem, exact=True) != meta["input_sha256"]
+                    or checkpoint(payload, stage.output_stem, exact=True) != output_hashes):
+                raise ValueError("Checker changed the input or output checkpoint")
         checks["inherited_files"] = inherited
         if not publishing:
             print(json.dumps(checks, indent=2, sort_keys=True))
@@ -275,10 +289,6 @@ def exchange(args):
     print(f"Checks: structural passed, physical {checks['physical']['status']}, "
           f"equivalence {checks['equivalence']['status']}")
     print(f"Published {target / stage.output_stem}.{{def,v,sdc}}. See {receipt}")
-    if not args.physical or not args.equivalence_script:
-        omitted = [name for name, enabled in (("physical checks", args.physical),
-                                               ("equivalence", args.equivalence_script)) if not enabled]
-        print(f"Validation skipped: {', '.join(omitted)}", file=sys.stderr)
     print_resume(root, case, args.variant, stage)
 
 

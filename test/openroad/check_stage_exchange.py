@@ -13,7 +13,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from util.handoff_stages import STAGES
+from util.handoff_stages import FLOORPLAN, PLACEMENT, STAGES
 
 PLATFORM, DESIGN = "nangate45_3D", "gcd"
 CASE = Path(PLATFORM) / DESIGN
@@ -59,16 +59,15 @@ def main():
         bundle = work / key
         run(f"{key}-export", *exchange, "export", "--platform", PLATFORM, "--design", DESIGN,
             "--stage", key, "--source", "native", "--bundle", bundle)
-        # Stand in for the third-party tool using the native physical and
-        # logical views and the untouched input SDC required by the contract.
-        expected = set()
-        for ext in ("def", "v", "sdc"):
+        # A geometric edit needs only DEF. Other stages can change the
+        # netlist. TaiWei carries the source SDC into every checkpoint.
+        extensions = ("def",) if key in FLOORPLAN | PLACEMENT else ("def", "v")
+        for ext in extensions:
             name = f"{stage.output_stem}.{ext}"
-            source = bundle / "input" / f"{stage.input_stem}.sdc" if ext == "sdc" else native / name
-            shutil.copyfile(source, bundle / "output" / name)
-            expected.add(name)
+            shutil.copyfile(native / name, bundle / "output" / name)
         run(f"{key}-import", *exchange, "import", "--bundle", bundle, "--variant", key,
             "--physical", "--equivalence-script", "util/yosys_equivalence.py")
+        expected = {f"{stage.output_stem}.{ext}" for ext in ("def", "v", "sdc")}
         if {p.name for p in (results / key).iterdir()} != expected:
             sys.exit(f"{key} imported unexpected files")
         make(key, stage.resume)

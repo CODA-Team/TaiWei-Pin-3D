@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -15,7 +16,7 @@ from util.handoff_stages import STAGES
 
 UTIL = ROOT / "util"
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "stage_exchange"
-COPIER = [sys.executable, UTIL / "example_design_opt.py", "--input", "{input}", "--output", "{output}"]
+COPIER = [sys.executable, UTIL / "example_design_opt.py"]
 EXTS = ("def", "v", "sdc")
 
 
@@ -67,29 +68,17 @@ class StageExchangeTests(unittest.TestCase):
         for name, stage in STAGES.items():
             with self.subTest(stage=name):
                 index = checkpoints.index(stage.output_stem)
-                self.assertLess(checkpoints.index(stage.input_stem), index)
+                # Combined stages cross two native checkpoints.
+                span = 2 if name in {"macro-place", "placement", "cts", "route"} else 1
+                self.assertEqual(stage.input_stem, checkpoints[index - span])
                 self.assertEqual(stage.resume, targets[index + 1])
 
     def test_export_all_stage_boundaries(self):
-        for stage, src, dst, resume in [
-            ("io-place", "2_3_floorplan_3d", "2_4_floorplan_io", "ord-place-macro-upper"),
-            ("macro-upper", "2_4_floorplan_io", "2_5_place_macro_upper", "ord-place-macro-bottom"),
-            ("macro-bottom", "2_5_place_macro_upper", "2_5_place_macro_bottom", "ord-3d-pdn-only"),
-            ("macro-place", "2_4_floorplan_io", "2_5_place_macro_bottom", "ord-3d-pdn-only"),
-            ("pdn", "2_5_place_macro_bottom", "2_floorplan", "ord-global-place"),
-            ("global-place", "2_floorplan", "3_global_place", "ord-legalize"),
-            ("legalize", "3_global_place", "3_legalize", "ord-design-opt"),
-            ("placement", "2_floorplan", "3_legalize", "ord-design-opt"),
-            ("design-opt", "3_legalize", "3_place", "ord-cts"),
-            ("cts-owner", "3_place", "4_0_cts", "ord-cts-post"),
-            ("cts-post", "4_0_cts", "4_cts", "ord-route-global"),
-            ("cts", "3_place", "4_cts", "ord-route-global"),
-            ("route", "4_cts", "5_route", "ord-final"),
-        ]:
-            with self.subTest(stage=stage):
-                self.bundle = self.root / stage
+        for name, (src, dst, resume) in STAGES.items():
+            with self.subTest(stage=name):
+                self.bundle = self.root / name
                 self.seed_stage(src)
-                self.cli("export", stage=stage)
+                self.cli("export", stage=name)
                 manifest = json.loads((self.bundle / "manifest.json").read_text())
                 self.assertEqual((manifest["input_stem"], manifest["output_stem"], manifest["resume"]),
                                  (src, dst, resume))
@@ -100,6 +89,7 @@ class StageExchangeTests(unittest.TestCase):
     def test_run_noop_preserves_source_and_publishes_only_triple(self):
         result = self.cli("run", "--", *COPIER)
         self.assertIn("matching TaiWei checkout", result.stdout)
+        self.assertIn("physical not_run, equivalence not_run", result.stdout)
         self.assertIn("START_FROM=ord-cts", result.stdout)
         self.assertIn("nangate45_3D trial openroad tiny", result.stdout)
         self.assertEqual({p.name for p in self.trial.iterdir()}, {f"3_place.{ext}" for ext in EXTS})
@@ -177,6 +167,7 @@ test "$USE_FLOW" = openroad
 test -n "$TECH_LEF"
 test -n "$LEF_FILES"
 test -n "$LIB_FILES"
+test "$TAIWEI_LEC_LIBS" = "$LIB_FILES"
 sed 's/2280 2800/2660 2800/' "$DEF_IN" > "$DEF_OUT"
 """)
         tool.chmod(0o700)
@@ -191,15 +182,20 @@ sed 's/2280 2800/2660 2800/' "$DEF_IN" > "$DEF_OUT"
             checker.write_text("""#!/bin/bash
 set -eu
 test "$HANDOFF_STAGE" = placement
-test -s "$WORK_HOME/handoff.sdc"
-grep -q '2660 2800' "$WORK_HOME/handoff.def"
+test -s "$SDC_IN"
+test "$SDC_IN" = "$EXPECTED_INPUT/2_floorplan.sdc"
+grep -q '2660 2800' "$DEF_IN"
 echo HANDOFF_CHECK_COMPLETE
 """)
             checker.chmod(0o700)
             cmd = ["make", "-s", "external-placement", "DESIGN_CONFIG=designs/nangate45_3D/gcd/config.mk",
                    f"WORK_HOME={work}", f"OPENROAD_EXE={checker}", f"EXTERNAL_TOOL={tool}",
+                   f"EXPECTED_INPUT={work}/objects/nangate45_3D/gcd/.exchange/trial/input",
                    f"PYTHON_EXE={sys.executable}", "SOURCE_VARIANT=base", "FLOW_VARIANT=trial"]
-            result = subprocess.run(cmd, cwd=ROOT, text=True, capture_output=True)
+            env = os.environ.copy()
+            env.pop("TAIWEI_LEC_LIBS", None)
+            env.pop("EQUIVALENCE_SCRIPT", None)
+            result = subprocess.run(cmd, cwd=ROOT, env=env, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("START_FROM=ord-design-opt", result.stdout)
             self.assertIn("2660 2800", (results / "trial/3_legalize.def").read_text())
@@ -280,13 +276,12 @@ echo HANDOFF_CHECK_COMPLETE
 
     def test_failed_tool_cannot_publish_even_complete_outputs(self):
         command = """import os, pathlib, shutil, sys
-src = pathlib.Path(os.environ['TAIWEI_INPUT_DIR'])
-dst = pathlib.Path(os.environ['TAIWEI_OUTPUT_DIR'])
+src, dst = map(pathlib.Path, sys.argv[1:])
 for path in src.iterdir():
     shutil.copyfile(path, dst / (os.environ['TAIWEI_OUTPUT_STEM'] + path.suffix))
 sys.exit(17)
 """
-        result = self.cli("run", "--", sys.executable, "-c", command, ok=False)
+        result = self.cli("run", "--", sys.executable, "-c", command, "{input}", "{output}", ok=False)
         self.assertIn("exited with 17", result.stderr)
         self.assertTrue((self.bundle / "run.incomplete").exists())
         self.assertEqual(len(list(self.output.iterdir())), 3)

@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 
@@ -181,9 +180,7 @@ def _physical(output_def, trusted_sdc, platform, design, stage):
     # The checker reads only the original SDC. No native DB, candidate Tcl
     # files or make fragments are used. Keep reports outside every variant.
     with tempfile.TemporaryDirectory(prefix="taiwei-check-") as work:
-        shutil.copyfile(output_def, Path(work) / "handoff.def")
-        shutil.copyfile(trusted_sdc, Path(work) / "handoff.sdc")
-        env = os.environ.copy()
+        env = dict(os.environ, DEF_IN=str(output_def.resolve()), SDC_IN=str(trusted_sdc.resolve()))
         for key in ("RESULTS_DIR", "OBJECTS_DIR", "LOG_DIR", "REPORTS_DIR",
                     "MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS", "GNUMAKEFLAGS"):
             env.pop(key, None)
@@ -238,7 +235,7 @@ def check_handoff(input_dir: Path, input_stem: str, output_dir: Path, output_ste
         _same("Placement connectivity", before.pins, after.pins)
     sdc = input_dir / f"{input_stem}.sdc"
     if sdc.read_bytes() != (output_dir / f"{output_stem}.sdc").read_bytes():
-        raise ValueError("SDC changed. Copy the original constraints byte-for-byte.")
+        raise ValueError("SDC changed. Omit the output SDC during exchange or copy the original byte-for-byte.")
     status = {"status": "not_run"}
     if physical:
         status = _physical(output_dir / f"{output_stem}.def", sdc, platform, design, stage)

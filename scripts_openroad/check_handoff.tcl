@@ -6,12 +6,12 @@ source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/tier_view.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/read_liberty.tcl
 foreach lef $::env(LEF_FILES) { read_lef $lef }
-read_def [file join $::env(WORK_HOME) handoff.def]
+read_def $::env(DEF_IN)
 set block [ord::get_db_block]
 if {[$block getName] ne $::env(DESIGN_NAME)} {
   error "Expected $::env(DESIGN_NAME), read [$block getName]"
 }
-read_sdc [file join $::env(WORK_HOME) handoff.sdc]
+read_sdc $::env(SDC_IN)
 if {![llength [all_clocks]]} { error "No clocks found in the input SDC" }
 
 set stage $::env(HANDOFF_STAGE)
@@ -68,7 +68,7 @@ foreach net [$block getNets] {
   }
 }
 
-if {$::env(HANDOFF_STAGE) eq "route"} {
+if {$stage eq "route"} {
   if {![design_is_routed]} { error "OpenROAD found unrouted nets" }
   source $::env(OPENROAD_SCRIPTS_DIR)/final_util.tcl
   source $::env(OPENROAD_SCRIPTS_DIR)/check_bonds.tcl

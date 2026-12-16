@@ -15,8 +15,7 @@ netlist. It does not optimize the design.
 source ./env.sh
 make external-design-opt DESIGN_CONFIG=designs/nangate45_3D/gcd/config.mk \
   SOURCE_VARIANT=gcd_demo FLOW_VARIANT=gcd_trial \
-  EXTERNAL_TOOL=./util/example_design_opt.py \
-  EQUIVALENCE_SCRIPT=util/yosys_equivalence.py
+  EXTERNAL_TOOL=./util/example_design_opt.py
 ```
 
 1. TaiWei reads `results/nangate45_3D/gcd/gcd_demo/3_legalize.{def,v,sdc}`.
@@ -65,10 +64,8 @@ If you omit Verilog, the returned DEF must agree with the input netlist,
 including instance names, masters and pin connections. A changed routed
 netlist requires a matching `5_route.v`.
 
-Make runs structural and physical checks. Set `EQUIVALENCE_SCRIPT` to
-require a logic proof for a netlist-changing tool. Without it the receipt
-reports `not_run`. See [validation](#choose-validation-for-your-experiment)
-for the supplied checker's limits.
+Make runs structural and physical checks. If your tool changes the netlist,
+[choose a logic checker](#logic-equivalence) before continuing to CTS.
 
 ## Pick a boundary
 
@@ -148,10 +145,10 @@ ls "$demo/experiment/output"                     # DEF and Verilog
 ls "$demo/results/nangate45_3D/tiny/trial"       # DEF, Verilog and original SDC
 ```
 
-## Run on an existing case
+## Run the tool separately
 
-For a separate tool invocation use [stage_exchange.py](../util/stage_exchange.py)
-directly. From a completed GCD run, export the source checkpoint to a fresh directory.
+Use `export` and `import` when the tool runs outside Make. Start from a
+completed GCD run and choose a fresh directory for the exchange.
 
 ```bash
 source ./env.sh
@@ -161,28 +158,28 @@ python3 util/stage_exchange.py export --platform nangate45_3D --design gcd \
   --source gcd_demo --stage design-opt --bundle "$bundle"
 ```
 
-Keep `manifest.json` and `input/` unchanged. Give the tool the input files and
-matching technology libraries. Put `3_place.def` and `3_place.v` into `output/`.
-The first command below stands in for that tool.
+Keep `manifest.json` and `input/` unchanged. Give the tool the input files
+and matching libraries. Have it write `3_place.def` and `3_place.v` in
+`output/`. For an interface test, these two copies stand in for the tool.
 
 ```bash
-python3 util/example_design_opt.py --input "$bundle/input" --output "$bundle/output"
-python3 util/stage_exchange.py validate --bundle "$bundle"
+cp "$bundle/input/3_legalize.def" "$bundle/output/3_place.def"
+cp "$bundle/input/3_legalize.v"   "$bundle/output/3_place.v"
 python3 util/stage_exchange.py import --bundle "$bundle" --variant offline_trial \
   --physical --equivalence-script util/yosys_equivalence.py
 ```
 
-`validate` assembles the full checkpoint in a temporary directory. `import`
-repeats the checks on the files it will publish and verifies the source hashes
-against the original variant. Choose a new name under `results/`, `logs/`,
-`objects/` and `reports/`. Archive the manifest, receipt, tool version,
-options, technology inputs and external reports with the experiment.
+`import` verifies the source hashes and checks the assembled files before
+publishing. To inspect a result without publishing, use
+`python3 util/stage_exchange.py validate --bundle "$bundle"`. You can
+skip this preview when you plan to import immediately.
 
-For a local command with arguments, `run` combines export, execution and
-import. Put all flags before `--`. The command runs in the caller's working
-directory without a shell. `{input}` and `{output}` expand to absolute
-directories. You can also read `TAIWEI_INPUT_DIR`, `TAIWEI_OUTPUT_DIR`,
-`TAIWEI_INPUT_STEM` and `TAIWEI_OUTPUT_STEM` from the environment.
+For local commands with arguments, `run` uses the same exchange directory
+as Make unless you supply `--bundle`. Put the command after `--`. It runs
+without a shell and receives the [file paths above](#write-an-adapter).
+For directory-based tools, `{input}` and `{output}` expand to absolute paths.
+The corresponding `TAIWEI_INPUT_DIR`, `TAIWEI_OUTPUT_DIR`,
+`TAIWEI_INPUT_STEM` and `TAIWEI_OUTPUT_STEM` variables are also available.
 
 If `--repo-root` points to a results snapshot, place the new variant at the
 same relative path in a matching checkout before resuming. The OpenROAD
@@ -196,8 +193,8 @@ launcher uses its own checkout as the work root.
 | Physical | Always | `--physical` | OpenROAD reads the DEF with the case libraries and original SDC |
 | Logic equivalence | `EQUIVALENCE_SCRIPT=path` | `--equivalence-script path` | A checker you select compares the original and returned netlists |
 
-Repeat the selected checks at import, even after a separate `validate`.
-The receipt records each optional check as `passed` or `not_run`.
+The receipt records each optional check as `passed` or `not_run`. Archive it
+with the manifest, tool version, options, libraries and external reports.
 
 ### Physical checks
 
@@ -214,12 +211,14 @@ They use the Makefile and case configuration from the script's checkout.
 
 ### Logic equivalence
 
-Use [the supplied Yosys checker](../util/yosys_equivalence.py) for standard-cell
-designs that preserve sequential instance names and masters. It compares
+Append `EQUIVALENCE_SCRIPT=util/yosys_equivalence.py` to the Make command
+to require a [Yosys proof](../util/yosys_equivalence.py). The checker compares
 primary outputs and sequential inputs with a combinational SAT miter.
+Use it for standard-cell designs that preserve sequential instance names and masters.
 Retiming, remapped state and unmodeled cells need a project-specific checker.
-For an explicit Liberty corner set `TAIWEI_LEC_LIBS` to a shell-quoted list of
-library paths. Include any external models in the [input snapshot](baselines.md).
+Make reuses the case's `LIB_FILES`. To select a different Liberty corner,
+set `TAIWEI_LEC_LIBS` to a shell-quoted list of library paths.
+Include any external models in the [input snapshot](baselines.md).
 
 A custom checker receives `INPUT_DIR INPUT_STEM OUTPUT_DIR OUTPUT_STEM`.
 Compare `$1/$2.v` and `$3/$4.v`, leave both checkpoints unchanged, store
@@ -231,8 +230,8 @@ temporary copy. The receipt records the checker's path and SHA-256.
 The [GCD integration test](../test/openroad/check_stage_exchange.py) needs
 a previously mapped Nangate45 GCD directory with `gcd_3D.fp.v`,
 `partition.txt` and `1_synth.sdc`. It runs a single-threaded backend,
-uses each native output as a mock third-party result with the input SDC,
-checks the exact three-file import using OpenROAD and Yosys, and starts
+returns only DEF for geometry stages and DEF plus Verilog for later stages,
+checks the assembled files using OpenROAD and Yosys, and starts
 the next target in each new variant. It compares the native and DEF-only
 routed evaluations in both directions. Keep the scratch directory for logs.
 
