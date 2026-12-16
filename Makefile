@@ -1,5 +1,5 @@
 # =========================================
-# Unified Pin3D Flow Makefile (ord-* / cds-*)
+# Unified Pin3D Flow Makefile (ord-* / cds-* / external-*)
 # - All targets are .PHONY and non-file, supports FLOW_VARIANT=hybrid
 # - Logs are always written to a temporary file first, then atomically moved
 #   to the final log path to avoid unbounded append growth
@@ -24,7 +24,14 @@ export UTILS_DIR            ?= $(FLOW_HOME)/util
 # ---------------- Configuration precedence ----------------
 # Use export NAME ?= value for tuning. Command line > environment > design >
 # platform > common defaults. Keep identity and input paths in the design.
-ifneq (,$(filter ord-%,$(MAKECMDGOALS)))
+# Require an explicit destination before FLOW_VARIANT can default to base.
+external_goals := $(filter external-%,$(MAKECMDGOALS))
+ifneq (,$(external_goals))
+  $(foreach key,DESIGN_CONFIG SOURCE_VARIANT FLOW_VARIANT EXTERNAL_TOOL,\
+    $(if $(strip $($(key))),,$(error Set $(key) for $(external_goals). See DOC/stage_exchange.md)))
+endif
+
+ifneq (,$(filter ord-% external-%,$(MAKECMDGOALS)))
   ifneq (,$(filter cds-%,$(MAKECMDGOALS)))
     ifeq (,$(strip $(USE_FLOW)))
       $(error Set USE_FLOW explicitly for a mix of ord-* and cds-* targets)
@@ -669,6 +676,21 @@ ord-3d-pdn-only-upper:
 ord-handoff-libs:
 	@test -n "$(strip $(LIB_FILES))" || { echo "Set TAIWEI_LEC_LIBS for an explicit Liberty corner" >&2; exit 1; }
 	@printf 'HANDOFF_LIB %s\n' $(LIB_FILES)
+
+# Run one external stage, check it and print the next OpenROAD command.
+# The stage name after "external-" selects the I/O in util/handoff_stages.py.
+# Keep the raw tool output and log separate from the published checkpoint.
+ifneq (,$(external_goals))
+export SOURCE_VARIANT EXTERNAL_TOOL EQUIVALENCE_SCRIPT
+.PHONY: $(external_goals)
+$(external_goals): external-%:
+	@"$(PYTHON_EXE)" "$(UTILS_DIR)/stage_exchange.py" --repo-root "$$WORK_HOME" run \
+	  --platform "$$PLATFORM" --design "$$DESIGN_NICKNAME" --stage "$*" \
+	  --source "$$SOURCE_VARIANT" --variant "$$FLOW_VARIANT" \
+	  --bundle "$$WORK_HOME/objects/$$PLATFORM/$$DESIGN_NICKNAME/.exchange/$$FLOW_VARIANT" \
+	  --physical $(if $(strip $(EQUIVALENCE_SCRIPT)),--equivalence-script "$$EQUIVALENCE_SCRIPT") \
+	  -- "$$EXTERNAL_TOOL"
+endif
 
 # Read-only technology checks for an isolated portable checkpoint.
 .PHONY: ord-check-handoff

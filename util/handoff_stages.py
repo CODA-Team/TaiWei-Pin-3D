@@ -30,3 +30,7 @@ MACRO = {"macro-upper", "macro-bottom", "macro-place"}
 PRE_PDN = MACRO | {"io-place"}
 FLOORPLAN = PRE_PDN | {"pdn"}
 PLACEMENT = {"global-place", "legalize", "placement"}
+
+# A router may also reuse the input netlist if its DEF still matches it.
+# DesignOpt and every CTS step must return a new netlist alongside the DEF.
+OPTIONAL_VERILOG = FLOORPLAN | PLACEMENT | {"route"}

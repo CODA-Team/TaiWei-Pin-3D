@@ -16,10 +16,10 @@ import sys
 import tempfile
 
 if __package__:
-    from .handoff_stages import STAGES
+    from .handoff_stages import OPTIONAL_VERILOG, STAGES
     from .check_handoff import check_handoff, check_input
 else:
-    from handoff_stages import STAGES
+    from handoff_stages import OPTIONAL_VERILOG, STAGES
     from check_handoff import check_handoff, check_input
 
 
@@ -76,17 +76,22 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def checkpoint(directory, stem, *, exact=False):
-    names = [f"{stem}.{ext}" for ext in EXTENSIONS]
+def checkpoint(directory, stem, *, exact=False, optional=()):
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError(f"Expected a checkpoint directory: {directory}")
     if os.path.lexists(directory / f"{stem}.incomplete"):
         raise ValueError(f"Incomplete checkpoint: {directory / stem}")
-    if exact and set(p.name for p in directory.iterdir()) != set(names):
-        raise ValueError(f"{directory} must contain exactly {', '.join(names)}")
+    if exact:
+        extra = {p.name for p in directory.iterdir()} - {f"{stem}.{ext}" for ext in EXTENSIONS}
+        if extra:
+            raise ValueError(f"Unexpected files in {directory}: {sorted(extra)}")
     hashes = {}
-    for name in names:
+    for ext in EXTENSIONS:
+        name = f"{stem}.{ext}"
         path = directory / name
+        # A broken link or an empty file is a failed output, never an omission.
+        if ext in optional and not os.path.lexists(path):
+            continue
         if path.is_symlink() or not path.is_file() or not path.stat().st_size:
             raise ValueError(f"Expected a nonempty regular file: {path}")
         hashes[name] = sha256(path)
@@ -97,6 +102,29 @@ def copy_files(src, dst, names):
     dst.mkdir()
     for name in names:
         shutil.copyfile(src / name, dst / name)
+
+
+def prepare_output(src, dst, payload, meta):
+    """Assemble a complete checkpoint without editing the tool's raw output."""
+    stem = meta["output_stem"]
+    optional = ("v", "sdc") if meta["stage"] in OPTIONAL_VERILOG else ("sdc",)
+    expected = checkpoint(dst, stem, exact=True, optional=optional)
+    copy_files(dst, payload, expected)
+
+    inherited = []
+    for ext in optional:
+        name = f"{stem}.{ext}"
+        if name not in expected:
+            original = f"{meta['input_stem']}.{ext}"
+            shutil.copyfile(src / original, payload / name)
+            expected[name] = meta["input_sha256"][original]
+            inherited.append(name)
+
+    if expected[stem + ".sdc"] != meta["input_sha256"][meta["input_stem"] + ".sdc"]:
+        raise ValueError("SDC changed. Omit it to reuse the original constraints.")
+    if checkpoint(payload, stem, exact=True) != expected:
+        raise ValueError("Checkpoint changed while preparing the output")
+    return expected, inherited
 
 
 def fresh_destination(root, case, variant, bundle):
@@ -117,13 +145,16 @@ def write_json(path, data):
 
 
 def invoke(bundle, stage, command):
-    # A failed tool may still have produced all three outputs. Keep the marker
-    # until successful exit so a subsequent import cannot publish those files.
+    # A tool can fail after writing files. Only a successful exit clears this marker.
     marker = bundle / "run.incomplete"
     marker.touch(exist_ok=False)
-    src, dst = str(bundle / "input"), str(bundle / "output")
-    argv = [arg.replace("{input}", src).replace("{output}", dst) for arg in command]
-    env = dict(os.environ, TAIWEI_INPUT_DIR=src, TAIWEI_OUTPUT_DIR=dst,
+    src, dst = bundle / "input", bundle / "output"
+    argv = [arg.replace("{input}", str(src)).replace("{output}", str(dst)) for arg in command]
+    before, after = src / stage.input_stem, dst / stage.output_stem
+    env = dict(os.environ,
+               DEF_IN=f"{before}.def", V_IN=f"{before}.v", SDC_IN=f"{before}.sdc",
+               DEF_OUT=f"{after}.def", V_OUT=f"{after}.v",
+               TAIWEI_INPUT_DIR=str(src), TAIWEI_OUTPUT_DIR=str(dst),
                TAIWEI_INPUT_STEM=stage.input_stem, TAIWEI_OUTPUT_STEM=stage.output_stem)
     log = bundle / "tool.log"
     with log.open("xb") as out:
@@ -171,6 +202,8 @@ def exchange(args):
         if prior.resolve() in bundle.resolve().parents:
             raise ValueError("Keep the bundle outside the source variant")
         original = checkpoint(prior, stage.input_stem)
+        if os.path.lexists(bundle):
+            raise ValueError(f"Exchange directory already exists: {bundle}. Use a fresh bundle or variant.")
         bundle.mkdir(parents=True)
         copy_files(prior, src, original)
         dst.mkdir()
@@ -179,7 +212,12 @@ def exchange(args):
         check_input(src, stage.input_stem)
         meta.update(input_sha256=original, **stage._asdict())
         write_json(manifest, meta)
-        print(f"Exported {src / stage.input_stem}.{{def,v,sdc}}. Write {dst / stage.output_stem}.{{def,v,sdc}}.")
+        required = ".def" if args.stage in OPTIONAL_VERILOG else ".{def,v}"
+        print(f"[{args.stage}] {prior / stage.input_stem}.{{def,v,sdc}} -> {stage.output_stem} -> {stage.resume}")
+        print(f"Tool input: {src / stage.input_stem}.{{def,v,sdc}}")
+        if args.stage == "route":
+            required += f" (also write {stage.output_stem}.v if the netlist changes)"
+        print(f"Required output: {dst / stage.output_stem}{required}", flush=True)
         if args.action == "export":
             return
         invoke(bundle, stage, args.command)
@@ -191,11 +229,8 @@ def exchange(args):
     # even when no publication is requested.
     if (publishing or args.physical) and checkpoint(prior, stage.input_stem) != meta["input_sha256"]:
         raise ValueError("Source variant changed after export")
-    output_hashes = checkpoint(dst, stage.output_stem, exact=True)
-    if output_hashes[stage.output_stem + ".sdc"] != meta["input_sha256"][stage.input_stem + ".sdc"]:
-        raise ValueError("External tools must preserve the input SDC byte for byte")
 
-    def validate(output):
+    def validate(output, output_hashes):
         checks = check_handoff(src, stage.input_stem, output, stage.output_stem, stage=meta["stage"],
                                platform=meta["platform"], design=meta["design"], physical=args.physical)
         if args.equivalence_script:
@@ -215,18 +250,18 @@ def exchange(args):
                 raise ValueError("Checker changed the input or output checkpoint")
         return checks
 
-    if not publishing:
-        print(json.dumps(validate(dst), indent=2, sort_keys=True))
-        return
-
-    # Check the exact copy that will be published. Keep native state, manifests,
-    # logs and failed runs out of the destination variant.
-    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".exchange-") as tmp:
+    # Validate the same three files for offline checks and publication. Stage
+    # imports on the destination filesystem so the final rename is atomic.
+    parent = target.parent if publishing else None
+    with tempfile.TemporaryDirectory(dir=parent, prefix=".exchange-") as tmp:
         payload = Path(tmp) / "checkpoint"
-        copy_files(dst, payload, output_hashes)
-        if checkpoint(payload, stage.output_stem) != output_hashes:
-            raise ValueError("Output changed during import")
-        checks = validate(payload)
+        output_hashes, inherited = prepare_output(src, dst, payload, meta)
+        checks = validate(payload, output_hashes)
+        checks["inherited_files"] = inherited
+        if not publishing:
+            print(json.dumps(checks, indent=2, sort_keys=True))
+            return
+
         fresh_destination(root, case, args.variant, bundle.resolve())
         receipt = bundle / f"{args.variant}.receipt.json"
         write_json(receipt, dict(meta, variant=args.variant, output_sha256=output_hashes, checks=checks))
@@ -235,6 +270,10 @@ def exchange(args):
         except OSError:
             receipt.unlink()
             raise
+    if inherited:
+        print(f"Reused from input: {', '.join(inherited)}")
+    print(f"Checks: structural passed, physical {checks['physical']['status']}, "
+          f"equivalence {checks['equivalence']['status']}")
     print(f"Published {target / stage.output_stem}.{{def,v,sdc}}. See {receipt}")
     if not args.physical or not args.equivalence_script:
         omitted = [name for name, enabled in (("physical checks", args.physical),

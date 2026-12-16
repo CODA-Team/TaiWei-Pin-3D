@@ -40,19 +40,22 @@ Both backends default to `TIMING_DRIVEN_ROUTING=1`. OpenROAD uses resistance-awa
 
 ## Test a third-party tool
 
-Use the [portable stage interface](DOC/stage_exchange.md) for IO, macro placement, PDN, placement, DesignOpt, CTS or routing. Each tool reads and writes only **DEF, Verilog and SDC**. Keep the original SDC unchanged. The interface checks the returned files before publishing them in a fresh variant.
-
-Try the pass-through DesignOpt example on the GCD result above. The command runs a technology-aware check and a Yosys equivalence proof. It prints the command to resume CTS. The adapter simply copies the legalized design.
+Replace one stage while keeping the original run intact. This example starts at the GCD legalized placement from [Quick start](#quick-start). The [example tool](util/example_design_opt.py) copies the DEF and netlist unchanged so you can check the interface before trying an optimizer.
 
 ```bash
-work=$(mktemp -d)
-python3 util/stage_exchange.py run --platform nangate45_3D --design gcd \
-  --source gcd_demo --stage design-opt --bundle "$work/demo" --variant gcd_trial \
-  --physical --equivalence-script util/yosys_equivalence.py \
-  -- python3 util/example_design_opt.py --input '{input}' --output '{output}'
+make external-design-opt DESIGN_CONFIG=designs/nangate45_3D/gcd/config.mk \
+  SOURCE_VARIANT=gcd_demo FLOW_VARIANT=gcd_trial \
+  EXTERNAL_TOOL=./util/example_design_opt.py \
+  EQUIVALENCE_SCRIPT=util/yosys_equivalence.py
 ```
 
-For a first test with no EDA installation, use the [one-buffer example](DOC/stage_exchange.md#try-the-adapter-without-an-eda-run). For a reproducible comparison, [freeze the experiment inputs](DOC/baselines.md#freeze-experiment-inputs), run the same downstream steps, and [validate both evaluations](DOC/evaluation.md) before [comparing variants](DOC/baselines.md#compare-existing-results).
+| Read from `gcd_demo` | Tool writes | TaiWei publishes in `gcd_trial` | Resume at |
+| --- | --- | --- | --- |
+| `3_legalize.{def,v,sdc}` | `3_place.{def,v}` | `3_place.{def,v,sdc}` | `ord-cts` |
+
+Make runs structural and OpenROAD physical checks. This example also requests a Yosys proof. TaiWei preserves the input SDC and prints the next command. Run it when you are ready to start CTS.
+
+[Write an adapter](DOC/stage_exchange.md#write-an-adapter) · [See all 13 stages](DOC/stage_exchange.md#pick-a-boundary) · [Try it without EDA tools](DOC/stage_exchange.md#try-the-adapter-without-an-eda-run) · [Compare variants](DOC/baselines.md#compare-existing-results)
 
 ## How the 3D flow works
 

@@ -9,7 +9,11 @@ import sys
 import tempfile
 import unittest
 
-UTIL = Path(__file__).resolve().parents[2] / "util"
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from util.handoff_stages import STAGES
+
+UTIL = ROOT / "util"
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "stage_exchange"
 COPIER = [sys.executable, UTIL / "example_design_opt.py", "--input", "{input}", "--output", "{output}"]
 EXTS = ("def", "v", "sdc")
@@ -48,6 +52,24 @@ class StageExchangeTests(unittest.TestCase):
         for ext in EXTS:
             shutil.copyfile(self.bundle / "input" / f"3_legalize.{ext}", self.output / f"3_place.{ext}")
 
+    def seed_stage(self, stem):
+        for ext in EXTS:
+            shutil.copyfile(FIXTURE / f"3_legalize.{ext}", self.base / f"{stem}.{ext}")
+
+    def test_resume_targets_match_native_stage_order(self):
+        # Make tracks checkpoint order. The launcher runs the corresponding targets.
+        makefile = (ROOT / "Makefile").read_text().replace("\\\n", " ")
+        checkpoints = makefile.split("ord_checkpoints :=", 1)[1].splitlines()[0].split()
+        launcher = (ROOT / "test/openroad/ORD_3D_NEW_FLOW.sh").read_text()
+        backend = launcher.split("backend=(", 1)[1].split("\n)", 1)[0]
+        targets = [s.strip() for s in backend.splitlines() if s.strip().startswith("ord-")]
+        self.assertEqual(len(checkpoints), len(targets))
+        for name, stage in STAGES.items():
+            with self.subTest(stage=name):
+                index = checkpoints.index(stage.output_stem)
+                self.assertLess(checkpoints.index(stage.input_stem), index)
+                self.assertEqual(stage.resume, targets[index + 1])
+
     def test_export_all_stage_boundaries(self):
         for stage, src, dst, resume in [
             ("io-place", "2_3_floorplan_3d", "2_4_floorplan_io", "ord-place-macro-upper"),
@@ -66,8 +88,7 @@ class StageExchangeTests(unittest.TestCase):
         ]:
             with self.subTest(stage=stage):
                 self.bundle = self.root / stage
-                for ext in EXTS:
-                    shutil.copyfile(FIXTURE / f"3_legalize.{ext}", self.base / f"{src}.{ext}")
+                self.seed_stage(src)
                 self.cli("export", stage=stage)
                 manifest = json.loads((self.bundle / "manifest.json").read_text())
                 self.assertEqual((manifest["input_stem"], manifest["output_stem"], manifest["resume"]),
@@ -89,8 +110,100 @@ class StageExchangeTests(unittest.TestCase):
             self.assertEqual((self.trial / f"3_place.{ext}").read_bytes(), original)
             self.assertEqual(receipt["output_sha256"][f"3_place.{ext}"], hashlib.sha256(original).hexdigest())
         self.assertEqual(receipt["checks"]["equivalence"]["status"], "not_run")
+        self.assertEqual(receipt["checks"]["inherited_files"], ["3_place.sdc"])
+        self.assertFalse((self.output / "3_place.sdc").exists())
         self.assertTrue((self.bundle / "tool.log").is_file())
         self.cli("import", ok=False)
+
+    def test_def_only_placement_uses_verified_inputs_without_editing_output(self):
+        self.seed_stage("2_floorplan")
+        self.cli("export", stage="placement")
+        placed = self.output / "3_legalize.def"
+        original = (self.base / "2_floorplan.def").read_text()
+        placed.write_text(original.replace("BUF_X1_bottom", "BUF_X2_bottom"))
+        self.cli("import", ok=False)
+        placed.write_text(original.replace("2280 2800", "2660 2800"))
+        verilog = self.output / "3_legalize.v"
+        verilog.symlink_to(self.root / "absent")
+        self.cli("validate", ok=False)
+        verilog.unlink()
+        checks = json.loads(self.cli("validate").stdout)
+        self.assertEqual(checks["inherited_files"], ["3_legalize.v", "3_legalize.sdc"])
+        self.assertFalse(self.trial.exists())
+        self.cli("import")
+        self.assertEqual(list(self.output.iterdir()), [placed])
+        self.assertEqual((self.trial / placed.name).read_bytes(), placed.read_bytes())
+        for ext in ("v", "sdc"):
+            self.assertEqual((self.trial / f"3_legalize.{ext}").read_bytes(),
+                             (self.base / f"2_floorplan.{ext}").read_bytes())
+
+    def test_design_opt_and_cts_require_explicit_verilog(self):
+        for name in ("design-opt", "cts-owner", "cts-post", "cts"):
+            with self.subTest(stage=name):
+                stage = STAGES[name]
+                self.seed_stage(stage.input_stem)
+                self.bundle = self.root / name
+                self.cli("export", stage=name)
+                shutil.copyfile(self.base / f"{stage.input_stem}.def",
+                                self.bundle / "output" / f"{stage.output_stem}.def")
+                error = self.cli("import", ok=False)
+                self.assertIn(f"{stage.output_stem}.v", error.stderr)
+                self.assertFalse(self.trial.exists())
+
+    def test_router_must_supply_verilog_for_changed_def_netlist(self):
+        self.seed_stage("4_cts")
+        self.cli("export", stage="route")
+        routed = (self.base / "4_cts.def").read_text().replace(
+            " + USE SIGNAL ;", " + ROUTED M5 ( 1 2 ) ( 3 2 ) + USE SIGNAL ;")
+        out = self.output / "5_route.def"
+        out.write_text(routed)
+        self.cli("validate")
+        out.write_text(routed.replace("BUF_X1_bottom", "BUF_X2_bottom"))
+        self.cli("import", ok=False)
+        netlist = (self.base / "4_cts.v").read_text()
+        (self.output / "5_route.v").write_text(netlist.replace("BUF_X1_bottom", "BUF_X2_bottom"))
+        self.cli("import")
+        self.assertTrue((self.trial / "5_route.sdc").is_file())
+
+    def test_make_passes_resolved_paths_to_a_def_only_tool(self):
+        # Use the real Make target and a stand-in for the native checker.
+        # Make's library rules need a space-free work root. The tool path can contain spaces.
+        tool = self.root / "my placement tool"
+        tool.write_text("""#!/bin/bash
+set -eu
+test -s "$V_IN"
+test -s "$SDC_IN"
+test "$USE_FLOW" = openroad
+test -n "$TECH_LEF"
+test -n "$LEF_FILES"
+test -n "$LIB_FILES"
+sed 's/2280 2800/2660 2800/' "$DEF_IN" > "$DEF_OUT"
+""")
+        tool.chmod(0o700)
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            results = work / "results/nangate45_3D/gcd"
+            base = results / "base"
+            base.mkdir(parents=True)
+            for ext in EXTS:
+                shutil.copyfile(FIXTURE / f"3_legalize.{ext}", base / f"2_floorplan.{ext}")
+            checker = work / "openroad"
+            checker.write_text("""#!/bin/bash
+set -eu
+test "$HANDOFF_STAGE" = placement
+test -s "$WORK_HOME/handoff.sdc"
+grep -q '2660 2800' "$WORK_HOME/handoff.def"
+echo HANDOFF_CHECK_COMPLETE
+""")
+            checker.chmod(0o700)
+            cmd = ["make", "-s", "external-placement", "DESIGN_CONFIG=designs/nangate45_3D/gcd/config.mk",
+                   f"WORK_HOME={work}", f"OPENROAD_EXE={checker}", f"EXTERNAL_TOOL={tool}",
+                   f"PYTHON_EXE={sys.executable}", "SOURCE_VARIANT=base", "FLOW_VARIANT=trial"]
+            result = subprocess.run(cmd, cwd=ROOT, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("START_FROM=ord-design-opt", result.stdout)
+            self.assertIn("2660 2800", (results / "trial/3_legalize.def").read_text())
+            self.assertEqual((base / "2_floorplan.v").read_bytes(), (results / "trial/3_legalize.v").read_bytes())
 
     def test_resume_uses_the_selected_checkout(self):
         launcher = self.root / "test/openroad/ORD_3D_NEW_FLOW.sh"
@@ -136,8 +249,9 @@ class StageExchangeTests(unittest.TestCase):
             self.cli("import", ok=False)
             extra.unlink()
         sdc = self.output / "3_place.sdc"
-        sdc.unlink()
+        sdc.write_bytes(b"")
         self.cli("import", ok=False)
+        sdc.unlink()
         sdc.symlink_to(self.base / "3_legalize.sdc")
         self.cli("import", ok=False)
         sdc.unlink()
