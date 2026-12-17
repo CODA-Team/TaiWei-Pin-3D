@@ -2,11 +2,19 @@
 
 Run commands from the TaiWei-Pin-3D checkout. The comparison and snapshot commands below do not run synthesis, placement or routing. The variant names are examples. A missing report or reference fails the comparison.
 
+## Benchmark changes
+
+- SweRV now uses clock gates to hold register values when writes are disabled and times JTAG separately at half the core frequency. The mixed platform fixes gate mapping and removes timing checks on internal RAM masks.
+- LEON3 and Rocket Gemmini now constrain peripheral clocks. XiangShan uses the functional RAM clock by default.
+- BP Quad drops 72 unused DDR ports and constrains both links. MemPool Tile and BlackParrot 2 now drive previously floating signals.
+
 ## Published runs for 2026-12-17
 
 Each link opens the final OpenROAD evaluation in the case directory.
 These dated files preserve the observed violations. Native CI continues
 to read reviewed limits from `ci/ord/` or the undated legacy filename.
+
+**Rebuild SweRV from RTL before comparing timing, power or area.** The dated Nangate45 run bypassed register write enables and omitted the JTAG clock constraint.
 
 | Platform | Starting point | Threads | Cases |
 | --- | --- | ---: | --- |

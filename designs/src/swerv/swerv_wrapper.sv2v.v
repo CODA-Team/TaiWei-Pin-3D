@@ -153285,14 +153285,9 @@ module swerv
   wire [151:0] trigger_pkt_any;
   wire [37:0] lsu_error_pkt_dc3;
 
-  rvclkhdr
-  free_cg
-  (
-    .en(1'b1),
-    .clk(clk),
-    .scan_mode(scan_mode),
-    .l1clk(free_clk)
-  );
+  // The free-running clock was gated with a constant enable. Keep a
+  // direct clock path even when an ICG library has conditional edge arcs.
+  assign free_clk = clk;
 
 
   rvclkhdr

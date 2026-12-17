@@ -70,13 +70,13 @@ assign fe_itlb_ready_o = '0;
 // structure definition
 bp_fe_itlb_icache_data_resp_s itlb_icache;
 bp_fe_itlb_cmd_s              fe_itlb_cmd;
-bp_fe_itlb_queue_s            fe_itlb_queue;
 bp_fe_pc_gen_itlb_s           pc_gen_itlb;
 
    
 assign itlb_icache_o = itlb_icache;
 assign fe_itlb_cmd   = fe_itlb_i;
-assign itlb_fe_o     = fe_itlb_queue;
+// This pass-through ITLB never raises an FE exception (itlb_fe_v_o is low).
+assign itlb_fe_o     = '0;
 assign pc_gen_itlb   = pc_gen_itlb_i;
   
 

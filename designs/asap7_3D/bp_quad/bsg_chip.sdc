@@ -43,23 +43,33 @@ set_clock_uncertainty -hold 0 [get_clocks sdi_b_clk]
 create_clock [get_ports p_co2_tkn_i] -name sdo_b_tkn_clk -period $l_clk_p1 -waveform $wv2
 set_clock_uncertainty -setup $clk_uncertainty [get_clocks sdo_b_tkn_clk]
 set_clock_uncertainty -hold 0 [get_clocks sdo_b_tkn_clk]
-#
-set_multicycle_path 0 -hold -to [list [get_ports p_ci2_clk_o] [get_ports \
-  p_ci2_v_o] [get_ports p_ci2_0_o] [get_ports p_ci2_1_o] [get_ports p_ci2_2_o] \
-  [get_ports p_ci2_3_o] [get_ports p_ci2_4_o] [get_ports p_ci2_5_o] [get_ports \
-    p_ci2_6_o] [get_ports p_ci2_7_o] [get_ports p_ci2_8_o]]
-set_multicycle_path 1 -setup -to [list [get_ports p_ci2_clk_o] [get_ports \
-  p_ci2_v_o] [get_ports p_ci2_0_o] [get_ports p_ci2_1_o] [get_ports p_ci2_2_o] \
-  [get_ports p_ci2_3_o] [get_ports p_ci2_4_o] [get_ports p_ci2_5_o] [get_ports \
-    p_ci2_6_o] [get_ports p_ci2_7_o] [get_ports p_ci2_8_o]]
-set_multicycle_path 0 -hold -to [list [get_ports p_co2_clk_o] [get_ports \
-  p_co2_v_o] [get_ports p_co2_0_o] [get_ports p_co2_1_o] [get_ports p_co2_2_o] \
-  [get_ports p_co2_3_o] [get_ports p_co2_4_o] [get_ports p_co2_5_o] [get_ports \
-    p_co2_6_o] [get_ports p_co2_7_o] [get_ports p_co2_8_o]]
-set_multicycle_path 1 -setup -to [list [get_ports p_co2_clk_o] [get_ports \
-  p_co2_v_o] [get_ports p_co2_0_o] [get_ports p_co2_1_o] [get_ports p_co2_2_o] \
-  [get_ports p_co2_3_o] [get_ports p_co2_4_o] [get_ports p_co2_5_o] [get_ports \
-    p_co2_6_o] [get_ports p_co2_7_o] [get_ports p_co2_8_o]]
+
+# BP Quad forwards two source-synchronous clocks. The ODDR updates data
+# on each rising edge of p_clk_B_i and toggles the strobe on falling edges.
+# Use the generated-clock model in bsg_scratch_designs/free45/toplevels/
+# common/bsg_comm_link.constraints.tcl. The allowed skew is 2.5% of a
+# forwarded period, measured on either side of the quarter-period center.
+set link_skew [expr {$l_clk_p1 * 0.025}]
+set output_window [expr {$l_clk_p1 / 4.0 - $link_skew}]
+foreach {clock strobe data} {
+  sdo_a_clk p_ci2_clk_o {p_ci2_v_o p_ci2_0_o p_ci2_1_o p_ci2_2_o p_ci2_4_o
+                         p_ci2_5_o p_ci2_6_o p_ci2_7_o p_ci2_8_o}
+  sdo_b_clk p_co2_clk_o {p_co2_v_o p_co2_1_o p_co2_2_o p_co2_3_o p_co2_4_o
+                         p_co2_5_o p_co2_6_o p_co2_7_o p_co2_8_o}
+} {
+  create_generated_clock -name $clock -master_clock io_master_clk \
+    -source [get_ports p_clk_B_i] -edges {2 4 6} [get_ports $strobe]
+  set_output_delay -clock $clock -max $output_window [get_ports $data]
+  set_output_delay -clock $clock -min [expr {-$output_window}] [get_ports $data]
+  set_output_delay -clock $clock -clock_fall -add_delay -max $output_window [get_ports $data]
+  set_output_delay -clock $clock -clock_fall -add_delay -min [expr {-$output_window}] [get_ports $data]
+}
+
+# Tag TX, misc, spare lanes and reset pads are unused. Select straps
+# and the clock observation output are outside the data interface.
+# p_ci_tkn_o and p_co_tkn_o return asynchronous credit events. No external
+# latency requirement for those tokens is specified by this benchmark.
+
 set_false_path -from [get_clocks router_clk] -to [get_clocks bp_clk]
 set_false_path -from [get_clocks tag_clk] -to [get_clocks bp_clk]
 set_input_delay -clock tag_clk $mx_delay2 [get_ports p_bsg_tag_data_i]

@@ -62,19 +62,8 @@ module ram_256x34(CLK, ADR, D, Q, WE);
 
 endmodule
 
-module OPENROAD_CLKGATE (CK, E, GCK);
-  input CK;
-  input E;
-  output GCK;
-
-`ifdef OPENROAD_CLKGATE
-
-ICGx1_ASAP7_75t_R latch ( .CLK(CK), .ENA(E), .SE(1'b0), .GCLK(GCK) );
-
-`else
-
-assign GCK = CK;
-
-`endif
-
+// SweRV relies on clock gating for register enables. The wrapper
+// already includes scan_mode in E, so the gate must never be bypassed.
+module OPENROAD_CLKGATE (input CK, input E, output GCK);
+  ICGx1_ASAP7_75t_R gate (.CLK(CK), .ENA(E), .SE(1'b0), .GCLK(GCK));
 endmodule

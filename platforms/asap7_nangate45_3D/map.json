@@ -847,24 +847,26 @@
         }
       }
     },
-    "CLKGATE_X1": {
+    "CLKGATETST_X1": {
       "base": {
-        "macro": "CLKGATE_X1",
+        "macro": "CLKGATETST_X1",
         "pins": [
           "CK",
           "E",
+          "SE",
           "GCK",
           "VDD",
           "VSS"
         ]
       },
       "bottom": {
-        "macro": "CLKGATE_X1_bottom",
-        "width": 2.47,
+        "macro": "CLKGATETST_X1_bottom",
+        "width": 2.85,
         "height": 1.4,
         "pins": [
           "CK",
           "E",
+          "SE",
           "GCK",
           "VDD",
           "VSS"
@@ -872,6 +874,7 @@
         "pin_map": {
           "CK": "CK",
           "E": "E",
+          "SE": "SE",
           "GCK": "GCK",
           "VDD": "VDD",
           "VSS": "VSS"
@@ -892,6 +895,7 @@
         "pin_map": {
           "CK": "CLK",
           "E": "ENA",
+          "SE": "SE",
           "GCK": "GCLK",
           "VDD": "VDD",
           "VSS": "VSS"

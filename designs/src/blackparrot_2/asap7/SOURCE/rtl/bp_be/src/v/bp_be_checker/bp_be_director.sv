@@ -171,7 +171,8 @@ bsg_mux
    ,.els_p(2)
    )
  ret_mux
-  (.data_i()
+  // This calculator disables exceptions (mem3_exception_v = 0) and has no EPC.
+  (.data_i('0)
    ,.sel_i(calc_status.mem3_ret_v)
    ,.data_o(ret_mux_o)
    );
@@ -217,6 +218,9 @@ always_comb
   begin : fe_cmd_adapter
     fe_cmd = 'b0;
     fe_cmd_v = 1'b0;
+    // Branch redirects use untranslated addresses. Clear both packets' padding.
+    fe_cmd_pc_redirect_operands = '0;
+    fe_cmd_attaboy = '0;
 
     // Redirect the pc if there's an NPC mismatch
     if(calc_status.isd_v & npc_mismatch_v) 

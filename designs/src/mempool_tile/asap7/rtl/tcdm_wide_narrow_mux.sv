@@ -113,6 +113,9 @@ module tcdm_wide_narrow_mux #(
   always_comb begin
     // Broadcast data
     slv_narrow_rsp_o = mst_rsp_i;
+    // DMA consumes the wide data word only. Core/AMO metadata does not cross
+    // this interface. The bank loop below fills every data bit.
+    slv_wide_rsp_o.rdata = '0;
     // Tie off both interfaces by default
     slv_narrow_rsp_valid_o = '0;
     forked_wide_rsp_valid = '0;

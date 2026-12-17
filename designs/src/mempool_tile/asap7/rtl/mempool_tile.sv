@@ -74,6 +74,9 @@ module mempool_tile
   /*********************
    *  Control Signals  *
    *********************/
+  // This functional tile has no inserted scan chain. The group leaves scan data open.
+  assign scan_data_o = 1'b0;
+
   logic [NumCoresPerTile-1:0] wake_up_q;
   `FF(wake_up_q, wake_up_i, '0, clk_i, rst_ni);
 

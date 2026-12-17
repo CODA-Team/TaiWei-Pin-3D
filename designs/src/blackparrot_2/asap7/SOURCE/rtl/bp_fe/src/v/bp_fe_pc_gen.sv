@@ -132,6 +132,8 @@ assign misalignment          = fe_pc_gen_v_i
 always_comb 
   begin
     pc_gen_queue.msg_type            = (misalignment) ?  e_fe_exception : e_fe_fetch;
+    pc_gen_queue.scan_instr          = scan_instr;
+    pc_gen_exception.vaddr           = vaddr_width_p'(fe_pc_gen_cmd.pc);
     pc_gen_exception.exception_code  = (misalignment) ? e_instr_addr_misaligned : e_illegal_instruction;
     pc_gen_fetch.pc                  = icache_pc_gen.addr;
     pc_gen_fetch.instr               = icache_pc_gen.instr;

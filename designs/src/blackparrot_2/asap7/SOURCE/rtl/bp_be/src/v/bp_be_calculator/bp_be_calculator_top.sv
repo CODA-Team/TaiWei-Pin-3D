@@ -428,6 +428,12 @@ bsg_dff
    );
 
 // Completion pipeline
+// A bubble has no result. Only the integer pipe supplies a branch target.
+assign nop_calc_result        = '0;
+assign mul_calc_result.br_tgt = '0;
+assign mem_calc_result.br_tgt = '0;
+assign fp_calc_result.br_tgt  = '0;
+
 // If a pipeline has completed an instruction (pipe_xxx_v), then mux in the calculated result.
 // Else, mux in the previous stage of the completion pipe. Since we are single issue and have
 //   static latencies, we cannot have two pipelines complete at the same time.
