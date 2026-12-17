@@ -17,7 +17,7 @@ set_layer_rc -via V3 -resistance 1.72E-02
 set_layer_rc -via V4 -resistance 1.18E-02
 set_layer_rc -via V5 -resistance 1.18E-02
 set_layer_rc -via V6 -resistance 8.20E-03
-set_layer_rc -via hb_layer -resistance 6.30E-02
+set_layer_rc -via hb_layer -resistance 3.00E-03
 
 set_layer_rc -layer M1_m -resistance 7.04175E-02 -capacitance 1e-10
 set_layer_rc -layer M2_m -resistance 4.62311E-02 -capacitance 1.84542E-01

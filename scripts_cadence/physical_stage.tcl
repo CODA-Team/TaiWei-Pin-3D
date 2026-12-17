@@ -91,6 +91,11 @@ proc cds_load_design {netlist sdc {def ""}} {
     cds::log_cmd setGenerateViaMode -auto [expr {[cds_boolean CDS_GENERATE_VIAS 1] ? "true" : "false"}]
   }
   cds::log_cmd init_design -setup {WC_VIEW} -hold {BC_VIEW}
+  # Read LEF via resistances before DEF import to avoid the Innovus 25.12
+  # 4-ohm fallback (IMPEXT-2882).
+  if {[string equal -nocase [_get CDS_RC_MODE qrc] lef] && [llength [info commands get_db]]} {
+    cds::log_cmd get_db via_defs .resistance
+  }
   _common_setup
   if {$def ne ""} {
     cds::log_cmd defIn $def
