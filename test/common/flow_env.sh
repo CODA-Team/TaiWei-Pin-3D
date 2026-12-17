@@ -87,7 +87,7 @@ run_make() {
   local -a partition=(PIN3D_IO_FEEDBACK PIN3D_PARTITION_IO_POLICY PIN3D_PARTITION_ESTIMATE_RC
                       PAR_BAL_ITERATION PAR_SEED PAR_JOBS TIER_PARTITION_ARGS)
   local -a tier_policy=(PIN3D_ALLOW_NET_FLOW TIER_ALLOW_NET PIN3D_INACTIVE_TIER_DONT_TOUCH)
-  local -a gp=(INITIAL_PLACE_ARGS GLOBAL_PLACE_ARGS OUTER_ITERATIONS)
+  local -a gp=(PIN3D_GP_TIMING_DRIVEN PIN3D_GP_PENALTY GLOBAL_PLACE_ARGS OUTER_ITERATIONS ORD_PARTITION_INPUT)
   local -a legacy_opt=(OPENROAD_OPT_LG_ENABLE_REPAIR_DESIGN OPENROAD_OPT_LG_ENABLE_TIE_FANOUT)
   local -a opt=("${tier_policy[@]}" DESIGN_OPT_IMPROVE_ARGS DESIGN_OPT_DPL_ARGS PIN3D_LOCAL_TREE_ENABLE
                 DESIGN_OPT_REMOVE_BUFFERS DESIGN_OPT_CAP_MARGIN DESIGN_OPT_SLEW_MARGIN
@@ -141,9 +141,10 @@ run_make() {
     ord-3d-flow-2dpart) overrides=("${frontend[@]}" "${partition[@]}") ;;
     ord-place-macro-*) overrides=(RTLMP_ARGS PIN3D_MACRO_PLACER) ;;
     ord-3d-pdn-only*) overrides=(PDN_ARGS) ;;
-    ord-global-place) overrides=("${gp[@]}") ;;
+    ord-global-place|ord-check-global-place) overrides=("${gp[@]}") ;;
     ord-legalize) overrides=(LEGALIZE_ARGS) ;;
-    ord-design-opt|ord-check-design-opt|ord-show-config) overrides=("${opt[@]}") ;;
+    ord-design-opt|ord-check-design-opt) overrides=("${opt[@]}") ;;
+    ord-show-config|ord-check-placement) overrides=("${gp[@]}" "${opt[@]}") ;;
     ord-placement) overrides=("${gp[@]}" LEGALIZE_ARGS "${opt[@]}") ;;
     ord-cts) overrides=("${tier_policy[@]}" "${owner[@]}") ;;
     ord-cts-post) overrides=("${tier_policy[@]}" "${receive[@]}") ;;
@@ -180,7 +181,7 @@ run_make() {
 # Check the merged design, platform and command-line settings before either
 # a fresh OpenROAD run or a partition import can remove an existing variant.
 clean_openroad_variant() {
-  run_make ord-check-design-opt || return $?
+  run_make ord-check-placement || return $?
   run_make clean_all
 }
 

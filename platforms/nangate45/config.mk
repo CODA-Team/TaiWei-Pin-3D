@@ -3,6 +3,12 @@ export PROCESS ?= 45
 
 # Technology and wire RC
 export TECH_LEF ?= $(PLATFORM_DIR)/lef/NangateOpenCellLibrary.tech.lef
+# Match the destination stack during physical synthesis for 3D runs.
+ifeq ($(USE_FLOW)/$(WORK_PLATFORM),openroad/nangate45_3D)
+  ifneq (,$(filter ord-show-config ord-floorplan ord-io ord-2d-opt ord-preplace ord-tier-partition ord-test-partition ord-3d-flow-2dpart,$(MAKECMDGOALS)))
+    export SET_RC_TCL ?= $(PLATFORM_DIR)/stack_rc.tcl
+  endif
+endif
 export SET_RC_TCL ?= $(PLATFORM_DIR)/setRC.tcl
 export MAKE_TRACKS ?= $(PLATFORM_DIR)/make_tracks.tcl
 export RCX_RULES ?= $(PLATFORM_DIR)/rcx_patterns.rules

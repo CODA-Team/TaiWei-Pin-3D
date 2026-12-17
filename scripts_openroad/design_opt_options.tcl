@@ -81,13 +81,14 @@ proc pin3d_design_opt_options {} {
   set power [pin3d_design_opt_number DESIGN_OPT_RECOVER_POWER [_get DESIGN_OPT_RECOVER_POWER] percent]
   if {$skip_timing} { set power 0 }
   pin3d_design_opt_number TNS_END_PERCENT [_get TNS_END_PERCENT] percent
-  set setup [pin3d_design_opt_number DESIGN_OPT_SETUP_MARGIN_PCT [_get DESIGN_OPT_SETUP_MARGIN_PCT]]
-  set post [pin3d_design_opt_number DESIGN_OPT_POST_SETUP_MARGIN_PCT [_get DESIGN_OPT_POST_SETUP_MARGIN_PCT]]
   if {[_get SETUP_SLACK_MARGIN] ne ""} {
     pin3d_design_opt_number SETUP_SLACK_MARGIN [_get SETUP_SLACK_MARGIN] absolute
     # repair_timing_helper already emits the caller's absolute value.
     set setup ""
     set post ""
+  } else {
+    set setup [pin3d_design_opt_number DESIGN_OPT_SETUP_MARGIN_PCT [_get DESIGN_OPT_SETUP_MARGIN_PCT]]
+    set post [pin3d_design_opt_number DESIGN_OPT_POST_SETUP_MARGIN_PCT [_get DESIGN_OPT_POST_SETUP_MARGIN_PCT]]
   }
 
   set repair [pin3d_design_opt_repair [expr {$power > 0}]]

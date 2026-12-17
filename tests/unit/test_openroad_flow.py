@@ -25,7 +25,7 @@ class LauncherTests(unittest.TestCase):
             (self.root / name).write_text("export DESIGN_NAME = tiny\nexport PLATFORM = demo_3D\n")
         platform = self.root / "platforms/demo_3D"
         platform.mkdir(parents=True)
-        (platform / "config.mk").touch()
+        (platform / "config.mk").write_text("export CELL_PAD_IN_SITES_GLOBAL_PLACEMENT = 0\n")
         self.results = self.root / "results/demo_3D/tiny"
         self.dest = self.results / "next"
         self.dest.mkdir(parents=True)
@@ -47,15 +47,15 @@ class LauncherTests(unittest.TestCase):
     def test_tier_overrides_reach_only_netlist_optimization_stages(self):
         calls = self.launch(TIER_ALLOW_NET="all", PIN3D_ALLOW_NET_FLOW="on")
         stages = [line.split()[-1] for line in calls if "TIER_ALLOW_NET=all" in line]
-        self.assertEqual(stages, ["ord-check-design-opt", "ord-design-opt", "ord-cts",
+        self.assertEqual(stages, ["ord-check-placement", "ord-design-opt", "ord-cts",
                                   "ord-cts-post", "ord-route-global"])
         self.assertEqual(sum("PIN3D_ALLOW_NET_FLOW=on" in line for line in calls), len(stages))
 
     def test_default_order_and_configs(self):
-        lines = self.launch(INITIAL_PLACE_ARGS="-initial_place_max_iter 30")
+        lines = self.launch(PIN3D_GP_PENALTY="0.08", PIN3D_GP_TIMING_DRIVEN="0")
         targets = [line.split()[-1] for line in lines]
         self.assertEqual(targets, [
-            "ord-check-design-opt", "clean_all", "ord-synth", "ord-floorplan", "ord-io", "ord-2d-opt", "ord-tier-partition",
+            "ord-check-placement", "clean_all", "ord-synth", "ord-floorplan", "ord-io", "ord-2d-opt", "ord-tier-partition",
             "ord-3d-floorplan", "ord-3d-io", "ord-place-macro-upper",
             "ord-place-macro-bottom", "ord-3d-pdn-only", "ord-global-place", "ord-legalize",
             "ord-design-opt", "ord-cts", "ord-cts-post", "ord-route-global", "ord-route-detail",
@@ -63,7 +63,9 @@ class LauncherTests(unittest.TestCase):
         ])
         self.assertTrue(all(line.startswith("./results/demo_3D/tiny/next\t") for line in lines))
         self.assertEqual([i for i, line in enumerate(lines) if "config2d.mk" in line], list(range(2, 7)))
-        self.assertEqual([i for i, line in enumerate(lines) if "INITIAL_PLACE_ARGS=" in line], [targets.index("ord-global-place")])
+        for option in ("PIN3D_GP_PENALTY=0.08", "PIN3D_GP_TIMING_DRIVEN=0"):
+            self.assertEqual([line.split()[-1] for line in lines if option in line],
+                             ["ord-check-placement", "ord-global-place"])
 
     def test_show_config_reads_both_halves_without_clean(self):
         lines = self.launch(target="ord-show-config")
@@ -81,7 +83,7 @@ class LauncherTests(unittest.TestCase):
                     DESIGN_OPT_RECOVER_POWER_ITERS="3", SKIP_DESIGN_OPT_REPAIR_TIMING="0",
                     CAP_MARGIN="6", SLEW_MARGIN="9", SETUP_SLACK_MARGIN="0.03",
                     TNS_END_PERCENT="85", REPAIR_DESIGN_ARGS="-cap 5 -slew 6")
-        for target in ("ord-check-design-opt", "ord-design-opt", "ord-placement", "ord-3d-flow",
+        for target in ("ord-check-design-opt", "ord-check-placement", "ord-design-opt", "ord-placement", "ord-3d-flow",
                        "ord-show-config", "ord-route-global", "ord-2d-opt"):
             calls = self.launch(target=target, **opts)
             self.record.unlink()
@@ -95,11 +97,13 @@ class LauncherTests(unittest.TestCase):
         # Run the real Make/Tcl validator. Record any attempted cleanup or stage.
         (self.root / "make").write_text(
             '#!/usr/bin/env bash\n'
-            'if [[ "${!#}" == ord-check-design-opt ]]; then exec "$REAL_MAKE" "$@"; fi\n'
+            'if [[ "${!#}" == ord-check-placement ]]; then exec "$REAL_MAKE" "$@"; fi\n'
             'echo "$*" >> commands\n')
         env = dict(REAL_MAKE=shutil.which("make"),
                    OPENROAD_SCRIPTS_DIR=str(ROOT / "scripts_openroad"))
-        for key, value in (("DESIGN_OPT_REMOVE_BUFFERS", "flase"),
+        for key, value in (("PIN3D_GP_PENALTY", "0"), ("PIN3D_GP_TIMING_DRIVEN", "maybe"),
+                           ("GLOBAL_PLACE_ARGS", "-density 0.8"),
+                           ("DESIGN_OPT_REMOVE_BUFFERS", "flase"),
                            ("DESIGN_OPT_RECOVER_POWER", "abc"),
                            ("DESIGN_OPT_CAP_MARGIN", "Inf"),
                            ("REPAIR_DESIGN_ARGS", "-sl")):
@@ -147,7 +151,7 @@ class LauncherTests(unittest.TestCase):
         opts["SKIP_GRT_REPAIR"] = "0"
         for line in self.launch(**opts):
             target = line.split()[-1]
-            if target == "ord-check-design-opt":
+            if target == "ord-check-placement":
                 target = "ord-design-opt"
             actual = {word for word in line.split() if word.startswith("SKIP_")}
             expected = {f"{stages[target]}={opts[stages[target]]}"} if target in stages else set()
@@ -184,7 +188,7 @@ class LauncherTests(unittest.TestCase):
         opts["SKIP_CTS_POST_REPAIR_TIMING"] = "0"
         for line in self.launch(**opts):
             target = line.split()[-1]
-            if target == "ord-check-design-opt":
+            if target == "ord-check-placement":
                 target = "ord-design-opt"
             actual = {word for word in line.split() if word.startswith("SKIP_")}
             expected = {f"{stages[target]}={opts[stages[target]]}"} if target in stages else set()
@@ -241,7 +245,7 @@ class LauncherTests(unittest.TestCase):
         marker.unlink()
         lines = self.launch(**opts)
         self.assertEqual([line.split()[-1] for line in lines[:3]],
-                         ["ord-check-design-opt", "clean_all", "ord-pre"])
+                         ["ord-check-placement", "clean_all", "ord-pre"])
         self.assertEqual((self.dest / "io_feedback_assignment.list").read_text(), "pins")
 
     def test_clean_all_checks_every_directory_before_removal(self):

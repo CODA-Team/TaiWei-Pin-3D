@@ -2,14 +2,26 @@
 # Run under tclsh. Do not load a database, create run directories or call tools.
 source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
-set check_design_opt [expr {$argv eq "--check-design-opt"}]
-if {$check_design_opt || [file tail $::env(CONFIG_FILE)] ne "config2d.mk"} {
-  source $::env(OPENROAD_SCRIPTS_DIR)/design_opt_options.tcl
-  if {[catch {pin3d_design_opt_options} design_opt]} {
-    puts stderr "ERROR: $design_opt"
+# Check only the stages being started. A standalone DesignOpt needs no GP seed.
+if {$argv ne "" || [file tail $::env(CONFIG_FILE)] ne "config2d.mk"} {
+  if {[catch {
+    if {$argv ne "--check-global-place"} {
+      source $::env(OPENROAD_SCRIPTS_DIR)/design_opt_options.tcl
+      set design_opt [pin3d_design_opt_options]
+      legacy_repair_flag PIN3D_LOCAL_TREE_ENABLE 1
+    }
+    if {$argv ne "--check-design-opt"} {
+      source $::env(OPENROAD_SCRIPTS_DIR)/gp_options.tcl
+      set gp [::relative_gp::options]
+      if {$argv eq "--check-global-place"} {
+        ::relative_gp::seed_path $gp
+      }
+    }
+  } message]} {
+    puts stderr "ERROR: $message"
     exit 1
   }
-  if {$check_design_opt} { exit }
+  if {$argv ne ""} { exit }
 }
 
 source $::env(UTILS_DIR)/tier_options.tcl
@@ -110,9 +122,11 @@ if {[file tail $::env(CONFIG_FILE)] eq "config2d.mk"} {
 } else {
   show_options {Macro placement, PDN and placement} {
     PIN3D_MACRO_PLACER MACRO_PLACE_HALO MACRO_PLACE_HALO_UPPER MACRO_PLACE_HALO_BOTTOM
-    RTLMP_ARGS PDN_TCL_UPPER PDN_TCL_BOTTOM PDN_ARGS INITIAL_PLACE_ARGS GLOBAL_PLACE_ARGS OUTER_ITERATIONS
+    RTLMP_ARGS PDN_TCL_UPPER PDN_TCL_BOTTOM PDN_ARGS
+    ORD_PARTITION_INPUT PIN3D_GP_TIMING_DRIVEN PIN3D_GP_PENALTY GLOBAL_PLACE_ARGS OUTER_ITERATIONS
     LEGALIZE_ARGS PIN3D_INACTIVE_TIER_DONT_TOUCH
   }
+  ::relative_gp::log_options $gp
   show_tier_options
   show_design_opt $design_opt
   show_options {DesignOpt local trees} {

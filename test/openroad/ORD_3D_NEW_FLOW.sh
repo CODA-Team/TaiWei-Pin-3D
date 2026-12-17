@@ -28,7 +28,8 @@ Optional environment variables:
   PAR_JOBS=N              Concurrent OpenROAD processes sharing NUM_CORES (default 2)
   TIER_PARTITION_ARGS     Additional TritonPart option/value pairs as a Tcl list
   OUTER_ITERATIONS=N      Number of routability-driven placement rounds (default: 1)
-  INITIAL_PLACE_ARGS      Extra GPL options for the three bootstrap passes
+  PIN3D_GP_TIMING_DRIVEN  Timing weights without retained resizing (default 1)
+  PIN3D_GP_PENALTY        Per-tier density penalty (auto or a number >= 8e-5)
   GLOBAL_PLACE_ARGS       Extra GPL options for the routability-driven passes
   PDN_ARGS, LEGALIZE_ARGS, DESIGN_OPT_IMPROVE_ARGS, DESIGN_OPT_DPL_ARGS,
   CTS_ARGS, CTS_DPL_ARGS, CTS_POST_DPL_ARGS, REPAIR_DESIGN_ARGS, RCX_ARGS
@@ -42,10 +43,10 @@ Optional environment variables:
   PIN3D_ALLOW_NET_FLOW    on/off, default on
 
 Pre-CTS DesignOpt options (ord-check-design-opt validates without running OpenROAD):
-  DESIGN_OPT_REMOVE_BUFFERS=0|1         Clear eligible buffers before repair (default 1)
+  DESIGN_OPT_REMOVE_BUFFERS=0|1         Clear eligible buffers before repair (default 0)
   DESIGN_OPT_CAP_MARGIN / DESIGN_OPT_SLEW_MARGIN
-                                        Electrical margins in percent (default 15/15)
-  DESIGN_OPT_SETUP_MARGIN_PCT           Percent of the shortest clock period (default 2.0)
+                                        Electrical margins in percent (default 25/25)
+  DESIGN_OPT_SETUP_MARGIN_PCT           Percent of the shortest clock period (default 4.0)
   DESIGN_OPT_RECOVER_POWER              Percent of eligible paths (0 disables, maximum 100)
   DESIGN_OPT_RECOVER_POWER_ITERS        Maximum recovery passes (default 2)
   DESIGN_OPT_INIT_CAP_MARGIN / DESIGN_OPT_INIT_SLEW_MARGIN
@@ -67,7 +68,7 @@ Stage repair switches (1 skips repair, 0 follows that stage's normal settings):
   SKIP_GRT_REPAIR=0 explicitly enables GRT repair even when a design skips it.
 
 Skip one operation by appending its name to the stage switch. Examples:
-  SKIP_DESIGN_OPT_REPAIR_DESIGN=1       Skip buffer removal and both electrical passes
+  SKIP_DESIGN_OPT_REPAIR_DESIGN=1       Skip buffer removal and electrical repair
   SKIP_DESIGN_OPT_REPAIR_TIMING=1       Skip pre-CTS setup and power recovery
   SKIP_DESIGN_OPT_REPAIR_TIE_FANOUT=1   Keep electrical and timing repair on both dies
   SKIP_CTS_POST_REPAIR_TIMING=1         Keep receive-side clock-net repair
@@ -77,7 +78,7 @@ Skip one operation by appending its name to the stage switch. Examples:
   A stage skip overrides its operation switches. All defaults and suffixes
   are listed in DOC/openroad_3d_cooptimization_strategy.md.
 
-Pass extra options as Tcl lists, for example INITIAL_PLACE_ARGS='-initial_place_max_iter 30'.
+Pass extra options as Tcl lists, for example GLOBAL_PLACE_ARGS='-bin_grid_count 128'.
 EOF
 }
 

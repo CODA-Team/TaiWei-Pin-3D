@@ -61,11 +61,52 @@ class FlowConfigTests(unittest.TestCase):
         for key in ("PIN3D_DPL_MAX_DISPLACEMENT_UPPER", "PIN3D_CTS_DPL_MAX_DISPLACEMENT"):
             self.assertEqual(self.value(out, key), ("60 80", "PIN3D_DPL_MAX_DISPLACEMENT"))
 
+    def test_gp_options_and_partition_rc(self):
+        case = "nangate45_3D/gcd"
+        default = self.make(case)
+        self.assertEqual(self.value(default, "PIN3D_GP_PENALTY"), ("auto", "Makefile"))
+        self.assertEqual(self.value(default, "PIN3D_GP_TIMING_DRIVEN"), ("1", "Makefile"))
+        override = self.make(case, "PIN3D_GP_PENALTY=0.12", PIN3D_GP_PENALTY="0.08",
+                             PIN3D_GP_TIMING_DRIVEN="0", GLOBAL_PLACE_ARGS="-bin_grid_count 64")
+        self.assertEqual(self.value(override, "PIN3D_GP_PENALTY"), ("0.12", "command line"))
+        self.assertIn("timing_driven=0 penalty=0.12", override)
+        self.assertIn("extra_args={-bin_grid_count 64}", override)
+        for platform, script in (("nangate45_3D", "stack_rc.tcl"), ("nangate45", "setRC.tcl")):
+            frontend = self.make(case, config="config2d.mk", WORK_PLATFORM=platform)
+            self.assertTrue(self.value(frontend, "SET_RC_TCL")[0].endswith("/" + script))
+            self.assertNotIn("PIN3D_GP_PENALTY", frontend)
+        custom = self.make(case, config="config2d.mk", WORK_PLATFORM="nangate45_3D",
+                           SET_RC_TCL="custom.tcl")
+        self.assertEqual(self.value(custom, "SET_RC_TCL"), ("custom.tcl", "environment"))
+
+    def test_gp_preflight_protects_the_previous_checkpoint(self):
+        case = "asap7_3D/gcd"
+        cmd = ["make", "-s", f"DESIGN_CONFIG=designs/{case}/config.mk",
+               f"RESULTS_DIR={self.work}", "ORD_PARTITION_INPUT=seed", "OPENROAD_EXE=false"]
+        (self.work / "3_global_place.def").write_text("previous")
+        (self.work / "seed.def").write_text("placed DEF")
+        self.make(case, target="ord-check-global-place", ORD_PARTITION_INPUT="seed",
+                  RESULTS_DIR=str(self.work), DESIGN_OPT_CAP_MARGIN="unused")
+        self.make(case, target="ord-check-design-opt", PIN3D_GP_PENALTY="unused",
+                  SETUP_SLACK_MARGIN="0.03", DESIGN_OPT_SETUP_MARGIN_PCT="",
+                  DESIGN_OPT_POST_SETUP_MARGIN_PCT="")
+        for marker in ("seed.odb", "seed.odb.stale", "seed.incomplete"):
+            with self.subTest(marker=marker):
+                path = self.work / marker
+                path.touch()
+                result = subprocess.run([*cmd, "ord-global-place"], cwd=ROOT, env=self.env,
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(str(self.work / "seed"), result.stderr)
+                self.assertFalse((self.work / "3_global_place.incomplete").exists())
+                self.assertEqual((self.work / "3_global_place.def").read_text(), "previous")
+                path.unlink()
+
     def test_design_opt_active_settings_and_override_sources(self):
         case = "nangate45_3D/swerv_wrapper"
         default = self.make(case)
-        for key, expected in (("REMOVE_BUFFERS", "1"), ("CAP_MARGIN", "15"), ("SLEW_MARGIN", "15"),
-                              ("SETUP_MARGIN_PCT", "2.0"), ("RECOVER_POWER", "0")):
+        for key, expected in (("REMOVE_BUFFERS", "0"), ("CAP_MARGIN", "25"), ("SLEW_MARGIN", "25"),
+                              ("SETUP_MARGIN_PCT", "4.0"), ("RECOVER_POWER", "0")):
             self.assertEqual(self.value(default, "DESIGN_OPT_" + key), (expected, "Makefile"))
         for key in ("INIT_CAP_MARGIN", "INIT_SLEW_MARGIN", "POST_SETUP_MARGIN_PCT", "RECOVER_POWER_ITERS"):
             self.assertNotIn("DESIGN_OPT_" + key, default)
@@ -91,7 +132,7 @@ class FlowConfigTests(unittest.TestCase):
         skipped = self.make(case, "SKIP_DESIGN_OPT_REPAIR_TIMING=1", DESIGN_OPT_RECOVER_POWER="100")
         self.assertNotIn("DESIGN_OPT_RECOVER_POWER", skipped)
         self.assertNotIn("DESIGN_OPT_INIT_", skipped)
-        self.assertEqual(self.value(skipped, "DESIGN_OPT_CAP_MARGIN")[0], "15")
+        self.assertEqual(self.value(skipped, "DESIGN_OPT_CAP_MARGIN")[0], "25")
         self.assertEqual(list(self.work.iterdir()), [])
 
     def test_design_opt_repair_commands_follow_report(self):
@@ -120,7 +161,7 @@ puts "last [dict get $opt post_repair_args]"
             cap = self.value(report, prefix + "CAP_MARGIN")[0]
             slew = self.value(report, prefix + "SLEW_MARGIN")[0]
             self.assertEqual(cap, "0")
-            self.assertEqual(slew, "7" if name == "first" else "15")
+            self.assertEqual(slew, "7" if name == "first" else "25")
             self.assertIn(f"{name} -verbose -max_utilization 75 -cap_margin {cap} -slew_margin {slew}",
                           actual.splitlines())
 

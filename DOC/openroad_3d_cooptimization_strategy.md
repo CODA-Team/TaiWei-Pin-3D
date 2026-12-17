@@ -12,15 +12,15 @@ Run from the repository root with the toolchain configured as described in the [
 # Full flow from RTL to final reports
 NUM_CORES=4 bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D baseline openroad gcd
 
-# One Make target only. The floorplan and SDC must already exist.
+# One Make target only. Reuse the floorplan, SDC and physical synthesis seed.
 bash test/common/run_stage.sh nangate45_3D baseline openroad gcd ord-global-place
 
 # Resume at legalization, running through Final without cleaning
 START_FROM=ord-legalize bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D baseline openroad gcd
 
 # Reuse the partition in a separate experiment, starting at ord-pre
-REUSE_2DPART_FROM_VARIANT=baseline INITIAL_PLACE_ARGS='-initial_place_max_iter 30' \
-  bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D gp30 openroad gcd
+REUSE_2DPART_FROM_VARIANT=baseline PIN3D_GP_TIMING_DRIVEN=0 \
+  bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D gp_no_timing openroad gcd
 ```
 
 Both wrappers use [flow_env.sh](../test/common/flow_env.sh) to select the design config and output directories. The platform, nickname and variant form a common relative path such as `nangate45_3D/gcd/baseline`. Names may contain letters, numbers, underscores, dots, hyphens and plus signs, and must start with a letter, number or underscore.
@@ -126,7 +126,7 @@ The first five targets use `config2d.mk`. The remaining targets use `config.mk`.
 | `ord-place-macro-upper` | [place_macro_upper](../scripts_openroad/place_macro_upper.tcl) | `2_4_floorplan_io.def/.sdc` | `2_5_place_macro_upper.def/.v/.sdc` |
 | `ord-place-macro-bottom` | [place_macro_bottom](../scripts_openroad/place_macro_bottom.tcl) | `2_5_place_macro_upper.def/.sdc` | `2_5_place_macro_bottom.def/.v/.sdc` |
 | `ord-3d-pdn-only` | [pdn_3d](../scripts_openroad/pdn_3d.tcl) | `2_5_place_macro_bottom.def/.sdc` | `2_floorplan.def/.v/.sdc` |
-| `ord-global-place` | [global_place_3d](../scripts_openroad/global_place_3d.tcl) | `2_floorplan.def/.sdc` | `3_global_place.odb/.def/.v/.sdc` |
+| `ord-global-place` | [global_place_3d](../scripts_openroad/global_place_3d.tcl) | `2_floorplan.def/.sdc` and the placed 2D ODB or DEF | `3_global_place.odb/.def/.v/.sdc` |
 | `ord-legalize` | [legalize_3d](../scripts_openroad/legalize_3d.tcl) | `3_global_place.odb` or `3_global_place.def`, plus `3_global_place.sdc` | `3_legalize.odb/.def/.v/.sdc` |
 | `ord-design-opt` | [design_opt_3d](../scripts_openroad/design_opt_3d.tcl) | `3_legalize.odb` or `3_legalize.def`, plus `3_legalize.sdc` | `3_place.odb/.def/.v/.sdc` |
 | `ord-cts` | [cts](../scripts_openroad/cts.tcl) | `3_place.def/.sdc` | `4_0_cts.odb/.def/.v/.sdc` |
@@ -194,6 +194,40 @@ SKIP_GRT_REPAIR=0 SKIP_GRT_REPAIR_DESIGN=1 SKIP_GRT_REPAIR_HOLD=1 \
   bash test/common/run_stage.sh nangate45_3D baseline openroad gcd ord-route-global
 ```
 
+### Global placement
+
+The [main Tcl](../scripts_openroad/global_place_3d.tcl) maps movable cell
+centers from the 2D core into the 3D core. It projects cells away from
+fixed obstacles and macro halos on their own die. The 3D floorplan
+supplies the macros, rows, connectivity and constraints.
+
+- The normal source is `2_3_physical_synth.odb`. A partition import can
+  supply the corresponding placed DEF with the LEFs from `config2d.mk`.
+  `ORD_PARTITION_INPUT` changes the stem. An incomplete checkpoint, stale
+  ODB or missing placed instance stops the run.
+- A standalone `2_floorplan` exchange without 2D files or partition, or a
+  3D-Syn backend without the usual 2D seed, uses GPL initial placement
+  once per tier. This starting point can give different results.
+- Each round runs upper then bottom with `-routability_driven` and
+  `-skip_initial_place`. `OUTER_ITERATIONS` defaults to 1 and must be
+  positive. `PIN3D_GP_TIMING_DRIVEN=1` enables timing weights. Net locks
+  and `-keep_resize_below_overflow 0` prevent persistent resizing. The
+  previous locks are restored on exit. Set the flag to 0 for a control run.
+- `PIN3D_GP_PENALTY=auto` uses the [tier geometry](../scripts_openroad/seed_penalty.tcl).
+  Let S be smoothed excess over target density and H raw excess over
+  physical capacity, both as fractions of movable demand. The initial
+  penalty is `clamp(S * (S + H) / 2, 0.05, 0.50)`. Spare capacity limits
+  the growth rate. A numeric override must be finite and at least `8e-5`.
+- `GLOBAL_PLACE_ARGS` appends native GPL options. The estimator shares
+  `-bin_grid_count` and respects `-max_phi_coef`. Density, padding, timing
+  and initialization are stage-owned. Remove obsolete `INITIAL_PLACE_ARGS`
+  from local configurations.
+
+`ord-check-placement` validates both option sets without any design files.
+`ord-check-global-place` also resolves the seed before invalidating an
+existing GP checkpoint. A standalone `ord-design-opt` needs only the
+legalized checkpoint.
+
 ### Pre-CTS DesignOpt
 
 The [option resolver](../scripts_openroad/design_opt_options.tcl) runs before
@@ -204,9 +238,9 @@ sources. Both use the 3D case configuration. Neither needs a loaded design.
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `DESIGN_OPT_REMOVE_BUFFERS` | `1` | Remove eligible buffers before rebuilding local trees. Set to `0` to retain them. |
-| `DESIGN_OPT_CAP_MARGIN` / `DESIGN_OPT_SLEW_MARGIN` | `15` / `15` | Electrical headroom in percent for the normal pass or the final pass with recovery. |
-| `DESIGN_OPT_SETUP_MARGIN_PCT` | `2.0` | Setup headroom as a percentage of the shortest positive clock period. |
+| `DESIGN_OPT_REMOVE_BUFFERS` | `0` | Keep physical synthesis buffers. Set to `1` to remove eligible buffers before rebuilding local trees. |
+| `DESIGN_OPT_CAP_MARGIN` / `DESIGN_OPT_SLEW_MARGIN` | `25` / `25` | Electrical headroom in percent for the normal pass or the final pass with recovery. |
+| `DESIGN_OPT_SETUP_MARGIN_PCT` | `4.0` | Setup headroom as a percentage of the shortest positive clock period. |
 | `DESIGN_OPT_RECOVER_POWER` | `0` | A positive percentage enables recovery after setup repair. |
 | `DESIGN_OPT_INIT_CAP_MARGIN` / `DESIGN_OPT_INIT_SLEW_MARGIN` | `10` / `10` | Initial electrical margins when recovery runs. |
 | `DESIGN_OPT_RECOVER_POWER_ITERS` | `2` | Maximum passes per tier. Stop early if no changes are reported. |
@@ -223,9 +257,17 @@ apply to both passes. Use the `DESIGN_OPT_*` settings to tune only this stage
 since other stages also read the shared RSZ options.
 
 An explicit `SETUP_SLACK_MARGIN`, including zero, overrides both setup
-percentages in the design's time unit. With a 2.6 ns clock the default 2%
-gives 0.052 ns. With no positive clock period the computed margin is zero.
+percentages in the design's time unit. With a 2.6 ns clock the default 4%
+gives 0.104 ns. With no positive clock period the computed margin is zero.
 The stage logs the resolved options and the calculated absolute margins.
+
+Each die gets one electrical pass even when the initial violation count
+is zero, since long wires can still need repair. Setup repair runs only
+when a timed endpoint misses the target. One additional electrical pass
+is allowed if setup creates a new overloaded driver on the active tier,
+power recovery changes the design, or the requested margins change.
+The stage rechecks setup after a relevant change, then repairs tie fanout,
+legalizes and checks the die. The repair switches above remain independent.
 
 ```bash
 # Inspect both passes without starting OpenROAD.
@@ -372,8 +414,9 @@ PAR_LOG_ONLY=1 PAR_SEED=4 \
 - [tier_view.tcl](../scripts_openroad/tier_view.tcl) temporarily changes inactive master types to COVER in memory. The full master types are restored on exit. Row rebuilding uses the active placement site and macro halo. Only temporary halos are removed before publishing. User hard and soft blockages survive.
 - Placement blockages have a separate lifetime. On entry the flow sets aside component blockages attached to the opposite tier. On exit it removes temporary macro halos and anonymous placement rectangles created by the pass, then restores incoming component constraints. Global input blockages and system floorplan boundaries stay in force. Routing obstructions use a separate interface.
 - For an older DEF with RTLMP `PLACEMENT + SOFT + COMPONENT` entries, restart at macro placement before a mixed-tool run. Innovus preserves the component tag during DEF I/O but cannot use it to isolate placement. When retaining a fixed layout, remove only known RTLMP-generated entries from a copy and restart at PDN. Check both `Placement halo` and `Available Free Area` in GP.
-- GP executes upper twice and bottom once, then `OUTER_ITERATIONS` routability rounds (one by default) in upper/bottom order. `INITIAL_PLACE_ARGS` and `GLOBAL_PLACE_ARGS` append options to the respective passes. The stage controls density and padding and keeps timing-driven resizing disabled.
-- `LEGALIZE_ARGS` extends each die's detailed placement. On each die, DesignOpt improves placement, mirrors cells, refreshes placement RC and removes eligible buffers. It then builds local trees, refreshes RC, repairs electrical and setup violations, optionally recovers power and repeats electrical and setup repair, repairs tie fanout, legalizes and checks placement. `DESIGN_OPT_IMPROVE_ARGS`, `DESIGN_OPT_DPL_ARGS` and `REPAIR_DESIGN_ARGS` extend those commands. `PIN3D_DPL_MAX_DISPLACEMENT_UPPER` and `PIN3D_DPL_MAX_DISPLACEMENT_BOTTOM` set per-tier limits.
+- [Global placement](#global-placement) uses the 2D seed and recomputes density and penalty on the active die.
+- `LEGALIZE_ARGS` extends each die's detailed placement. [DesignOpt](#pre-cts-designopt) improves placement and mirrors cells before repair. `DESIGN_OPT_IMPROVE_ARGS`, `DESIGN_OPT_DPL_ARGS` and `REPAIR_DESIGN_ARGS` extend those commands. `PIN3D_DPL_MAX_DISPLACEMENT_UPPER` and `PIN3D_DPL_MAX_DISPLACEMENT_BOTTOM` set per-tier limits.
+- With electrical repair and local trees enabled, an overloaded internal net spanning both dies can receive a separate branch for its asynchronous register pins on the active tier. `PIN3D_LOCAL_TREE_MIN_FANOUT` sets the minimum number of eligible loads. The opposite tier rechecks the driver and its loads before finishing a branch.
 - DesignOpt builds one local buffer tree per qualifying input net and tier. `PIN3D_LOCAL_TREE_ENABLE=0` disables the pass. The legacy port switch `PIN3D_PORT_TREE_ENABLE=0` also suppresses insertion. The per-tier input threshold is `PIN3D_PORT_ROOT_MIN_FANOUT` (default 32, falling back to `PIN3D_LOCAL_TREE_MIN_FANOUT`). `PIN3D_LOCAL_TREE_BRANCH_FACTOR` limits each group to 32 loads by default. `PIN3D_LOCAL_TREE_FANOUT_PER_DRIVE` defaults to 24. The builder skips clock, power and ground nets and leaves the opposite tier's loads in place. See `reports/.../3_design_opt_<tier>.local_tree.rpt` for the selected cells and fanouts.
 - `CTS_LAYER` selects the tree owner. The receive tier repairs the existing tree. Temporary freezes preserve previously fixed cells. Nonempty `CTS_ARGS` replaces native defaults. `CTS_DPL_ARGS` and `CTS_POST_DPL_ARGS` extend the respective placement passes.
 - Both tools use [the shared net policy](../util/tier_options.tcl). `TIER_ALLOW_NET=active` follows each die, `all` leaves nets unrestricted and `upper-only` or `bottom-only` pins the class across passes. Geometry-only GP and legalization do not need an optimization mask.
@@ -385,7 +428,7 @@ PAR_LOG_ONLY=1 PAR_SEED=4 \
 
 - `logs/` contains command logs, `io_pin_placement.txt` for both dies, `io_pin_tiers.rpt` and `openroad_final_summary.txt`. When re-extracting metrics from older runs, the reader accepts `final_summary.txt` only if its header identifies OpenROAD. The stage log is published after the command finishes.
 - `reports/images/` contains each die's snapshots and the GRT and DRT views. Batch rendering defaults to Qt offscreen without a display. `SKIP_STAGE_IMAGES=1` disables stage and final rendering.
-- `reports/` contains phase metrics. Initial placement and iterative GP report separately after both dies finish. Set `PIN3D_METRIC_REPORT_MODE=summary` for cross-tier and mixed-fanout diagnostics. In `full` mode the delta report also separates newly crossing clock and data nets. `SKIP_REPORT_METRICS=1` skips standard reports and final evaluation JSON. Final still writes its compact summary.
+- `reports/` contains phase metrics. GP and DesignOpt each report the completed stack once by default. Set `PIN3D_METRIC_REPORT_MODE=summary` for cross-tier and mixed-fanout diagnostics. In `full` mode the delta report also separates newly crossing clock and data nets. `SKIP_REPORT_METRICS=1` skips standard reports and final evaluation JSON. Final still writes its compact summary.
 - `Cross-Tier Nets` counts each non-supply net once when known instance or port endpoints occupy both dies. IO uses the actual pin layers. `Upper_Bottom` and `Upper_Bottom_IO` sum to the total. `Upper_IO` and `Bottom_IO` count resolved same-tier IO only. An unresolved endpoint alone cannot establish a crossing.
 - `HB VIA Count (Phys)` counts via instances on `HB_CUT_LAYER` (default `hb_layer`) in regular and special wires. Multiple vias per net are possible. Multiple cut rectangles within one via count once.
 - Both evaluation JSONs use `finish__route__hb_via__count__phys` for physical vias. `finish__route__cross_tier_nets__all` and `finish__route__inter_tier_nets` are aliases for the logical count. Historical IO-inclusive totals cannot establish that count on their own. Same-tier IO is metadata.

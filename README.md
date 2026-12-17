@@ -65,8 +65,8 @@ The [OpenROAD launcher](test/openroad/ORD_3D_NEW_FLOW.sh) lists the steps in exe
 | 2D physical synthesis | Synthesize, floorplan, place IO and optimize a placed design. | `2_3_physical_synth` |
 | Partition and mapping | TritonPart scores the candidates. Map the selected cells to tier libraries and move or duplicate ties where needed. | `partition.result.tcl`, `partition.txt`, `<design>_3D.fp.{v,def}` |
 | 3D floorplan | Assign IO, place upper and bottom macros separately, then build the two power networks. | `2_floorplan` |
-| Placement | Run initial and global placement, then legalize each die. | `3_global_place`, `3_legalize` |
-| DesignOpt | Improve placement, optimize orientation, build eligible local trees, repair electrical limits and tie fanout, then legalize again. | `3_place` |
+| Placement | Seed from the placed 2D design, run timing- and routability-driven GP, then legalize each die. | `3_global_place`, `3_legalize` |
+| DesignOpt | Keep buffers by default, improve placement, build local trees, repair electrical limits, setup and tie fanout, then legalize again. | `3_place` |
 | Clock tree | Build the owner tree and optimize the receiving tier. | `4_0_cts`, `4_cts` |
 | Routing | Run global routing, optionally repair and legalize by tier, then run detailed routing. | `5_1_grt.odb`, `5_route` |
 | Evaluation | Extract parasitics when the platform supplies RCX rules. Check timing, power, connectivity metrics and routing DRC. | `6_final`, `6_finish.rpt`, `openroad_eval.json` |

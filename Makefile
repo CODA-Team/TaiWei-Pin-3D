@@ -133,11 +133,14 @@ ifneq (,$(filter %_3D,$(PLATFORM)))
   export PIN3D_INACTIVE_TIER_DONT_TOUCH ?= 1
   export TNS_END_PERCENT ?= 100
   export SKIP_GATE_CLONING ?= 0
+  # Preserve the physical synthesis netlist during both tier passes.
+  export PIN3D_GP_TIMING_DRIVEN ?= 1
+  export PIN3D_GP_PENALTY       ?= auto
   # Pre-CTS DesignOpt. The initial margins only apply with power recovery.
-  export DESIGN_OPT_REMOVE_BUFFERS        ?= 1
-  export DESIGN_OPT_CAP_MARGIN            ?= 15
-  export DESIGN_OPT_SLEW_MARGIN           ?= 15
-  export DESIGN_OPT_SETUP_MARGIN_PCT      ?= 2.0
+  export DESIGN_OPT_REMOVE_BUFFERS        ?= 0
+  export DESIGN_OPT_CAP_MARGIN            ?= 25
+  export DESIGN_OPT_SLEW_MARGIN           ?= 25
+  export DESIGN_OPT_SETUP_MARGIN_PCT      ?= 4.0
   export DESIGN_OPT_RECOVER_POWER         ?= 0
   export DESIGN_OPT_RECOVER_POWER_ITERS   ?= 2
   export DESIGN_OPT_INIT_CAP_MARGIN       ?= 10
@@ -381,7 +384,6 @@ export PIN3D_ALLOW_NET_FLOW TIER_ALLOW_NET PIN3D_METRIC_REPORT_MODE
 
 # Tcl lists of extra options for the default OpenROAD stages.
 export PDN_ARGS                ?=
-export INITIAL_PLACE_ARGS      ?=
 export GLOBAL_PLACE_ARGS       ?=
 export LEGALIZE_ARGS           ?=
 export DESIGN_OPT_IMPROVE_ARGS ?=
@@ -550,12 +552,14 @@ _mapping-inputs:
 	  "$(UPPER_TIEHI_CELL_AND_PORT)" "$(BOTTOM_TIEHI_CELL_AND_PORT)" \
 	  "$(UPPER_TIELO_CELL_AND_PORT)" "$(BOTTOM_TIELO_CELL_AND_PORT)"
 
+mapping_inputs = $(shell env -i PATH="$(PATH)" HOME="$$HOME" MAKELEVEL=1 \
+  $(MAKE) --no-print-directory -s _mapping-inputs USE_FLOW="$(USE_FLOW)" \
+  DESIGN_CONFIG="$(dir $(DESIGN_CONFIG))$(1)" DESIGN_NICKNAME="$(DESIGN_NICKNAME)" \
+  FLOW_HOME="$(FLOW_HOME)" PLATFORM_HOME="$(PLATFORM_HOME)" DESIGN_HOME="$(DESIGN_HOME)")
+
 ifneq (,$(filter ord-tier-partition ord-test-partition,$(MAKECMDGOALS)))
 ifneq ($(MAKECMDGOALS):$(PAR_LOG_ONLY),ord-test-partition:1)
-export MAPPING_INPUTS := $(shell env -i PATH="$(PATH)" HOME="$$HOME" MAKELEVEL=1 \
-  $(MAKE) --no-print-directory -s _mapping-inputs USE_FLOW="$(USE_FLOW)" \
-  DESIGN_CONFIG="$(dir $(DESIGN_CONFIG))config.mk" DESIGN_NICKNAME="$(DESIGN_NICKNAME)" \
-  FLOW_HOME="$(FLOW_HOME)" PLATFORM_HOME="$(PLATFORM_HOME)" DESIGN_HOME="$(DESIGN_HOME)")
+export MAPPING_INPUTS := $(call mapping_inputs,config.mk)
 export MAPPING_PLATFORM_DIR := $(3D_PLATFORM_DIR)
 endif
 endif
@@ -697,14 +701,26 @@ ord-check-handoff:
 
 # ----- Pre-CTS 3D placement (full LEF, in-memory die switching) -----
 # Validate the resolved 3D configuration before invalidating a checkpoint.
-.PHONY: ord-check-design-opt
+.PHONY: ord-check-design-opt ord-check-placement ord-check-global-place
+ord-check-placement:
+	@tclsh "$(OPENROAD_SCRIPTS_DIR)/show_config.tcl" --check-placement
+
+ord-check-global-place:
+	@tclsh "$(OPENROAD_SCRIPTS_DIR)/show_config.tcl" --check-global-place
+
 ord-check-design-opt:
 	@tclsh "$(OPENROAD_SCRIPTS_DIR)/show_config.tcl" --check-design-opt
 
-ord-design-opt ord-placement ord-3d-flow: ord-check-design-opt
+ord-design-opt: ord-check-design-opt
+ord-placement ord-3d-flow: ord-check-placement
 
 .PHONY: ord-global-place ord-legalize ord-design-opt ord-placement
-ord-global-place:
+# A reused partition can carry a placed DEF without an ODB. Resolve the
+# original LEFs in the 2D configuration, isolated from tier-suffixed masters.
+gp_seed = $(RESULTS_DIR)/$(ORD_PARTITION_INPUT)
+ord-global-place: private export GP_SEED_INPUTS = $(if $(wildcard $(gp_seed).odb),,\
+  $(if $(wildcard $(gp_seed).def),$(call mapping_inputs,config2d.mk)))
+ord-global-place: ord-check-global-place
 	@echo "[ORD] 3D global placement"
 	@$(call _mkstdirs)
 	$(call _start_ord_checkpoint,2_floorplan,3_global_place)

@@ -26,6 +26,12 @@ alone cannot establish calibration. Standalone ASAP7 and heterogeneous 2D
 extraction require a matching deck supplied by the caller. The normal 2D
 physical synthesis step uses placement RC.
 
+For the Nangate45 OpenROAD front end targeting `WORK_PLATFORM=nangate45_3D`,
+[stack_rc.tcl](../platforms/nangate45/stack_rc.tcl) reads the stack calibration
+for the base metal and via layers and skips the mirrored tier and bond layer.
+Signal and clock wire RC therefore match the destination stack. Standalone
+2D runs keep `setRC.tcl`. An explicit `SET_RC_TCL` takes precedence.
+
 ## Cadence runtime and verification
 
 Keep `PROCESS` equal to the physical platform node. Library units, physical
