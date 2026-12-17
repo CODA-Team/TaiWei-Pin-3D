@@ -202,7 +202,7 @@ Set `run=nangate45_3D/gcd/gcd_demo`, replacing the platform, design and variant 
 | Did timing close? | `reports/$run/6_finish.rpt` contains setup and hold checks. Consult `logs/$run/openrcx_config.txt` and `results/$run/6_final.spef` to verify extraction. |
 | Are there routing or electrical violations? | `reports/$run/5_route_drc_count.txt` records routing DRC. The final report separately lists max slew, capacitance and fanout violations. |
 | Can I inspect the layout? | `reports/$run/images/` holds stage snapshots. Use [the GUI](test/README.md#inspect-a-checkpoint-in-the-gui) for a saved checkpoint. `SKIP_STAGE_IMAGES=1` disables automatic images. |
-| Can I compare runs? | `reports/$run/openroad_eval.json` contains native metrics. Check the clock, units, RC deck, activity assumptions and run provenance first. |
+| Can I compare runs? | `reports/$run/openroad_eval.json` contains native metrics. See the [published case results](DOC/baselines.md#published-runs-for-2026-12-17). Check the clock, units, RC deck, activity assumptions and run provenance first. |
 
 ### Reading cross-tier metrics
 

@@ -1,0 +1,174 @@
+{
+  "_meta": {
+    "drc_source": "5_route_drc_count.txt",
+    "generated_at": "2026-12-17T08:56:20.698714+00:00",
+    "max_abs_clock_skew": {
+      "hold": 22.662088,
+      "setup": 17.903866,
+      "unit": "ps"
+    },
+    "metrics_source": "OpenROAD",
+    "power_components_W": {
+      "internal": 0.135876209,
+      "leakage": 3.89063234e-06,
+      "switching": 0.0853272642
+    },
+    "power_corner": "default",
+    "report_dir": "reports/asap7_3D/tpu/placement_flow_1217_91af_a7tpu",
+    "result_dir": "results/asap7_3D/tpu/placement_flow_1217_91af_a7tpu",
+    "route_via_count": 360726,
+    "route_via_source": "5_2_route.log",
+    "run": {
+      "checkpoint_sha256": {
+        "3_place.def": "442aa24836edfa6d2964743ae80035f1174adc09b8d9385df297ae8c47d1f85e",
+        "3_place.sdc": "1c72070c755c1b0ac15e545af63adb5ae934a155a53b106c02aed275608e04a0",
+        "3_place.v": "df9061832078005fc36d8d135d9d89fc58110b2f5725279d6e90ea52b306e579",
+        "6_final.def": "0657b21bfe958adff30ffd6f2f7e2e0d0655173a0a30bb730d2f255029a9e2f1",
+        "6_final.sdc": "1f1c7606bc14500d1fbe5a96d0148d97dbda0e59a2765ab5f1773d4b92a1f946",
+        "6_final.spef": "52ca6bc77b4767c381d4eff7c85171ef276120d3f24eccee702ab23ae0c9b62d",
+        "6_final.v": "d1ce04c6f24fc7fdb63fd3136a7200e5b6be10feb9f94bd3a8156cb6581bfecd"
+      },
+      "design": "tpu",
+      "finished_at": "2026-12-17T16:56:20+08:00",
+      "flow_manifest_sha256": "607e2b2e3e54136a5d5ac3bc5edf66c0480664717f160c5c21a93f6b47be716b",
+      "openroad": "2cbb08efe93b11e1e1a878368d4dc42a1c06fbe2",
+      "opensta": "12683d645cefcc51bdffe36ba2e870d462fada21",
+      "pin3d_base": "7daf8131f678c356dc8962a32bfd6cc79c280957",
+      "platform": "asap7_3D",
+      "resistance_aware": true,
+      "source_report_sha256": "15d454f087bdc67bd9268d2c323c1238219e9894389c2baf56275447f3dd4c0a",
+      "start_stage": "ord-synth",
+      "started_at": "2026-12-17T15:49:47+08:00",
+      "threads": 16,
+      "variant": "placement_flow_1217_91af_a7tpu",
+      "yosys": "ceb1bed99182a0d84802e008697443a803288194"
+    },
+    "same_tier_io_nets": 388,
+    "summary_path": "logs/asap7_3D/tpu/placement_flow_1217_91af_a7tpu/openroad_final_summary.txt",
+    "time_unit_source": "6_finish.rpt",
+    "timing_source": "reports/asap7_3D/tpu/placement_flow_1217_91af_a7tpu/6_finish.rpt",
+    "tool": "OpenROAD",
+    "units": {
+      "finish__design__core__area": "um^2",
+      "finish__design__instance__area__macro": "um^2",
+      "finish__design__instance__area__stdcell": "um^2",
+      "finish__erc__max_cap__violations": "count",
+      "finish__erc__max_fanout__violations": "count",
+      "finish__erc__max_slew__violations": "count",
+      "finish__erc__violations": "count",
+      "finish__fep__violations": "count",
+      "finish__power__total": "W",
+      "finish__route__cross_tier_nets__all": "count",
+      "finish__route__drc_errors": "count",
+      "finish__route__hb_via__count__phys": "count",
+      "finish__route__inter_tier_nets": "count",
+      "finish__route__wirelength": "um",
+      "finish__timing__hold__tns": "ps",
+      "finish__timing__hold__violations": "count",
+      "finish__timing__hold__worst_slack": "ps",
+      "finish__timing__hold__ws": "ps",
+      "finish__timing__setup__tns": "ps",
+      "finish__timing__setup__violations": "count",
+      "finish__timing__setup__worst_slack": "ps",
+      "finish__timing__setup__ws": "ps",
+      "finish__timing__unclocked_register_pins": "count",
+      "finish__timing__unconstrained_endpoints": "count"
+    }
+  },
+  "finish__design__core__area": {
+    "compare": "<=",
+    "value": 4721.733
+  },
+  "finish__design__instance__area__macro": {
+    "compare": "<=",
+    "value": 0
+  },
+  "finish__design__instance__area__stdcell": {
+    "compare": "<=",
+    "value": 5573.65698
+  },
+  "finish__erc__max_cap__violations": {
+    "compare": "<=",
+    "value": 0
+  },
+  "finish__erc__max_fanout__violations": {
+    "compare": "<=",
+    "value": 0
+  },
+  "finish__erc__max_slew__violations": {
+    "compare": "<=",
+    "value": 151
+  },
+  "finish__erc__violations": {
+    "compare": "<=",
+    "value": 151
+  },
+  "finish__fep__violations": {
+    "compare": "<=",
+    "value": 2
+  },
+  "finish__power__total": {
+    "compare": "<=",
+    "value": 0.221207362
+  },
+  "finish__route__cross_tier_nets__all": {
+    "compare": "<=",
+    "value": 404
+  },
+  "finish__route__drc_errors": {
+    "compare": "<=",
+    "value": 0
+  },
+  "finish__route__hb_via__count__phys": {
+    "compare": "<=",
+    "value": 490
+  },
+  "finish__route__inter_tier_nets": {
+    "compare": "<=",
+    "value": 404
+  },
+  "finish__route__wirelength": {
+    "compare": "<=",
+    "value": 130331.52
+  },
+  "finish__timing__hold__tns": {
+    "compare": ">=",
+    "value": 0.0
+  },
+  "finish__timing__hold__violations": {
+    "compare": "<=",
+    "value": 0
+  },
+  "finish__timing__hold__worst_slack": {
+    "compare": ">=",
+    "value": 34.846638
+  },
+  "finish__timing__hold__ws": {
+    "compare": ">=",
+    "value": 0.0
+  },
+  "finish__timing__setup__tns": {
+    "compare": ">=",
+    "value": -4.665268
+  },
+  "finish__timing__setup__violations": {
+    "compare": "<=",
+    "value": 2
+  },
+  "finish__timing__setup__worst_slack": {
+    "compare": ">=",
+    "value": -4.654888
+  },
+  "finish__timing__setup__ws": {
+    "compare": ">=",
+    "value": -4.654888
+  },
+  "finish__timing__unclocked_register_pins": {
+    "compare": "<=",
+    "value": 0
+  },
+  "finish__timing__unconstrained_endpoints": {
+    "compare": "<=",
+    "value": 0
+  }
+}

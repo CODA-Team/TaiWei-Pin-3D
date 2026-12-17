@@ -2,6 +2,67 @@
 
 Run commands from the TaiWei-Pin-3D checkout. The comparison and snapshot commands below do not run synthesis, placement or routing. The variant names are examples. A missing report or reference fails the comparison.
 
+## Published runs for 2026-12-17
+
+Each link opens the final OpenROAD evaluation in the case directory.
+These dated files preserve the observed violations. Native CI continues
+to read reviewed limits from `ci/ord/` or the undated legacy filename.
+
+| Platform | Starting point | Threads | Cases |
+| --- | --- | ---: | --- |
+| Nangate45 3D | Placed 2D seed and 3D floorplan | 8 | [aes](../designs/nangate45_3D/aes/openroad_eval_2026-12-17.json), [ibex](../designs/nangate45_3D/ibex/openroad_eval_2026-12-17.json), [jpeg](../designs/nangate45_3D/jpeg/openroad_eval_2026-12-17.json), [picorv32](../designs/nangate45_3D/picorv32/openroad_eval_2026-12-17.json), [tpu](../designs/nangate45_3D/tpu/openroad_eval_2026-12-17.json), [swerv_wrapper](../designs/nangate45_3D/swerv_wrapper/openroad_eval_2026-12-17.json) |
+| ASAP7 3D | Placed 2D seed and 3D floorplan | 8 | [aes](../designs/asap7_3D/aes/openroad_eval_2026-12-17.json), [ibex](../designs/asap7_3D/ibex/openroad_eval_2026-12-17.json) |
+| ASAP7 3D | RTL | 16 | [gcd](../designs/asap7_3D/gcd/openroad_eval_2026-12-17.json), [jpeg](../designs/asap7_3D/jpeg/openroad_eval_2026-12-17.json), [picorv32](../designs/asap7_3D/picorv32/openroad_eval_2026-12-17.json), [tpu](../designs/asap7_3D/tpu/openroad_eval_2026-12-17.json) |
+| Nangate45 3D | RTL, separate release check | 16 | [gcd](../designs/nangate45_3D/gcd/openroad_eval_2026-12-17.json) |
+
+The first 12 runs used the placement changes on top of
+[7daf813](https://github.com/CODA-Team/TaiWei-Pin-3D/commit/7daf8131f678c356dc8962a32bfd6cc79c280957).
+After redundant reports were removed, the GP, legalization and DesignOpt
+ODB, DEF, Verilog and SDC files matched byte for byte across all 12 runs.
+The routing and extraction measurements come from the original runs.
+The separate Nangate45 GCD check ran the integrated
+[placement scripts](https://github.com/CODA-Team/TaiWei-Pin-3D/commit/45d04639539d544bf7dad8f10a534771e93356ea)
+through extraction. It had six setup violations despite zero routing DRC.
+All runs used resistance-aware global routing. None establishes signoff.
+
+`_meta.run` records the starting stage, tool revisions, run identifier,
+thread count and SHA-256 digests. `input_sha256` identifies the four
+frozen inputs for each resumed run. Starting again from RTL can give a
+different partition. `checkpoint_sha256` covers the pre-CTS and final
+exchange files plus the extracted SPEF. `source_report_sha256` identifies
+the original JSON before adding run metadata and making paths relative
+to the flow root. The raw checkpoints remain outside Git.
+
+For an exact comparison with a new evaluation, run this from the flow
+root and pass your own case and variant. Check inputs and tool versions
+if values differ. `__worst_slack` preserves positive slack, while `__ws`
+is clipped at zero. `_meta.units` gives timing in ns on Nangate45 and
+ps on ASAP7.
+
+```bash
+python3 - asap7_3D gcd candidate <<'CHECK'
+import json, sys
+from pathlib import Path
+from util.extract_eval_metrics import validate_openroad_payload
+
+tech, case, variant = sys.argv[1:]
+ref = Path("designs", tech, case, "openroad_eval_2026-12-17.json")
+new = Path("reports", tech, case, variant, "openroad_eval.json")
+a, b = [json.loads(p.read_text()) for p in (ref, new)]
+for report in (a, b):
+    errors = validate_openroad_payload(report)
+    if errors:
+        raise SystemExit(errors)
+if a["_meta"]["units"] != b["_meta"]["units"]:
+    raise SystemExit("Metric units differ")
+changed = [k for k in a if k.startswith("finish__") and a[k] != b.get(k)]
+for k in changed:
+    print(k, a[k], b.get(k))
+print(len(changed), "metrics differ")
+raise SystemExit(bool(changed))
+CHECK
+```
+
 ## Compare existing results
 
 Use two independent native OpenROAD evaluations for a third-party experiment. Keep the design, platform, constraints, evaluator, seeds and downstream stages fixed. Vary only the stage under evaluation.
