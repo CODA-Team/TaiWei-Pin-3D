@@ -46,7 +46,7 @@ bash test/common/run_stage.sh "$platform" "$variant" cadence "$design" cds-resto
 
 ## 两遍路由和检查
 
-`CDS_PIN_ACCESS_REROUTE_CLOCKS=1` 在工作副本中移除 `NETS` 里标为 `USE CLOCK` 的已有 `FIXED` 和 `ROUTED` 走线。原始 CTS、时钟树实例、连接、约束和 `SPECIALNETS` 保持不变。设为 0 可以保留已有走线。第二遍始终启用 `-route_fix_clock_nets true` 保护时钟锚点。即使 CTS 中尚无时钟布线，第一遍也可能为时钟引脚生成锚点。
+`CDS_PIN_ACCESS_REROUTE_CLOCKS=1` 在工作副本中移除 `NETS` 里标为 `USE CLOCK` 的已有 `FIXED` 和 `ROUTED` 走线。原始 CTS、时钟树实例、连接、约束和 `SPECIALNETS` 保持不变。设为 0 可以保留已有走线。第二遍始终启用 `-routeDesignFixClockNets true` 保护时钟锚点。此写法在 Innovus 21.39 和 25.12 上都可读写，21.39 不接受 `-route_fix_clock_nets`。即使 CTS 中尚无时钟布线，第一遍也可能为时钟引脚生成锚点。
 
 第一遍同时替换 DEF 和 Verilog 的成对 master，保留坐标、朝向和 SPECIALNETS 走线，并调整 PG 成员网名。按当前 master 所属层重连电源引脚。第一遍的附加布线参数由 `CDS_PIN_ACCESS_ROUTE_ARGS` 提供。只有一个端点的网会记录在 `single_terminal_pins`，不计入需布线引脚。名称带有 UNCONNECTED 的多端点网仍然需要通过检查。脚本检查目标层 DRC、已路由网连通性和引脚覆盖，再按完整端点集合将锚点关联回原始 DEF 网名。生成型 via 映射交换堆叠两侧的 enclosure 和 offset，实际几何在回注后复查。
 

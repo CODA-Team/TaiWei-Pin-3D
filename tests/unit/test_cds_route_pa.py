@@ -119,7 +119,7 @@ source [lindex $argv 0]
             log = self.stage("route", SKIP_CDS_ROUTE_REPAIR=skip, CDS_ROUTE_DRC_ECO=enabled,
                              CDS_ROUTE_ARGS="-placementCheck")
             route = "CMD(CDS): routeDesign -placementCheck"
-            protect = log.index("setNanoRouteMode -route_fix_clock_nets true")
+            protect = log.index("setNanoRouteMode -routeDesignFixClockNets true")
             self.assertLess(log.index("PRECHECK"), protect)
             self.assertLess(protect, log.index(route))
             self.assertEqual(log.count("CMD(CDS): routeDesign "), 1)

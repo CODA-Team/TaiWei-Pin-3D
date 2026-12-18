@@ -86,7 +86,8 @@ if {$use_pa} {
   cds_stage_image [file join $work 5_pa_injected.png] route
   set anchors [file join $::env(PA_SCRIPT_DIR) anchors.py]
   puts [cds::log_cmd exec $::env(PA_PYTHON) $anchors precheck $work]
-  cds::log_cmd setNanoRouteMode -route_fix_clock_nets true
+  # Supported by both Innovus 21.39 and 25.12; the snake_case name is newer.
+  cds::log_cmd setNanoRouteMode -routeDesignFixClockNets true
 }
 
 # 5. Route once on the original masters and audit the post-ECO result.
