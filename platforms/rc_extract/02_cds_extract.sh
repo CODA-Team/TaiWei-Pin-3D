@@ -32,6 +32,30 @@ if [[ ! -f "${TCL_CDS_EXTRACT}" ]]; then
   exit 1
 fi
 
+# Innovus needs the placement SITE when initializing the wire-only bench.
+# Keep cell macros and the extra LEF out of the OpenRCX steps.
+if [[ -z "$CDS_RC_SETUP_TCL" && -z "${CDS_SITE_LEF:-}" ]]; then
+  case "$FLOW_VARIANT" in
+    asap7_3D)           cell_lef=asap7sc7p5t_28_R_1x_220121a.bottom.lef ;;
+    nangate45_3D)       cell_lef=NangateOpenCellLibrary.macro.mod.bottom.lef ;;
+    asap7_nangate45_3D) cell_lef=NangateOpenCellLibrary.macro.mod.bottom.processed.lef ;;
+    *)                  cell_lef="" ;;
+  esac
+  if [[ -n "$cell_lef" ]]; then
+    cell_lef="$PROJ_ROOT/../$FLOW_VARIANT/lef_bottom/$cell_lef"
+    export CDS_SITE_LEF="$CDS_OUT_DIR/site.lef"
+    if ! awk '
+      $1 == "SITE" && NF == 2 { site = $2 }
+      site { print }
+      site && $1 == "END" && $2 == site { found = 1; exit }
+      END { if (!found) exit 1 }
+    ' "$cell_lef" > "$CDS_SITE_LEF"; then
+      echo "[ERROR] Cannot extract SITE from $cell_lef" >&2
+      exit 1
+    fi
+  fi
+fi
+
 LOG_FILE="${LOG_DIR}/02_cds_extract.log"
 
 echo "[INFO] =================================================="

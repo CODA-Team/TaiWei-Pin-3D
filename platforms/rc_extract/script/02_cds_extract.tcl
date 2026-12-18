@@ -9,6 +9,7 @@
 #
 # Environment variables (set in env.sh):
 #   TECH_LEF          - tech + cell LEF list (space-separated)
+#   CDS_SITE_LEF      - optional Innovus-only placement site LEF
 #   PATTERN_DEF       - pattern DEF with routed wires
 #   PATTERN_V         - optional pattern netlist (can be empty)
 #   PATTERN_SPEF      - output SPEF path
@@ -90,32 +91,53 @@ if {$rc_setup_tcl ne ""} {
 #    For pattern benches, we mainly care about geometry in DEF.
 # ------------------------------------------------------------
 
-# TECH_LEF can be a space-separated list; pass as a Tcl list
-set lef_list [split $tech_lef " "]
-
-puts "INFO: \[CDS\] Reading LEF via read_physical -lef ..."
-read_physical -lef $lef_list
-
-# Optional netlist: for simple RC patterns this is usually not required.
-if {$pattern_v ne "" && [file exists $pattern_v]} {
-  puts "INFO: \[CDS\] Reading netlist: $pattern_v"
-  read_netlist $pattern_v
-} elseif {$pattern_v ne ""} {
-  puts "WARN: \[CDS\] PATTERN_V specified but file not found: $pattern_v"
-} else {
-  puts "INFO: \[CDS\] No PATTERN_V specified, skipping read_netlist."
-}
-
-if {![file exists $pattern_def]} {
+if {![file isfile $pattern_def]} {
   puts "ERROR: \[CDS\] PATTERN_DEF does not exist: $pattern_def"
   exit 1
 }
+set lef_list $tech_lef
+if {[file isfile $tech_lef]} {
+  set lef_list [list $tech_lef]
+}
+if {[info exists ::env(CDS_SITE_LEF)] && $::env(CDS_SITE_LEF) ne ""} {
+  lappend lef_list $::env(CDS_SITE_LEF)
+}
+
+if {$rc_setup_tcl eq "" && $pattern_v ne "" && [file isfile $pattern_v]} {
+  # Use the DEF top explicitly. Innovus may find multiple unreferenced modules.
+  set top ""
+  set fp [open $pattern_def r]
+  while {[gets $fp line] >= 0} {
+    if {[regexp {^\s*DESIGN\s+([^\s;]+)\s*;} $line -> top]} { break }
+  }
+  close $fp
+  if {$top eq ""} {
+    puts "ERROR: \[CDS\] Missing DESIGN in $pattern_def"
+    exit 1
+  }
+  set init_lef_file $lef_list
+  set init_verilog $pattern_v
+  set init_design_settop 1
+  set init_top_cell $top
+  set init_design_netlisttype Verilog
+  init_design
+} else {
+  # Preserve the direct import path for custom RC setups and DEF-only benches.
+  read_physical -lef $lef_list
+  if {$pattern_v ne "" && [file isfile $pattern_v]} {
+    read_netlist $pattern_v
+  } elseif {$pattern_v ne ""} {
+    puts "WARN: \[CDS\] PATTERN_V specified but file not found: $pattern_v"
+  }
+}
+
+# Resolve LEF via resistances before DEF import to avoid the Innovus 25.12
+# default 4-ohm fallback (IMPEXT-2882).
+if {$rc_setup_tcl eq ""} {
+  get_db via_defs .resistance
+}
 puts "INFO: \[CDS\] Reading DEF: $pattern_def"
 defIn $pattern_def
-
-# 注：你当前 log 里 init_design 报 IMPSYT-7329，说明设计已经在内存里。
-#     对这个纯 RC bench，我们可以不强制再调用 init_design，避免噪音。
-# 如果后面你接 MMMC / 时序分析，再在 RC_SETUP_TCL 里做正式 init_design 即可。
 
 # ------------------------------------------------------------
 # 3. Configure RC extraction mode（post-route, low effort, coupled）
