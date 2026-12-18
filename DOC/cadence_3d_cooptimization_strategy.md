@@ -224,6 +224,7 @@ Set these through the design/platform config or the environment. The `*_ARGS` va
 | Option | Command or policy |
 |---|---|
 | `GENUS_GENERIC_ARGS`, `GENUS_MAP_ARGS`, `GENUS_OPT_ARGS` | Additional Genus synthesis arguments |
+| `GENUS_USE_SCAN_SEQS_FOR_NON_DFT` | Empty (default) leaves Genus unchanged. In `config2d.mk`, set `export GENUS_USE_SCAN_SEQS_FOR_NON_DFT ?= 0` to disallow using scan flops as functional logic, or `1` to allow it. Rerun `cds-synth` from RTL in a fresh variant. This does not insert or disable DFT chains; designs with real scan chains still need their chain definitions. |
 | `CDS_PREPLACE_FLOORPLAN_ARGS`, `CDS_2D_OPT_ARGS`, `CDS_2D_OPT_PLACE_ARGS` | 2D `floorPlan`, integrated `place_opt_design` and the repair-disabled placement fallback, respectively |
 | `CDS_GENERATE_VIAS` | Request explicit `generateVias` during setup. Set to 0 for a stack with fixed-only vias across a boundary |
 | `CDS_FLOORPLAN_ARGS` | `floorPlan` for 3D floorplan |

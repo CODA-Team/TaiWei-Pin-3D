@@ -69,6 +69,7 @@ configure_genus_synthesis_max_fanout $max_fanout_limit $max_fanout_report
 
 configure_constant_tie_cells
 configure_genus_dont_use
+configure_genus_functional_scan
 
 check_design -unresolved
 check_timing_intent

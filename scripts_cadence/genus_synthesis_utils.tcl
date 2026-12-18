@@ -41,6 +41,20 @@ proc get_genus_verilog_defines {} {
   return $definitions
 }
 
+# Only control functional use of scan cells. Do not change DFT scan mapping.
+proc configure_genus_functional_scan {} {
+  if {[_get GENUS_USE_SCAN_SEQS_FOR_NON_DFT] eq ""} { return }
+  set enable [cds_boolean GENUS_USE_SCAN_SEQS_FOR_NON_DFT]
+  set requested [expr {$enable ? "true" : "false"}]
+  set previous [get_db use_scan_seqs_for_non_dft]
+  cds::log_cmd set_db use_scan_seqs_for_non_dft $requested
+  set actual [get_db use_scan_seqs_for_non_dft]
+  if {$actual ne $requested} {
+    error "Genus use_scan_seqs_for_non_dft: requested=$requested actual=$actual"
+  }
+  puts "INFO: use_scan_seqs_for_non_dft previous=$previous actual=$actual"
+}
+
 proc configure_genus_dont_use {} {
   # A processed library can have an explicit empty exclusion list. Missing
   # policy is still an input error. Exceptions must match an excluded cell.

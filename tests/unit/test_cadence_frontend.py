@@ -75,6 +75,49 @@ if {![catch configure_genus_dont_use why] || ![string match "*not selected*" $wh
 }
 """)
 
+    def test_genus_functional_scan_mapping(self):
+        self.check_tcl(r"""
+# No option means no database queries, even on tools without the attribute.
+configure_genus_functional_scan
+set ::env(GENUS_USE_SCAN_SEQS_FOR_NON_DFT) ""
+configure_genus_functional_scan
+set ::cell_policy true
+proc get_db {key} {
+  if {$key ne "use_scan_seqs_for_non_dft"} {error "unexpected query: $key"}
+  return $::cell_policy
+}
+proc set_db {key value} {
+  if {$key ne "use_scan_seqs_for_non_dft"} {error "unexpected write: $key"}
+  set ::cell_policy $value
+}
+foreach {flag expected} {0 false 1 true} {
+  set ::env(GENUS_USE_SCAN_SEQS_FOR_NON_DFT) $flag
+  configure_genus_functional_scan
+  if {$::cell_policy ne $expected} {error "incorrect functional mapping: $flag"}
+}
+set ::env(GENUS_USE_SCAN_SEQS_FOR_NON_DFT) 2
+if {![catch configure_genus_functional_scan] || $::cell_policy ne "true"} {
+  error "invalid override was accepted or changed the database"
+}
+proc set_db {key value} {return}
+set ::env(GENUS_USE_SCAN_SEQS_FOR_NON_DFT) 0
+if {![catch configure_genus_functional_scan msg] || ![string match {*actual=true*} $msg]} {
+  error "ignored override was not detected: $msg"
+}
+""")
+
+    def test_genus_scan_policy_config(self):
+        key = "GENUS_USE_SCAN_SEQS_FOR_NON_DFT"
+        cmd = ["make", "-s", "DESIGN_CONFIG=designs/nangate45_3D/gcd/config2d.mk",
+               "cds-show-config"]
+        for args, value in [([], "<unset>"), ([f"{key}=0"], "0"), ([f"{key}=1"], "1")]:
+            out = subprocess.check_output([*cmd, *args], cwd=ROOT, env=self.env, text=True)
+            self.assertRegex(out, rf"(?m)^  {key}\s+{value}  ")
+        bad = subprocess.run([*cmd, f"{key}=maybe"], cwd=ROOT, env=self.env,
+                             text=True, capture_output=True)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn(f"{key} must be 0 or 1", bad.stderr)
+
     def test_ordering_defines_and_logging(self):
         self.check_tcl(r"""
 set ::env(VERILOG_DEFINES) {-DFOO=1 -D BAR BAZ}

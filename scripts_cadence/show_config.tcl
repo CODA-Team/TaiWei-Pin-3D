@@ -21,6 +21,9 @@ proc validate_cds_options {} {
   cds_core_margins [_get CORE_MARGIN 0]
   foreach name {CDS_GENERATE_VIAS SKIP_STAGE_IMAGES TIMING_DRIVEN_ROUTING} { cds_boolean $name }
   if {[file tail $::env(CONFIG_FILE)] eq "config2d.mk"} {
+    if {[_get GENUS_USE_SCAN_SEQS_FOR_NON_DFT] ne ""} {
+      cds_boolean GENUS_USE_SCAN_SEQS_FOR_NON_DFT
+    }
     set options {GENUS_GENERIC_ARGS GENUS_MAP_ARGS GENUS_OPT_ARGS
                  CDS_PREPLACE_FLOORPLAN_ARGS CDS_2D_OPT_ARGS CDS_2D_OPT_PLACE_ARGS}
   } else {
@@ -80,6 +83,7 @@ show_bond_options
 if {[file tail $::env(CONFIG_FILE)] eq "config2d.mk"} {
   show_options {Genus and Innovus 2D physical synthesis} {
     SDC_FILE GENUS_GENERIC_ARGS GENUS_MAP_ARGS GENUS_OPT_ARGS
+    GENUS_USE_SCAN_SEQS_FOR_NON_DFT
     GENUS_SYNTHESIS_TIMING_MARGIN_ENABLE GENUS_SETUP_UNCERTAINTY_RATIO
     GENUS_TNS_CRITICAL_RANGE_RATIO GENUS_SYNTHESIS_MAX_FANOUT
     CDS_PREPLACE_FLOORPLAN_ARGS CDS_2D_OPT_ARGS CDS_2D_OPT_PLACE_ARGS

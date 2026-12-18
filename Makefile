@@ -1001,6 +1001,8 @@ ord-hotspot:
 # =========================================
 export GENUS_SYNTHESIS_TIMING_MARGIN_ENABLE ?= 1
 export GENUS_SYNTHESIS_MAX_FANOUT ?= 64
+# Empty keeps the native Genus mapping policy; 0/1 overrides it for this case.
+export GENUS_USE_SCAN_SEQS_FOR_NON_DFT ?=
 export GENUS_GENERIC_ARGS GENUS_MAP_ARGS GENUS_OPT_ARGS
 export GENUS_SETUP_UNCERTAINTY_RATIO ?= 0.50
 export GENUS_TNS_CRITICAL_RANGE_RATIO ?= 0.10
