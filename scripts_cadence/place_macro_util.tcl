@@ -92,6 +92,30 @@ proc pmu::reset_tier_halos {tier} {
   return [list $halo_x $halo_y]
 }
 
+# Concurrent macro placement also seeds movable cells on both tiers. These
+# are not legalized yet, but defIn requires manufacturing-grid coordinates.
+# Use integer DBU; never move fixed macros or assign a location to an unplaced cell.
+proc pmu::snap_placed_to_mfg_grid {} {
+  set grid [dbGet -d head.mfgGrid]
+  if {![string is integer -strict $grid] || $grid < 1} {
+    error "Invalid manufacturing grid in DBU: $grid"
+  }
+  if {$grid == 1} { return }
+  set moved 0
+  foreach inst [dbGet -e -p top.insts.pStatus placed] {
+    lassign [lindex [dbGet -d $inst.pt] 0] x y
+    if {$x % $grid == 0 && $y % $grid == 0} { continue }
+    set nx [expr {round(double($x) / $grid) * $grid}]
+    set ny [expr {round(double($y) / $grid) * $grid}]
+    dbSet -d $inst.pt [list $nx $ny]
+    if {[lindex [dbGet -d $inst.pt] 0] ne [list $nx $ny]} {
+      error "Failed to align [dbGet $inst.name] to the manufacturing grid"
+    }
+    incr moved
+  }
+  puts "INFO(PMU): manufacturing grid=$grid DBU, snapped $moved placed instances"
+}
+
 proc pmu::set_tier_macro_status {tier status} {
   set insts [pmu::get_tier_macro_insts $tier]
   if {![llength $insts]} {

@@ -175,6 +175,44 @@ proc extract_report {args} {
         self.assertEqual(sum(c.startswith("STUB rows ") for c in calls), rebuilt)
         return calls
 
+    def test_macro_handoff_snaps_only_movable_placement_seeds(self):
+        script = self.root / "macro_grid.tcl"
+        script.write_text(r"""
+source $::env(CADENCE_SCRIPTS_DIR)/place_macro_util.tcl
+set grid 10
+set writes {}
+array set pt {a.pt {122 168} b.pt {-15 25} c.pt {10 30} fixed.pt {5 15}}
+proc dbGet {args} {
+  if {$args eq {-d head.mfgGrid}} {return $::grid}
+  if {$args eq {-e -p top.insts.pStatus placed}} {return {a b c}}
+  if {[lindex $args 0] eq "-d"} {return [list $::pt([lindex $args 1])]}
+  if {$args eq "a.name"} {return a}
+  error "unexpected query $args"
+}
+proc dbSet {units key point} {
+  if {$units ne "-d"} {error "expected DBU"}
+  lappend ::writes $key
+  set ::pt($key) $point
+}
+pmu::snap_placed_to_mfg_grid
+pmu::snap_placed_to_mfg_grid
+if {$writes ne {a.pt b.pt} || $pt(a.pt) ne {120 170} || $pt(b.pt) ne {-20 30}
+    || $pt(fixed.pt) ne {5 15}} {error "bad grid adjustment: $writes"}
+set grid 1
+set pt(a.pt) {11 13}
+pmu::snap_placed_to_mfg_grid
+if {$writes ne {a.pt b.pt}} {error "grid=1 must be a no-op"}
+set grid 0
+if {![catch pmu::snap_placed_to_mfg_grid]} {error "invalid grid accepted"}
+set grid 10
+proc dbSet {args} {}
+if {![catch pmu::snap_placed_to_mfg_grid msg] || ![string match {Failed to align*} $msg]} {
+  error "silent write failure: $msg"
+}
+""")
+        result = subprocess.run(["tclsh", str(script)], env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_rdl_tracks_follow_lef_offsets_across_die(self):
         script = """
 source scripts_cadence/floorplan_utils.tcl

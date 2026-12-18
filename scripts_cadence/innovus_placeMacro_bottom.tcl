@@ -36,6 +36,7 @@ if {[llength [pmu::get_tier_macro_insts bottom]]} {
   cds::log_cmd place_design -concurrent_macros {*}$macro_args
   cds::log_cmd refine_macro_place
   cds::log_cmd pmu::set_tier_macro_status bottom fixed
+  cds::log_cmd pmu::snap_placed_to_mfg_grid
 } else {
   puts "INFO(CDS): No bottom macros to place"
 }

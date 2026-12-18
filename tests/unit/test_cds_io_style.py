@@ -39,6 +39,8 @@ proc dbGet {args} {
     {-d top.fPlan.coreBox} {return {{10 10 90 90}}}
     top.fPlan {return fplan}
     head.dbUnits {return 10}
+    {-d head.mfgGrid} {return 2}
+    {-e -p top.insts.pStatus placed} {return {}}
     macro.pStatus {return $::macro_status}
     macro.orient {return FN}
     {-d macro.pt} {return {{128 92}}}
@@ -155,9 +157,19 @@ source [lindex $argv 0]
                        'set ::bottom_grid built\nputs "building-bottom"')
         top.write_text('if {$classes(tie_upper) ne "coreTieLow" || $classes(ram_bottom) ne "cover"} {error "upper view"}\n'
                        'if {$::bottom_grid ne "built"} {error "missing bottom grid"}\nputs "building-upper"')
+        # An image taken while the opposite block is still parked can change
+        # its location and orientation. Observe the status at the snapshot.
+        with (self.root / "stage_images.tcl").open("a") as f:
+            f.write(r"""
+proc cds::draw_stage {path view tier} {
+  puts "PDN_SNAPSHOT $tier $::macro_status"
+}
+""")
         out = self.stage("3d_pdn", CDS_PDN_BOTTOM_TCL=str(bot), CDS_PDN_UPPER_TCL=str(top),
                          BOTTOM_SITE="site_b", UPPER_SITE="site_u", SKIP_STAGE_IMAGES="0")
         self.assertIn("PDN complete tier=upper rows=2", out)
+        for tier in ("bottom", "upper"):
+            self.assertIn(f"PDN_SNAPSHOT {tier} fixed", out)
         for cmd in ("init_design", "defIn", "defOut", "saveNetlist"):
             self.assertEqual(out.count(f"CMD(CDS): {cmd} "), 1)
         steps = ["2_5_place_macro_bottom.def", "rebuild_rows_for_site site_b bottom",
@@ -201,7 +213,8 @@ source [lindex $argv 0]
             steps = [f"apply_tier_policy {tier}", f"rebuild_rows_for_site site_{tier} {tier}",
                      "deleteHaloFromBlock -allBlock", f"addHaloToBlock -cell sram {halo}",
                      f"addHaloToBlock -allMacro {halo}", "place_design -concurrent_macros",
-                     "refine_macro_place", f"set_tier_macro_status {tier} fixed"]
+                     "refine_macro_place", f"set_tier_macro_status {tier} fixed",
+                     "pmu::snap_placed_to_mfg_grid", "defOut -floorplan"]
             indices = [out.index(step) for step in steps]
             self.assertEqual(indices, sorted(indices))
         recipes = {}

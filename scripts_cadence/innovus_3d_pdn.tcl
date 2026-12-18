@@ -56,6 +56,10 @@ foreach tier {bottom upper} {
     }
 
     puts "INFO(CDS): PDN complete tier=$tier rows=[llength [dbGet -e top.fPlan.rows]]"
+    # Innovus 21.39 dumpToGIF can move and rotate unplaced instances.
+    # Row cutting is done. Re-pin parked macros before drawing, keeping
+    # the COVER view for the snapshot and the geometry checks in finally.
+    foreach inst [dict keys [dict get $saved_view macros]] { dbSet $inst.pStatus fixed }
     set image [cds_stage_image [file join $LOG_DIR 2_6_floorplan_pdn_${tier}.png] pdn $tier]
     if {$image ne ""} { lappend images $image }
   } finally {
