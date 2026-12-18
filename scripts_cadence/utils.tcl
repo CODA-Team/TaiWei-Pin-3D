@@ -41,7 +41,7 @@ proc cds_set_runtime_process {} {
   cds::log_cmd setDesignMode -process [cds_process_node] -node unspecified
 }
 
-# Use the real stack for every check, including both Cell-Flip passes.
+# Use the real stack for every check, including both Layer-Flip passes.
 # ECO routing, extraction and saved databases must see the runtime mode.
 proc cds_verify_drc {args} {
   set mode [cds_drc_mode]

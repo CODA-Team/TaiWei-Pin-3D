@@ -18,7 +18,7 @@ def publish(source, results, objects, design):
     if not database.is_dir() or not any(database.iterdir()):
         raise ValueError(f"Missing ENC database: {source / enc}.dat")
 
-    with tempfile.TemporaryDirectory(prefix=".cell_flip_stage.", dir=results) as directory:
+    with tempfile.TemporaryDirectory(prefix=".layer_flip_stage.", dir=results) as directory:
         staged = Path(directory)
         for filename in files:
             shutil.copy2(source / filename, staged / filename)
@@ -34,7 +34,7 @@ def publish(source, results, objects, design):
             for new, dest in moves:
                 if os.path.lexists(dest):
                     if dest.parent not in backups:
-                        backups[dest.parent] = Path(tempfile.mkdtemp(prefix=".cell_flip_previous.", dir=dest.parent))
+                        backups[dest.parent] = Path(tempfile.mkdtemp(prefix=".layer_flip_previous.", dir=dest.parent))
                     os.replace(dest, backups[dest.parent] / dest.name)
                 os.replace(new, dest)
                 moved.append((new, dest))
@@ -62,4 +62,4 @@ if __name__ == "__main__":
     try:
         publish(args.source, args.results, args.objects, args.design)
     except (OSError, ValueError) as exc:
-        parser.exit(1, f"Cell-Flip publication: {exc}\n")
+        parser.exit(1, f"Layer-Flip publication: {exc}\n")

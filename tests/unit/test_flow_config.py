@@ -317,24 +317,35 @@ puts "last [dict get $opt post_repair_args]"
         rc = ROOT / self.value(self.make(case), "SET_RC_TCL")[0]
         self.assertRegex(rc.read_text(), r"(?m)^set_wire_rc\s+-clock\s+-resistance\s+\S+\s+-capacitance\s+\S+")
 
-    def test_nangate45_pin_access_defaults(self):
+    def test_public_pin_access_defaults(self):
         tech = ROOT / self.value(self.make("nangate45_3D/gcd"), "TECH_LEF")[0]
         defaults = re.findall(r"(?m)^VIA (via1(?:_m)?_\d+)\s+DEFAULT\b", tech.read_text())
         self.assertCountEqual(defaults, [f"{via}_{i}" for via in ("via1", "via1_m") for i in range(9)])
         cds = self.make("nangate45_3D/gcd", target="cds-show-config", USE_FLOW="cadence")
-        self.assertEqual(self.value(cds, "CDS_CELL_FLIP_PIN_ACCESS")[0], "1")
+        self.assertEqual(self.value(cds, "CDS_PIN_ACCESS")[0], "1")
         self.assertEqual(self.value(cds, "CDS_PIN_ACCESS_ITERATIONS")[0], "1")
         profile = ROOT / self.value(cds, "CDS_PIN_ACCESS_PROFILE")[0]
         self.assertTrue(profile.is_file())
         asap = self.make("asap7_3D/gcd", target="cds-show-config", USE_FLOW="cadence")
-        self.assertEqual(self.value(asap, "CDS_CELL_FLIP_PIN_ACCESS")[0], "1")
+        self.assertEqual(self.value(asap, "CDS_PIN_ACCESS")[0], "1")
         self.assertEqual(self.value(asap, "CDS_PIN_ACCESS_ITERATIONS")[0], "1")
         self.assertTrue((ROOT / self.value(asap, "CDS_PIN_ACCESS_PROFILE")[0]).is_file())
         mixed = self.make("asap7_nangate45_3D/gcd", target="cds-show-config", USE_FLOW="cadence")
-        self.assertEqual(self.value(mixed, "CDS_CELL_FLIP_PIN_ACCESS")[0], "0")
-        off = self.make("nangate45_3D/gcd", "CDS_CELL_FLIP_PIN_ACCESS=0",
+        self.assertEqual(self.value(mixed, "CDS_PIN_ACCESS")[0], "1")
+        self.assertTrue((ROOT / self.value(mixed, "CDS_PIN_ACCESS_PROFILE")[0]).is_file())
+        off = self.make("nangate45_3D/gcd", "CDS_PIN_ACCESS=0",
                         target="cds-show-config", USE_FLOW="cadence")
-        self.assertEqual(self.value(off, "CDS_CELL_FLIP_PIN_ACCESS")[0], "0")
+        self.assertEqual(self.value(off, "CDS_PIN_ACCESS")[0], "0")
+        for invalid in ("CDS_PIN_ACCESS_PROFILE=", "CDS_PIN_ACCESS_PROFILE=does-not-exist.json"):
+            result = subprocess.run(
+                ["make", "-s", "DESIGN_CONFIG=designs/asap7_nangate45_3D/gcd/config.mk", invalid,
+                 "cds-show-config"], cwd=ROOT, env={**self.env, "USE_FLOW": "cadence"},
+                text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("requires a readable CDS_PIN_ACCESS_PROFILE", result.stderr)
+        env = self.make("asap7_nangate45_3D/gcd", "CDS_PIN_ACCESS_PROFILE=", CDS_PIN_ACCESS="0",
+                        target="cds-show-config", USE_FLOW="cadence")
+        self.assertEqual(self.value(env, "CDS_PIN_ACCESS")[0], "0")
 
     def test_repair_legacy_and_parent_precedence(self):
         case = "nangate45_3D/gcd"
@@ -384,12 +395,12 @@ puts "last [dict get $opt post_repair_args]"
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(expected, result.stderr)
 
-    def test_route_retry_cannot_publish_prior_eco_or_bypass_cell_flip(self):
+    def test_route_retry_cannot_publish_prior_eco_or_bypass_pin_access(self):
         results = self.work / "results"
         results.mkdir()
         (results / "5_1_postroute_receive.def").write_text("old receive")
         for target, pa, expected in (
-            ("cds-tiered-postroute-eco", 1, "Use cds-route for Cell-Flip"),
+            ("cds-tiered-postroute-eco", 1, "Use cds-route for Layer-Flip"),
             ("cds-route-only", 0, "did not publish 5_0_route"),
             ("cds-postroute-receive", 0, "needs a complete 5_0_route"),
             ("cds-postroute-owner", 0, "needs a complete 5_1_postroute_receive"),
@@ -398,7 +409,7 @@ puts "last [dict get $opt post_repair_args]"
         ):
             result = subprocess.run(
                 ["make", "-s", "DESIGN_CONFIG=designs/asap7_3D/gcd/config.mk",
-                 f"RESULTS_DIR={results}", f"CDS_CELL_FLIP_PIN_ACCESS={pa}", "INNOVUS_CMD=true", target],
+                 f"RESULTS_DIR={results}", f"CDS_PIN_ACCESS={pa}", "INNOVUS_CMD=true", target],
                 cwd=ROOT, env={**self.env, "USE_FLOW": "cadence"}, capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(expected, result.stderr)

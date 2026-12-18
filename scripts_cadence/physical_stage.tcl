@@ -26,8 +26,7 @@ proc cds_require_files {args} {
   }
 }
 
-# Map the physical master to its supply rails. The Cell-Flip view also
-# uses this mapping, but must deliberately rebind already connected pins.
+# Both pin access passes bind the physical master to the same tier supplies.
 proc cds::supply_net {tier pin} {
   set prefix [expr {$tier eq "UPPER" ? "TOP" : "BOT"}]
   set kind [expr {$pin eq "VDD" ? "POWER" : "GROUND"}]

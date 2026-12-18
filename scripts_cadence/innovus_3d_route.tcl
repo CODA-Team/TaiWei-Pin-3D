@@ -4,7 +4,7 @@
 # generation of innovators.
 # ============================================================
 # cds-route | Route both tiers from the 4_cts.{def,v,sdc} checkpoint.
-# With Cell-Flip, pin_access/run.sh first runs harvest.tcl and maps
+# With Layer-Flip, pin_access/run.sh first runs harvest.tcl and maps
 # upper pin vias into seeded.def. This pass routes around those anchors.
 # 5_route is published after the route audit. cds-route-only instead
 # writes 5_0_route for the independent tiered postRoute ECO flow.
@@ -24,7 +24,7 @@ source $::env(CADENCE_SCRIPTS_DIR)/cts_stage_common.tcl
 source $::env(CADENCE_SCRIPTS_DIR)/route_options.tcl
 source $::env(CADENCE_SCRIPTS_DIR)/tier_metrics.tcl
 
-# 2. A Cell-Flip run stages all outputs until the route audit passes.
+# 2. A Layer-Flip run stages all outputs until the route audit passes.
 set RESULTS_DIR [_get RESULTS_DIR]
 set LOG_DIR     [_get LOG_DIR]
 set OBJECTS_DIR [_get OBJECTS_DIR]
@@ -105,7 +105,7 @@ if {$use_pa} {
 }
 route_report_nets $LOG_DIR $stem after
 
-# 6. Save both checkpoints. Record public paths even when staging for Cell-Flip.
+# 6. Save both checkpoints. Record public paths even when staging for Layer-Flip.
 cds::log_cmd defOut -netlist -floorplan -routing $DEF_OUT
 cds::log_cmd saveNetlist $V_OUT
 file copy -force -- $SDC_IN $SDC_OUT

@@ -1,4 +1,4 @@
-"""Run both Cell-Flip routing passes with Tcl tool stubs and real audit writers."""
+"""Run both Layer-Flip routing passes with Tcl tool stubs and real audit writers."""
 
 import os
 from pathlib import Path
@@ -54,13 +54,14 @@ source [lindex $argv 0]
         for name in ("input.def", "input.v", "input.sdc", "lower_suffix.txt", "upper_suffix.txt",
                      "route.lef.path", "harvest.lef.path"):
             (self.root / name).write_text(name)
+        (self.root / "harvest.options").write_text("inherit 0 0\n")
 
     def stage(self, phase, **options):
         env = dict(PATH=os.environ["PATH"], FLOW_HOME=str(self.root), CADENCE_SCRIPTS_DIR=".",
                    LOG_DIR=".", RESULTS_DIR=".", OBJECTS_DIR=".", PA_SCRIPT_DIR=".", PA_PASS=phase,
                    PA_WORK=".", PA_OUTPUT=".", PA_DEF_IN="input.def", PA_V_IN="input.v",
                    PA_SDC_IN="input.sdc", PA_PYTHON=sys.executable,
-                   PROCESS="7", CDS_RC_MODE="lef", LEF_FILES="tech.lef cell.lef", SKIP_STAGE_IMAGES="1",
+                   MIN_ROUTING_LAYER="lo", MAX_ROUTING_LAYER="hi", PROCESS="7", CDS_RC_MODE="lef", LEF_FILES="tech.lef cell.lef", SKIP_STAGE_IMAGES="1",
                    **options)
         entry = "innovus_3d_route.tcl" if phase == "route" else f"pin_access/{phase}.tcl"
         run = subprocess.run(["tclsh", self.runner, CDS / entry], cwd=self.root,
@@ -72,6 +73,10 @@ source [lindex $argv 0]
     def test_harvest_and_route_use_distinct_views(self):
         harvest = self.stage("harvest", CDS_PIN_ACCESS_ITERATIONS="4")
         self.assertIn("TECH harvest.lef.path", harvest)
+        self.assertIn("-bottomRoutingLayer hi", harvest)
+        self.assertIn("-topRoutingLayer lo", harvest)
+        self.assertIn("-droutePostRouteSwapVia false", harvest)
+        self.assertRegex(harvest, r"pa_harvest_net_policy .*upper_suffix.txt")
         self.assertIn("-drouteEndIteration 4", harvest)
         self.assertEqual(harvest.count("CMD(CDS): routeDesign "), 1)
         self.assertFalse((self.root / "harvest.pg.wires.tsv").exists())
@@ -79,12 +84,74 @@ source [lindex $argv 0]
 
         route = self.stage("route")
         self.assertIn("TECH route.lef.path", route)
+        self.assertIn("-bottomRoutingLayer lo", route)
+        self.assertIn("-topRoutingLayer hi", route)
+        self.assertNotIn("-droutePostRouteSwapVia", route)
         self.assertNotIn("restoreDesign", route)
         record = (self.root / "handoffs/route-legacy.tcl").read_text()
         self.assertIn("def_in ./4_cts.def", record)
         self.assertIn("def_out ./5_route.def", record)
         self.assertIn("enc_out ./demo_postRoute.enc", record)
         self.assertNotIn("input.def", record)
+
+    def test_platform_harvest_policy_does_not_change_full_route(self):
+        (self.root / "harvest.options").write_text("0 1 1\n")
+        harvest = self.stage("harvest", CDS_PIN_ACCESS_ITERATIONS="5", CDS_ROUTE_USE_AUTO_VIA="1")
+        self.assertIn("-routeUseAutoVia false", harvest)
+        self.assertNotIn("-droutePostRouteSwapVia", harvest)
+        self.assertLess(harvest.index("CMD(CDS): ecoRoute -fix_drc"), harvest.index("verify_drc"))
+        route = self.stage("route", CDS_ROUTE_USE_AUTO_VIA="1")
+        self.assertIn("-routeUseAutoVia true", route)
+        self.assertIn("-drouteEndIteration 20", route)
+        self.assertNotIn("CMD(CDS): ecoRoute", self.stage("harvest", SKIP_CDS_ROUTE_REPAIR="1"))
+
+    def test_harvest_does_not_reuse_the_original_qrc_deck(self):
+        env = dict(PATH=os.environ["PATH"], FLOW_HOME=str(self.root), PA_SCRIPT_DIR=".",
+                   PA_WORK=".", CDS_RC_MODE="qrc", QRC_FILE="forward.qrc", LEF_FILES="tech.lef")
+        for same_path, message in ((False, "requires harvest_qrc"), (True, "distinct QRC deck")):
+            if same_path:
+                (self.root / "harvest.qrc.path").write_text(str(self.root / "forward.qrc"))
+            run = subprocess.run(["tclsh", self.runner, CDS / "pin_access/harvest.tcl"], cwd=self.root,
+                                 env=env, text=True, capture_output=True)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn(message, run.stderr)
+
+    def test_named_launcher_and_native_error_gate(self):
+        # A dispatcher may select the program from argv[0], even through a symlink.
+        wrapper = self.root / "dispatcher"
+        wrapper.write_text("""#!/bin/sh
+printf '%s\\n' "${0##*/}" > "$FLOW_HOME/invocation"
+echo '**ERROR: native failure'
+echo 'PIN_ACCESS_STAGE_COMPLETE harvest'
+""")
+        wrapper.chmod(0o700)
+        launcher = self.root / "innovus"
+        launcher.symlink_to(wrapper)
+        platform = CDS.parent / "platforms/nangate45_3D"
+        results = self.root / "results"
+        results.mkdir()
+        (results / "4_cts.def").write_text("""COMPONENTS 1 ;
+- u x_upper + PLACED ( 0 0 ) N ;
+END COMPONENTS
+SPECIALNETS 0 ;
+END SPECIALNETS
+NETS 0 ;
+END NETS
+""")
+        (results / "4_cts.v").write_text("x_upper u ();\n")
+        (results / "4_cts.sdc").touch()
+        env = dict(PATH=os.environ["PATH"], FLOW_HOME=str(self.root), CADENCE_SCRIPTS_DIR=str(CDS),
+                   RESULTS_DIR=str(results), LOG_DIR="logs", OBJECTS_DIR="objects", REPORTS_DIR="reports",
+                   PLATFORM_DIR=str(platform), DESIGN_NAME="fixture", PYTHON_EXE=sys.executable,
+                   INNOVUS_EXE=str(launcher), LEF_FILES=str(platform / "lef/nangate45_3D.lef"),
+                   LIB_FILES="fixture.lib", MIN_ROUTING_LAYER="M2", MAX_ROUTING_LAYER="M2_m")
+        run = subprocess.run(["bash", CDS / "pin_access/run.sh"], cwd=self.root, env=env,
+                             text=True, capture_output=True)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertEqual((self.root / "invocation").read_text().strip(), "innovus")
+        self.assertIn("Innovus harvest did not complete", run.stderr)
+        self.assertTrue((results / "5_route.incomplete").exists())
+        self.assertFalse((results / "5_route.def").exists())
 
     def test_default_harvest_uses_one_iteration(self):
         harvest = self.stage("harvest")

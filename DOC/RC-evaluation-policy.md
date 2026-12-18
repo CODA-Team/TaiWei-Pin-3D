@@ -13,10 +13,10 @@ both engines. Signal routing runs from `M2` to `M2_m`. Start a fresh variant
 when switching from the retired 18-layer stack. Old DEF tracks, non-default
 rules and ODB checkpoints can reference absent layers.
 
-Nangate45 uses the 19-layer `nangate45_3D.lef` in both tools. Both Innovus
-passes read the active technology LEF unchanged, including all nine default
-VIA1 candidates on each tier. [Cell-Flip pin access](cadence_pin_access.md)
-maps the selected lower-face via geometry onto the upper face. Reload from
+Nangate45 uses the 19-layer `nangate45_3D.lef` in both tools. [Layer-Flip pin access](cadence_pin_access.md) reverses only the temporary
+harvest stack, retaining the nine default VIA1 candidates on each tier. The
+full route and evaluation use the original technology, never the reversed
+view. Do not apply an original-stack QRC deck to the reversed view. Reload from
 the CTS text checkpoint when changing the access policy. An older ENC
 retains the technology and route saved in that database.
 See [RC calibration](../platforms/rc_extract/README.md) for the input files.

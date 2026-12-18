@@ -18,23 +18,29 @@ if [[ ! "$DESIGN_NAME" =~ ^[[:alnum:]_][[:alnum:]_.+-]*$ ]]; then
 fi
 export PA_SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 export PA_PYTHON="$(realpath -- "$(command -v -- "${PYTHON_EXE:-python3}")")"
-innovus="$(realpath -- "$(command -v -- "$INNOVUS_EXE")")"
+# Cadence dispatches by argv[0]. Do not dereference a launcher symlink.
+innovus="$(realpath -s -- "$(command -v -- "$INNOVUS_EXE")")"
 if [[ ! -x "$PA_PYTHON" || ! -x "$innovus" ]]; then
   printf 'INNOVUS_EXE and PYTHON_EXE must name executable programs.\n' >&2
   exit 1
 fi
-profile="$(realpath -m -- "${CDS_PIN_ACCESS_PROFILE:-$PLATFORM_DIR/pin_access/profile.json}")"
+profile="${CDS_PIN_ACCESS_PROFILE-$PLATFORM_DIR/pin_access/profile.json}"
 export PYTHONDONTWRITEBYTECODE=1
 
 mkdir -p -- "$RESULTS_DIR" "$LOG_DIR" "$REPORTS_DIR" "$OBJECTS_DIR"
-exec 9>"$RESULTS_DIR/.cell_flip_pin_access.lock"
+exec 9>"$RESULTS_DIR/.layer_flip_pin_access.lock"
 if ! flock -n 9; then
-  printf 'Cell-Flip routing is already using %s\n' "$RESULTS_DIR" >&2
+  printf 'Layer-Flip routing is already using %s\n' "$RESULTS_DIR" >&2
   exit 1
 fi
 
 touch "$RESULTS_DIR/5_route.incomplete"
-PA_WORK="$(mktemp -d -- "$OBJECTS_DIR/cell_flip_pin_access.XXXXXXXX")"
+if [[ ! -f "$profile" || ! -r "$profile" ]]; then
+  printf 'CDS_PIN_ACCESS=1 requires a readable CDS_PIN_ACCESS_PROFILE: %s\n' "$profile" >&2
+  exit 1
+fi
+profile="$(realpath -- "$profile")"
+PA_WORK="$(mktemp -d -- "$OBJECTS_DIR/layer_flip_pin_access.XXXXXXXX")"
 export PA_WORK
 run_name="${PA_WORK##*/}"
 logs="$LOG_DIR/$run_name"
@@ -42,9 +48,9 @@ report_link="$REPORTS_DIR/$run_name"
 export PA_OUTPUT="$PA_WORK/output"
 mkdir -- "$PA_WORK/cts" "$PA_OUTPUT" "$logs"
 ln -s -- "$PA_WORK" "$report_link"
-printf 'Cell-Flip artifacts %s\nNative Innovus logs %s\n' "$report_link" "$logs"
+printf 'Layer-Flip artifacts %s\nNative Innovus logs %s\n' "$report_link" "$logs"
 trap 'status=$?; if (( status != 0 )); then
-  printf "Cell-Flip routing failed (exit %s). Logs: %s  Artifacts: %s\n" "$status" "$logs" "$report_link" >&2
+  printf "Layer-Flip routing failed (exit %s). Logs: %s  Artifacts: %s\n" "$status" "$logs" "$report_link" >&2
 fi' EXIT
 
 for key in SKIP_CDS_ROUTE_REPAIR CDS_ROUTE_DRC_ECO CDS_PIN_ACCESS_REROUTE_CLOCKS; do
@@ -53,8 +59,7 @@ done
 for ext in def v sdc; do
   cp -- "$RESULTS_DIR/4_cts.$ext" "$PA_WORK/cts/4_cts.$ext"
 done
-# The native CTS checkpoint can carry clock routes fixed to the original
-# physical tier. Rebuild those wires with both pin views when requested.
+# Optionally rebuild CTS clock wires in both private routing views.
 # The actual routing LEF list can override the platform defaults.
 read -r tech_lef _ <<< "$LEF_FILES"
 view_args=(--tech-lef "$tech_lef")
@@ -77,6 +82,7 @@ run_pass() (
   printf 'Innovus %s stage\n' "$PA_PASS"
   if ! "$innovus" -64 -abort_on_error -overwrite -log "$logs/$PA_PASS.log" \
       -files "$stage" </dev/null > "$logs/$PA_PASS.stdout" 2>&1 ||
+      grep -Eq '^\*\*ERROR(:|[[:space:]])' "$logs/$PA_PASS.stdout" ||
       ! grep -Fxq "PIN_ACCESS_STAGE_COMPLETE $PA_PASS" "$logs/$PA_PASS.stdout"; then
     printf 'Innovus %s did not complete. See %s/%s.stdout\n' "$PA_PASS" "$logs" "$PA_PASS" >&2
     return 1

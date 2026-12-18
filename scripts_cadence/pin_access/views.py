@@ -1,14 +1,12 @@
-"""Build the temporary cell-flip view from Innovus CTS handoff files."""
+"""Reverse the routing stack for upper pin access without exchanging CTS masters."""
 
 import argparse
 import json
 import re
+import shutil
 from pathlib import Path
 
-
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
+from stack import LAYER, require, reverse_lef, reverse_via
 
 
 def name(raw):
@@ -76,29 +74,48 @@ def net_connections(text):
     return nets
 
 
-def paired_master(master, suffixes):
-    for src, dest in (suffixes, suffixes[::-1]):
-        if master.endswith(src):
-            return master[:-len(src)] + dest
-    return master
-
-
 def read_profile(path):
     profile = json.loads(path.read_text())
     suffixes = [profile[k] for k in ("upper_suffix", "lower_suffix")]
-    require(all(suffixes) and not any(a.endswith(b) for a, b in (suffixes, suffixes[::-1])),
+    require(all(isinstance(x, str) and x for x in suffixes) and
+            not any(a.endswith(b) for a, b in (suffixes, suffixes[::-1])),
             "Cell tier suffixes must be distinct and non-overlapping")
-    layers = profile["layers"]
-    cuts = profile["cuts"]
-    pin_layers = set(profile["pin_layers"])
-    pg = profile["pg_nets"]
-    require(layers and len(set(layers.values())) == len(layers), "Layer mapping must be one-to-one")
-    require(pin_layers and pin_layers <= layers.keys(), "Missing pin layer mapping")
-    require(cuts and cuts.keys() <= layers.keys(), "Missing cut layer mapping")
-    require(all(c["def_layer"] in layers.values() for c in cuts.values()), "Unknown DEF anchor layer")
-    require(pg and all(pg.get(v) == k and k != v for k, v in pg.items()), "PG mapping must be reciprocal")
-    require(set(profile["precheck_layers"]) <= set(layers.values()), "Unknown anchor precheck layer")
+    fields = {"upper_suffix", "lower_suffix", "pin_layers", "additional_pin_layers", "cuts",
+              "precheck_layers", "height_reference", "route_tech", "harvest_qrc",
+              "harvest_swap_vias", "harvest_auto_via", "harvest_eco"}
+    require(profile.keys() <= fields, f"Unknown pin access fields: {sorted(profile.keys() - fields)}")
+    for key in ("pin_layers", "precheck_layers", "additional_pin_layers"):
+        names = profile.get(key, [])
+        require(isinstance(names, list) and (names or key == "additional_pin_layers") and
+                all(isinstance(layer, str) and layer for layer in names), f"Invalid {key}")
+    require(isinstance(profile["cuts"], dict) and profile["cuts"], "Missing access cuts")
+    for key in ("harvest_swap_vias", "harvest_auto_via", "harvest_eco"):
+        require(isinstance(profile.get(key, False), bool), f"Expected boolean {key}")
     return profile
+
+
+def check_layers(text, profile):
+    stack = list(LAYER.finditer(text))
+    metals = {m[1] for m in stack if m[2] == "ROUTING"}
+    pins = set(profile["pin_layers"]) | set(profile.get("additional_pin_layers", []))
+    require(pins <= metals, f"Unknown pin layers: {sorted(pins - metals)}")
+    require(set(profile["precheck_layers"]) <= {m[1] for m in stack}, "Unknown precheck layer")
+    cuts = {m[1]: {stack[i-1][1], stack[i+1][1]} for i, m in enumerate(stack)
+            if 0 < i < len(stack)-1 and m[2] == "CUT"}
+    for cut, spec in profile["cuts"].items():
+        require(cut in cuts and spec["def_layer"] in cuts[cut], f"Invalid DEF anchor layer for {cut}")
+        if "pin_layer" in spec:
+            require(spec["pin_layer"] in pins & cuts[cut], f"Invalid pin contact layer for {cut}")
+
+
+def reverse_def(text):
+    if not section(text, "VIAS", optional=True):
+        return text
+
+    def via(rec):
+        return rec[0][:rec.start(2) - rec.start()] + reverse_via(rec[2]) + ";"
+
+    return edit_records(text, "VIAS", via)
 
 
 def clock_routing_input(source):
@@ -127,81 +144,50 @@ def clock_routing_input(source):
 
 def prepare(seed, work, profile_path, reroute_clocks=False, tech_lef=None):
     profile = read_profile(profile_path)
-    # A paired library can use the exact same technology in both passes.
-    # A platform with dedicated views must supply both paths together.
-    if "harvest_tech" in profile or "route_tech" in profile:
-        techs = [(profile_path.parent / profile[key]).resolve(strict=True)
-                 for key in ("harvest_tech", "route_tech")]
-        require(techs[0] != techs[1], "Omit both technology paths to use the active LEF")
-    else:
-        require(tech_lef, "Shared technology requires the active tech LEF")
-        techs = [tech_lef.resolve(strict=True)] * 2
-    for mode, tech in zip(("harvest", "route"), techs):
-        require(tech.is_file(), f"Expected regular technology LEF: {tech}")
-        (work / f"{mode}.lef.path").write_text(f"{tech}\n")
+    if "route_tech" in profile:
+        tech_lef = profile_path.parent / profile["route_tech"]
+    require(tech_lef and tech_lef.is_file(), "Missing route technology LEF")
+    tech = tech_lef.read_text()
+    reversed_tech = reverse_lef(tech, profile.get("height_reference", "stack"))
+    check_layers(tech, profile)
+    harvest = work / "harvest.tech.lef"
+    harvest.write_text(reversed_tech)
+    for stage, path in (("harvest", harvest), ("route", tech_lef)):
+        (work / f"{stage}.lef.path").write_text(f"{path.resolve(strict=True)}\n")
     (work / "profile.json").write_text(profile_path.read_text())
     for key in ("upper_suffix", "lower_suffix"):
         (work / f"{key}.txt").write_text(profile[key])
+    # Only booleans cross the Python/Tcl boundary here. No generated Tcl code.
+    auto = int(profile["harvest_auto_via"]) if "harvest_auto_via" in profile else "inherit"
+    swap = int(profile.get("harvest_swap_vias", False))
+    eco = int(profile.get("harvest_eco", False))
+    (work / "harvest.options").write_text(f"{auto} {swap} {eco}\n")
+    if "harvest_qrc" in profile:
+        qrc = (profile_path.parent / profile["harvest_qrc"]).resolve(strict=True)
+        require(qrc.is_file(), "Invalid harvest QRC file")
+        (work / "harvest.qrc.path").write_text(f"{qrc}\n")
 
     source = (seed / "4_cts.def").read_text()
     if reroute_clocks:
         # run.sh copies 4_cts.* under PA_WORK. Never rewrite the published CTS.
         source, count = clock_routing_input(source)
-        print(f"Cell flip: rerouting {count} CTS clock nets in both passes")
+        print(f"Layer flip: rerouting {count} CTS clock nets in both passes")
         if count:
             (work / "routing_input.def").write_text(source)
     original = placements(source)
-    suffixes = (profile["upper_suffix"], profile["lower_suffix"])
-    masters = {p[0]: paired_master(p[0], suffixes) for p in original.values()}
-    changed = {inst: p[0] for inst, p in original.items() if p[0] != masters[p[0]]}
-    require(any(cell.endswith(suffixes[0]) for cell in changed.values()), "CTS has no upper-tier cells")
-
-    def component(rec):
-        return re.sub(r"(\s*-\s+\S+\s+)(\S+)", lambda m: m[1] + masters[m[2]], rec[0], count=1)
-
-    def pg_net(rec):
-        pg = profile["pg_nets"]
-        return re.sub(r"(\s*-\s+)\S+", lambda m: m[1] + pg.get(rec[1], rec[1]), rec[0], count=1)
-
-    flipped = edit_records(edit_records(source, "COMPONENTS", component), "NETS", pg_net)
-    require(placements(flipped) == {inst: (masters[p[0]], *p[1:]) for inst, p in original.items()},
-            "Master substitution changed placement or orientation")
-    require(section(source, "SPECIALNETS")[0] == section(flipped, "SPECIALNETS")[0],
-            "Cell flip changed special-net routing")
-
-    # Verify the flat structural Verilog instance inventory against DEF.
-    verilog = (seed / "4_cts.v").read_text()
-    used = set()
-    token = r"(?:\\[^\s]+|[A-Za-z_$][\w$]*)"
-
-    def replace_instance(match):
-        master = match[2].removeprefix("\\")
-        if master not in masters or master == masters[master]:
-            return match[0]
-        inst = match[4].removeprefix("\\")
-        require(changed.get(inst) == master and inst not in used,
-                f"Verilog/DEF master or instance mismatch: {inst} ({master})")
-        used.add(inst)
-        escaped = "\\" if match[2].startswith("\\") else ""
-        return match[1] + escaped + masters[master] + match[3] + match[4] + match[5]
-
-    verilog = re.sub(rf"(?m)^([ \t]*)({token})(\s+)({token})(\s*\()", replace_instance, verilog)
-    require(used == changed.keys(), f"Instances missing from Verilog: {sorted(changed.keys() - used)[:20]}")
-    sdc = (seed / "4_cts.sdc").read_text()
-    swapped = {master: dest for master, dest in masters.items() if master != dest}
-
-    def replace_constraint_master(match):
-        token = match[0]
-        if token in swapped:
-            require(token not in original, f"SDC token names both a master and an instance: {token}")
-        return swapped.get(token, token)
-
+    require(any(p[0].endswith(profile["upper_suffix"]) for p in original.values()),
+            "CTS has no upper-tier cells")
+    flipped = reverse_def(source)
+    for label in ("COMPONENTS", "SPECIALNETS", "NETS", "PINS"):
+        before = section(source, label, optional=label == "PINS")
+        if before:
+            require(section(flipped, label)[0] == before[0], f"Layer flip changed {label}")
     dest = work / "flip"
     dest.mkdir()
     (dest / "4_cts.def").write_text(flipped)
-    (dest / "4_cts.v").write_text(verilog)
-    (dest / "4_cts.sdc").write_text(re.sub(r"[A-Za-z0-9_$]+", replace_constraint_master, sdc))
-    print(f"Cell flip: {len(used)} masters swapped, {len(original)} placements unchanged", flush=True)
+    for filename in ("4_cts.v", "4_cts.sdc"):
+        shutil.copyfile(seed / filename, dest / filename)
+    print(f"Layer flip: {len(original)} placements retained, no cell or supply substitutions", flush=True)
 
 
 if __name__ == "__main__":
@@ -215,4 +201,4 @@ if __name__ == "__main__":
     try:
         prepare(args.seed, args.work, args.profile, args.reroute_clocks, args.tech_lef)
     except (OSError, ValueError, KeyError) as exc:
-        parser.exit(1, f"Cell-flip setup: {exc}\n")
+        parser.exit(1, f"Layer-flip setup: {exc}\n")

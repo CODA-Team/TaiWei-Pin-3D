@@ -9,11 +9,12 @@ from pathlib import Path
 import re
 import sys
 
+from stack import reverse_via
 from views import edit_records, name, net_connections, placements, records, require, section, units
 
 
 NUMBERS = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?")
-MARKER = re.compile(r"^\w+: \( (.+?) \)(.+)\( (\S+) \)$")
+MARKER = re.compile(r"^\w+:\s+\(\s+(.+?)\s+\)(.+)\(\s+(\S+)\s+\)\s*$")
 
 
 def read_rows(path):
@@ -109,10 +110,11 @@ def drc_markers(path):
         if match:
             require(i + 1 < len(lines) and lines[i + 1].startswith("Bounds : "),
                     f"Missing marker bounds in {path}")
-            markers.append((match[3], match[1], match[2].strip(), lines[i + 1]))
+            markers.append((match[3], " ".join(match[1].split()), match[2].strip(), lines[i + 1]))
     total = re.search(r"Total Violations\s*:\s*(\d+)", text)
     if total:
-        require(len(markers) == int(total[1]), f"Unexpected DRC marker count in {path}")
+        require(len(markers) == int(total[1]),
+                f"Unexpected DRC marker count in {path}: parsed {len(markers)}, expected {total[1]}")
     else:
         require(not markers and "No DRC violations were found" in text, f"Incomplete DRC report: {path}")
     return markers
@@ -181,36 +183,6 @@ def via_records(text):
     return {entry[1]: entry for entry in records(match)} if match else {}
 
 
-def transpose_via(entry, destination, profile, allowed_cut):
-    layers = profile["layers"]
-    suffix = profile["via_suffix"]
-    props = entry[2]
-    match = re.search(r"(\+\s+LAYERS\s+)(\S+)\s+(\S+)\s+(\S+)", props)
-    if match:
-        require(match[3] == allowed_cut, f"Unexpected source cut layer on {entry[1]}: {match[3]}")
-        mapped_layers = " ".join(layers[match[i]] for i in (4, 3, 2))
-        props = props[:match.start()] + match[1] + mapped_layers + props[match.end():]
-        for field in ("ENCLOSURE", "OFFSET"):
-            props = re.sub(
-                rf"(\+\s+{field}\s+)(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)",
-                lambda m: m[1] + " ".join(m[i] for i in (4, 5, 2, 3)), props,
-            )
-        props, n = re.subn(r"(\+\s+VIARULE\s+)(\S+)", lambda m: m[1] + m[2] + suffix, props)
-        require(n == 1, f"Expected one generated VIARULE on {entry[1]}")
-    else:
-        # An explicit DEF via uses absolute local rectangles and no VIARULE.
-        used = set()
-
-        def replace_rect(match):
-            used.add(match[2])
-            return match[1] + layers[match[2]]
-
-        props = re.sub(r"(\+\s+RECT\s+)(\S+)", replace_rect, props)
-        require(len(used) == 3 and allowed_cut in used and "+ VIARULE" not in props,
-                f"Unsupported DEF via definition: {entry[1]}")
-    return f"  - {destination}{props};"
-
-
 def inject_vias(text, added):
     if not added:
         return text
@@ -241,6 +213,15 @@ def select_anchors(prefix, target_pins, dbu, cuts):
             yield key, shapes
 
 
+def harvest_pins(prefix, dbu, profile):
+    pin_layers = set(profile["pin_layers"])
+    targets = pin_layers | set(profile.get("additional_pin_layers", []))
+    target_pins = pins(prefix, dbu, targets)
+    # Widen the original DRC scope only for actual supplemental pin layers.
+    pin_layers.update(layer for shapes in target_pins.values() for layer, _ in shapes)
+    return target_pins, pin_layers
+
+
 def map_anchors(work, seed_dir, profile):
     prefix = work / "harvest"
     seed = (seed_dir / "4_cts.def").read_text()
@@ -249,8 +230,7 @@ def map_anchors(work, seed_dir, profile):
     dbu = units(seed)
     require(dbu == units(harvested), "Pass 1 DEF units differ from CTS")
     expect_placements(placements(flipped), placements(harvested), "Pass 1")
-    pin_layers = set(profile["pin_layers"])
-    target_pins = pins(prefix, dbu, pin_layers)
+    target_pins, pin_layers = harvest_pins(prefix, dbu, profile)
 
     report = {"drc": drc_counts(prefix, pin_layers | profile["cuts"].keys())}
     skipped = [name(row["net"]) for row in read_rows(prefix.with_suffix(".skipped.tsv"))]
@@ -266,7 +246,6 @@ def map_anchors(work, seed_dir, profile):
     aliases = endpoint_aliases(harvested, seed, [k[0] for k, _ in chosen] + [k[0] for k in target_pins])
     harvest_defs = via_records(harvested)
     seed_defs = via_records(seed)
-    layers = profile["layers"]
     cuts = profile["cuts"]
     added = {}
     by_net = defaultdict(list)
@@ -274,23 +253,19 @@ def map_anchors(work, seed_dir, profile):
     centers = defaultdict(list)
     for (source_net, master, point, cut), shapes in chosen:
         net = aliases[source_net]
-        # Library vias can place the tier suffix before their variant index.
-        # DEF-generated vias get a new name and a transposed definition below.
-        if master not in harvest_defs and "via_map" in profile:
-            require(master in profile["via_map"], f"Missing technology via mapping for {master}")
-            destination = profile["via_map"][master]
-        else:
-            destination = master + profile["via_suffix"]
+        # LEF vias keep their physical name. A generated via has positional
+        # bottom/top fields and gets a private name to avoid CTS collisions.
+        destination = master + "_pa" if master in harvest_defs else master
         require(destination not in seed_defs, f"Mapped via name collides with CTS via {destination}")
         if master in harvest_defs and destination not in added:
-            added[destination] = transpose_via(harvest_defs[master], destination, profile, cut)
-        cut_layer = layers[cut]
-        geometry = {layers[layer]: rects for layer, rects in shapes}
+            props = reverse_via(harvest_defs[master][2], cut)
+            added[destination] = f"  - {destination}{props};"
+        geometry = dict(shapes)
         require(cuts[cut]["def_layer"] in geometry, f"DEF anchor layer is not incident to {destination}")
-        anchor = {"net": net, "master": destination, "point": point, "cut": cut_layer,
+        anchor = {"net": net, "master": destination, "point": point, "cut": cut,
                   "geometry": geometry, "required": "pin_layer" not in cuts[cut]}
         anchors.append(anchor)
-        centers[(cut_layer, point)].append((net, destination))
+        centers[(cut, point)].append((net, destination))
         x, y = point
         layer = cuts[cut]["def_layer"]
         by_net[net].append(f"\n  + FIXED {layer} ( {x} {y} ) {destination}")
@@ -306,7 +281,7 @@ def map_anchors(work, seed_dir, profile):
 
     write_json(work / "anchors.json", anchors)
     write_json(work / "harvest_pin_shapes.json", [
-        [aliases[net], inst, pin, sorted((layers[layer], rect) for layer, rect in shapes)]
+        [aliases[net], inst, pin, sorted(shapes)]
         for (net, inst, pin), shapes in target_pins.items()
     ])
 

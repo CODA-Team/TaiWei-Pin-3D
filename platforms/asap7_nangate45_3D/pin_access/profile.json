@@ -1,0 +1,25 @@
+{
+  "upper_suffix": "_upper",
+  "lower_suffix": "_bottom",
+  "pin_layers": [
+    "M1_m",
+    "M2_m"
+  ],
+  "additional_pin_layers": [
+    "M4_m"
+  ],
+  "cuts": {
+    "V1_m": {
+      "def_layer": "M2_m"
+    },
+    "V2_m": {
+      "def_layer": "M3_m",
+      "pin_layer": "M2_m"
+    }
+  },
+  "precheck_layers": [
+    "M1_m",
+    "V1_m",
+    "V2_m"
+  ]
+}

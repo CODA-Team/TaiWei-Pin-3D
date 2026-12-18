@@ -1,20 +1,21 @@
 {
   "upper_suffix": "_upper",
   "lower_suffix": "_bottom",
-  "via_suffix": "_m",
-  "pg_nets": {
-    "BOT_VDD": "TOP_VDD",
-    "TOP_VDD": "BOT_VDD",
-    "BOT_VSS": "TOP_VSS",
-    "TOP_VSS": "BOT_VSS"
+  "pin_layers": [
+    "M1_m"
+  ],
+  "additional_pin_layers": [
+    "M3_m"
+  ],
+  "cuts": {
+    "via1_m": {
+      "def_layer": "M2_m"
+    }
   },
-  "layers": {"M1": "M1_m", "via1": "via1_m", "M2": "M2_m"},
-  "pin_layers": ["M1"],
-  "cuts": {"via1": {"def_layer": "M2_m"}},
-  "via_map": {
-    "via1_0": "via1_m_0", "via1_1": "via1_m_1", "via1_2": "via1_m_2",
-    "via1_3": "via1_m_3", "via1_4": "via1_m_4", "via1_5": "via1_m_5",
-    "via1_6": "via1_m_6", "via1_7": "via1_m_7", "via1_8": "via1_m_8"
-  },
-  "precheck_layers": ["M1_m", "via1_m"]
+  "precheck_layers": [
+    "M1_m",
+    "via1_m"
+  ],
+  "height_reference": "die",
+  "harvest_swap_vias": true
 }

@@ -36,9 +36,13 @@ proc validate_cds_options {} {
       error "CDS_FINAL_RC_MODE must be native or spef"
     }
     foreach name {PIN3D_INACTIVE_TIER_DONT_TOUCH
-                  CDS_ROUTE_SI_DRIVEN CDS_ROUTE_USE_AUTO_VIA CDS_CELL_FLIP_PIN_ACCESS
+                  CDS_ROUTE_SI_DRIVEN CDS_ROUTE_USE_AUTO_VIA
                   CDS_SI_AWARE CDS_PIN_ACCESS_REROUTE_CLOCKS CDS_ROUTE_DRC_ECO} {
       cds_boolean $name
+    }
+    if {[cds_boolean CDS_PIN_ACCESS] && (![file isfile [_get CDS_PIN_ACCESS_PROFILE]] ||
+        ![file readable [_get CDS_PIN_ACCESS_PROFILE]])} {
+      error "CDS_PIN_ACCESS=1 requires a readable CDS_PIN_ACCESS_PROFILE: [_get CDS_PIN_ACCESS_PROFILE]"
     }
     foreach name {CDS_DESIGN_OPT_ARGS CDS_CTS_OWNER_OPT_ARGS CDS_CTS_RECEIVE_OPT_ARGS CDS_POSTROUTE_OPT_ARGS} { cds_opt_args $name }
     set options {CDS_FLOORPLAN_ARGS CDS_RDL_LAYERS CDS_MACRO_PLACE_ARGS CDS_PLACE_MODE_ARGS CDS_INITIAL_PLACE_ARGS
@@ -115,12 +119,12 @@ if {[file tail $::env(CONFIG_FILE)] eq "config2d.mk"} {
     CTS_LAYER CDS_CTS_RECEIVE_ROOTS CDS_CTS_SPEC_ARGS CDS_CTS_ARGS
     CDS_CTS_OWNER_OPT_ARGS CDS_CTS_RECEIVE_OPT_ARGS
     MIN_ROUTING_LAYER MAX_ROUTING_LAYER CDS_ROUTE_ARGS DETAILED_ROUTE_END_ITERATION
-    CDS_ROUTE_SI_DRIVEN CDS_ROUTE_USE_AUTO_VIA CDS_CELL_FLIP_PIN_ACCESS
+    CDS_ROUTE_SI_DRIVEN CDS_ROUTE_USE_AUTO_VIA CDS_PIN_ACCESS
     CDS_POSTROUTE_OPT_ARGS CDS_FINAL_RC_MODE CDS_SI_AWARE CDS_FINAL_SPEF
   }
   puts "  cds-restore uses native RC corners. CDS_FINAL_RC_MODE applies to cds-final."
-  if {[_get CDS_CELL_FLIP_PIN_ACCESS 0]} {
-    show_options {Cell-Flip upper-tier access} {
+  if {[_get CDS_PIN_ACCESS 0]} {
+    show_options {Layer-Flip upper-tier access} {
       CDS_PIN_ACCESS_PROFILE CDS_PIN_ACCESS_REROUTE_CLOCKS CDS_PIN_ACCESS_ITERATIONS CDS_PIN_ACCESS_ROUTE_ARGS CDS_ROUTE_DRC_ECO
     }
   }

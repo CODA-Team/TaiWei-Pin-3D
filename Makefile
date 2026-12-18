@@ -1322,13 +1322,12 @@ cds-tiered-postroute-eco:
 	@cat $(LOG_DIR)/5_0_route.log $(LOG_DIR)/5_1_postroute_receive.log $(LOG_DIR)/5_2_postroute_owner.log $(LOG_DIR)/5_3_postroute_finalize.log > $(LOG_DIR)/5_route.log
 	@cat $(LOG_DIR)/cadence_innovus_3d_route_only.log $(LOG_DIR)/cadence_innovus_3d_postroute_receive.log $(LOG_DIR)/cadence_innovus_3d_postroute_owner.log > $(LOG_DIR)/cadence_innovus_3d_route.log
 
-# A profile describes paired masters and the physical via mapping. Platforms
-# without a mapping use the native single-pass route. Explicit 0/1 wins.
-export CDS_PIN_ACCESS_PROFILE ?= $(wildcard $(PLATFORM_DIR)/pin_access/profile.json)
+# A profile names the upper pin and cut layers. Staged ECO cannot retain access anchors.
+export CDS_PIN_ACCESS_PROFILE ?= $(PLATFORM_DIR)/pin_access/profile.json
 ifneq (,$(filter cds-route-only cds-tiered-postroute-eco,$(MAKECMDGOALS)))
-  export CDS_CELL_FLIP_PIN_ACCESS ?= 0
+  export CDS_PIN_ACCESS ?= 0
 else
-  export CDS_CELL_FLIP_PIN_ACCESS ?= $(if $(strip $(CDS_PIN_ACCESS_PROFILE)),1,0)
+  export CDS_PIN_ACCESS ?= 1
 endif
 export CDS_ROUTE_USE_AUTO_VIA ?= 1
 export CDS_ROUTE_SI_DRIVEN ?= 1
@@ -1340,25 +1339,25 @@ export CDS_ROUTE_DRC_ECO ?= 1
 .PHONY: cds-route
 cds-route:
 	$(call _require_checkpoint,4_cts)
-ifeq ($(CDS_CELL_FLIP_PIN_ACCESS),1)
+ifeq ($(CDS_PIN_ACCESS),1)
 	@echo "[CDS] Upper-tier pin access, anchor mapping and full routing"
 	@$(call _mkstdirs)
 	$(call _run_with_tmp_log,$(LOG_DIR)/5_route.log,LEF_FILES="$(LEF_FILES_ROUTE)" $(TIME_CMD) bash "$(CADENCE_SCRIPTS_DIR)/pin_access/run.sh")
-else ifeq ($(CDS_CELL_FLIP_PIN_ACCESS),0)
+else ifeq ($(CDS_PIN_ACCESS),0)
 	@echo "[CDS] Single-pass route"
 	@$(call _mkstdirs)
 	@touch "$(RESULTS_DIR)/5_route.incomplete"
 	$(call _run_with_tmp_log,$(LOG_DIR)/5_route.log,CDS_ROUTE_OUTPUT=final LEF_FILES="$(LEF_FILES_ROUTE)" $(TIME_CMD) $(INNOVUS_CMD) -overwrite -log $(LOG_DIR)/cadence_innovus_3d_route.log -files $(CADENCE_SCRIPTS_DIR)/innovus_3d_route.tcl)
 	$(call _finish_cds_checkpoint,5_route,5_route,CDS_ROUTE_COMPLETE)
 else
-	@echo "[ERROR][CDS] CDS_CELL_FLIP_PIN_ACCESS must be 0 or 1" >&2; exit 1
+	@echo "[ERROR][CDS] CDS_PIN_ACCESS must be 0 or 1" >&2; exit 1
 endif
 
-# Staged routing starts from 4_cts. It cannot preserve the Cell-Flip anchors.
+# Staged routing starts from 4_cts. It cannot preserve the Layer-Flip anchors.
 .PHONY: cds-route-only
 cds-route-only:
-ifneq ($(CDS_CELL_FLIP_PIN_ACCESS),0)
-	@echo "[ERROR][CDS] Tiered postRoute ECO requires CDS_CELL_FLIP_PIN_ACCESS=0. Use cds-route for Cell-Flip." >&2; exit 1
+ifneq ($(CDS_PIN_ACCESS),0)
+	@echo "[ERROR][CDS] Tiered postRoute ECO requires CDS_PIN_ACCESS=0. Use cds-route for Layer-Flip." >&2; exit 1
 endif
 	@echo "[CDS] Route only (LEF/COVER: LEF_FILES_ROUTE_ONLY)"
 	@$(call _mkstdirs)

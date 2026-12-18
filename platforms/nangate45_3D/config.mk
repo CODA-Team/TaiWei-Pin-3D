@@ -14,11 +14,11 @@ export CDS_RC_MODE ?= lef
 export CDS_FINAL_RC_MODE ?= spef
 export CDS_SI_AWARE ?= 1
 
-# Use the shared technology LEF for both upper-pin harvest and full routing.
+# The access pass reverses the original routing stack in a private LEF.
 export CDS_PIN_ACCESS_PROFILE ?= $(PLATFORM_DIR)/pin_access/profile.json
 export CDS_PIN_ACCESS_REROUTE_CLOCKS ?= 1
 
-# Map fixed VIA1 variants between tiers without synthesizing new enclosures.
+# Keep the technology-defined VIA1 variants without synthesizing new enclosures.
 export CDS_ROUTE_USE_AUTO_VIA ?= 0
 
 # Standard cells. OpenROAD changes the inactive tier in memory.

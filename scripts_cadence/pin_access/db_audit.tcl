@@ -33,7 +33,7 @@ proc pa_has_suffix {value suffix} {
 }
 
 # Innovus DEF exports may carry special wires but omit PG terminal lists.
-# Use the active master, so the temporary flip follows the physical rails.
+# Use the original tier in both passes. PG membership is independent of stack order.
 proc pa_connect_supplies {lower_suffix upper_suffix} {
   set count 0
   foreach inst [dbGet -e top.insts] {
@@ -133,14 +133,14 @@ proc pa_connectivity {prefix} {
     -report $prefix.connectivity.rpt
 }
 
-proc pa_harvest_net_policy {prefix lower_suffix} {
+proc pa_harvest_net_policy {prefix target_suffix} {
   set f [open $prefix.skipped.tsv w]
   puts $f "net"
   foreach net [dbGet -e top.nets] {
     if {[pa_value $net.isPwrOrGnd]} { continue }
     set has_target 0
     foreach term [dbGet -e $net.instTerms] {
-      if {[pa_has_suffix [pa_value $term.inst.cell.name] $lower_suffix]} {
+      if {[pa_has_suffix [pa_value $term.inst.cell.name] $target_suffix]} {
         set has_target 1
         break
       }

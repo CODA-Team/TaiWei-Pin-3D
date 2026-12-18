@@ -152,7 +152,7 @@ The final GP pass on each die and both DesignOpt passes run `checkPlace -noPrepl
 
 [Initial placement](../scripts_cadence/innovus_3d_initial_place.tcl) · [Global placement](../scripts_cadence/innovus_3d_global_place.tcl) · [DesignOpt entry](../scripts_cadence/innovus_3d_design_opt.tcl) · [Tier policy](../scripts_cadence/tier_cell_policy.tcl)
 
-After placement, DesignOpt, CTS and post-route optimization, `cds::connect_missing_supplies` fills unconnected VDD/VSS pins on instances whose master ends in `_upper` or `_bottom`. The single-pass router also checks incoming CTS files so older checkpoints can be reused. Existing connections are preserved. Unknown masters are reported without guessing a rail. The temporary Cell-Flip view deliberately reassigns supplies to match the swapped masters.
+After placement, DesignOpt, CTS and post-route optimization, `cds::connect_missing_supplies` fills unconnected VDD/VSS pins on instances whose master ends in `_upper` or `_bottom`. The single-pass router also checks incoming CTS files so older checkpoints can be reused. Existing connections are preserved. Unknown masters are reported without guessing a rail. The two access passes rebind the standard VDD/VSS pins using the same original master suffixes. A logical binding cannot repair a disconnected physical PDN.
 
 ## Clock tree, signal routing and reporting
 
@@ -164,7 +164,7 @@ After placement, DesignOpt, CTS and post-route optimization, `cds::connect_missi
 | `cds-cts-receive-opt` | `4_0_cts_owner_tree.{def,v,sdc}` | `4_1_cts_receive_opt.{def,v,sdc}` | Protect the owner tree and run `optDesign -postCTS` on receive. |
 | `cds-cts-finalize` | `4_1_cts_receive_opt.{def,v,sdc}` | `4_cts.{def,v,sdc}` | Report clock crossings and publish the routed clock checkpoint. |
 | `cds-route` with single-pass routing | `4_cts.{def,v,sdc}` | `5_route.{def,v,sdc}` and `${DESIGN}_postRoute.enc.dat` | Propagate clocks and run one `routeDesign` with `LEF_FILES_ROUTE`. |
-| `cds-route` with `CDS_CELL_FLIP_PIN_ACCESS=1` | `4_cts.{def,v,sdc}` and the platform profile | Same route checkpoint, plus the pin and anchor audits | [Route the flipped view, map access vias, route the original view and audit the anchors](cadence_pin_access.md). |
+| `cds-route` with `CDS_PIN_ACCESS=1` | `4_cts.{def,v,sdc}` and the platform profile | Same route checkpoint, plus the pin and anchor audits | [Route the flipped view, map access vias, route the original view and audit the anchors](cadence_pin_access.md). |
 | `cds-restore` | `5_route.{def,v,sdc}` and optional `${DESIGN}_postRoute.enc.dat` | Final summary, evaluation JSON and reports | Prefer `restoreDesign` on the native checkpoint. Import the corresponding text checkpoint when ENC is absent. Run `extract_report -postRoute`. |
 
 `5_route.incomplete` blocks evaluation after a failed route retry. Rerun the failed route before evaluating. For heterogeneous sites the evaluation process temporarily recreates a missing row grid for `timeDesign` without writing to the checkpoint. `cds-final` explicitly imports the text checkpoint and exposes the configured native or SPEF RC evaluation policy.
@@ -181,7 +181,7 @@ Use this topology only for direct clock-pin loads on both dies. Gated trees, exi
 
 ### Tiered postRoute ECO
 
-Use `make cds-tiered-postroute-eco` from `4_cts` or set `CDS_ROUTE_TARGET=cds-tiered-postroute-eco` in the Bash launcher. `cds-route` remains the default. Cell-Flip runs use `cds-route` to preserve their anchors.
+Use `make cds-tiered-postroute-eco` from `4_cts` or set `CDS_ROUTE_TARGET=cds-tiered-postroute-eco` in the Bash launcher. `cds-route` remains the default. Layer-Flip runs use `cds-route` to preserve their anchors.
 
 | Restart target | Input | Output | Operation |
 |---|---|---|---|
@@ -201,7 +201,7 @@ Run with a working X display. [Snapshot helpers](../scripts_cadence/stage_images
 | PDN | Supply nets after each die, before restoring its view |
 | Init, GP and DesignOpt | Each pass, with active cells in cyan for upper and yellow for bottom |
 | CTS | Highlight clock nets after owner, receive and export |
-| Routing | Routed wires, plus flipped and injected views on Cell-Flip |
+| Routing | Routed wires, plus flipped and injected views on Layer-Flip |
 | Tiered ECO | Initial route, both active tiers and the final merged layout |
 | Restore and final | Merged routing and Innovus analysis pictures |
 
@@ -239,11 +239,11 @@ Set these through the design/platform config or the environment. The `*_ARGS` va
 | `CDS_CTS_SPEC_ARGS`, `CDS_CTS_ARGS` | `create_ccopt_clock_tree_spec` and `ccopt_design` |
 | `CDS_CTS_RECEIVE_ROOTS` | Empty by default. Tcl dictionary of source net and receive buffer pairs, read during `cds-design-opt` |
 | `CDS_CTS_OWNER_OPT_ARGS`, `CDS_CTS_RECEIVE_OPT_ARGS` | Extra `optDesign -postCTS` arguments on the corresponding die |
-| `CDS_CELL_FLIP_PIN_ACCESS` | `cds-route` enables upper-tier access when the platform has a profile. Set 0 for a single-pass comparison. Staged ECO uses single-pass routing. |
-| `CDS_PIN_ACCESS_ITERATIONS` | First-pass detailed routing end iteration. Zero disables timing and SI during harvest only. Defaults to 1 on all platforms using Cell-Flip. |
-| `CDS_PIN_ACCESS_PROFILE` | Cell pairs, layer names and via mapping. Nangate45 and ASAP7 share the active OpenROAD technology LEF across passes. |
-| `CDS_ROUTE_USE_AUTO_VIA` | NanoRoute `-routeUseAutoVia`. Default 1. Nangate45 3D uses 0 for the fixed via library mapped by its profile. Independent of `CDS_GENERATE_VIAS`. |
-| `CDS_ROUTE_ARGS` | `routeDesign` in single-pass routing, route-only or the second Cell-Flip pass |
+| `CDS_PIN_ACCESS` | `cds-route` defaults to 1 and requires a profile. Set 0 for a single-pass comparison. Staged ECO uses single-pass routing. |
+| `CDS_PIN_ACCESS_ITERATIONS` | First-pass detailed routing end iteration. Zero disables timing and SI during harvest only. Defaults to 1 on all platforms using Layer-Flip. |
+| `CDS_PIN_ACCESS_PROFILE` | Upper pin layers, cuts and their landing metals. Only the harvest process loads a reversed technology LEF. |
+| `CDS_ROUTE_USE_AUTO_VIA` | NanoRoute `-routeUseAutoVia`. Default 1. Nangate45 3D uses 0 for the technology-defined via library. Independent of `CDS_GENERATE_VIAS`. |
+| `CDS_ROUTE_ARGS` | `routeDesign` in single-pass routing, route-only or the second Layer-Flip pass |
 | `TIMING_DRIVEN_ROUTING` | Defaults to 1. Controls NanoRoute `-routeWithTimingDriven` in 2D and 3D, including staged ECO. Set 0 to disable. SI remains independent. Zero-iteration pin access forces both off during harvest. |
 | `DETAILED_ROUTE_END_ITERATION` | NanoRoute detailed-route end iteration, default 20 |
 | `CDS_POSTROUTE_OPT_ARGS` | Optional staged `optDesign -postRoute` |
@@ -262,7 +262,7 @@ Each of the following switches uses `1` to skip the named repair and `0` to keep
 | `SKIP_CDS_CTS_OWNER_REPAIR` | Run standalone CTS with `ccopt_design -cts` and skip the owner postCTS pass |
 | `SKIP_CDS_CTS_OWNER_REPAIR_POSTCTS` | Default 0. Set 1 to skip only the owner `optDesign -postCTS` after CCOpt. Standalone `-cts` always skips this pass |
 | `SKIP_CDS_CTS_RECEIVE_REPAIR` | Default 0. Set 1 to skip the receive-side `optDesign -postCTS` |
-| `SKIP_CDS_ROUTE_REPAIR` | Skip the optional Cell-Flip `ecoRoute -fix_drc` pass. Both routing passes and all audits still run |
+| `SKIP_CDS_ROUTE_REPAIR` | Skip the optional Layer-Flip `ecoRoute -fix_drc` pass. Both routing passes and all audits still run |
 | `SKIP_CDS_POSTROUTE_REPAIR` | Skip `optDesign` in the optional staged ECO targets |
 
 [Tie insertion](../scripts_cadence/tie_cells.tcl) runs as part of each 3D placement and DesignOpt repair pass. Use `CADENCE_TIE_HILO_MAX_FANOUT` and `CADENCE_TIE_HILO_MAX_DISTANCE` to tune it. Tie repair is scoped to the active die and reconnects the tie cells to its PG nets. `SKIP_STAGE_IMAGES=1` skips stage and final snapshots. `PIN3D_METRIC_REPORT_MODE` defaults to `off`. Choose `summary` for stage cross-tier counts in `LOG_DIR` and `full` for detailed lists and diagnostic netlists. Final evaluation computes the cross-tier counts even when stage reports are off. The GUI launcher reads the stage manifests under `RESULTS_DIR/handoffs`. [Tie-cell helper](../scripts_cadence/place_common.tcl) · [GUI instructions](../test/README.md#inspect-a-checkpoint-in-the-gui)
@@ -282,5 +282,5 @@ Check `Total (info created)` and
 `IMPVFC-200 (Special opens)` even if IMPVFC-92 and IMPVFC-94 are zero.
 The same values appear in `REPORTS_DIR/innovus_eval.json` as
 `finish__route__connectivity_total` and `finish__route__special_net_opens`.
-A missing timing value is reported as `N/A`. Check the Cell-Flip
+A missing timing value is reported as `N/A`. Check the Layer-Flip
 `final_audit.json` separately for all-net DRC and FIXED anchor retention.
