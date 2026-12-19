@@ -5,7 +5,7 @@ module OPENROAD_CLKGATE (CK, E, GCK);
 
 `ifdef OPENROAD_CLKGATE
 
-CLKGATE_X1 latch (.CK (CK), .E(E), .GCK(GCK));
+CLKGATETST_X1 latch (.CK(CK), .E(E), .SE(1'b0), .GCK(GCK));
 
 `else
 

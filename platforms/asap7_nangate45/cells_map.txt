@@ -14,7 +14,7 @@ BUF_X1 BUF_X1_bottom BUFx2_ASAP7_75t_R_upper
 BUF_X2 BUF_X2_bottom BUFx3_ASAP7_75t_R_upper
 BUF_X4 BUF_X4_bottom BUFx4_ASAP7_75t_R_upper
 BUF_X8 BUF_X8_bottom BUFx4f_ASAP7_75t_R_upper
-CLKGATE_X1 CLKGATE_X1_bottom ICGx1_ASAP7_75t_R_upper
+CLKGATETST_X1 CLKGATETST_X1_bottom ICGx1_ASAP7_75t_R_upper
 DFF_X1 DFF_X1_bottom DFFHQx4_ASAP7_75t_R_upper
 DLH_X1 DLH_X1_bottom DHLx1_ASAP7_75t_R_upper
 DLH_X2 DLH_X2_bottom DHLx2_ASAP7_75t_R_upper

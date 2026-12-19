@@ -35,6 +35,8 @@ set link_library $libworst
 set target_library $libworst
 set include_dirs [genus_include_dirs $VERILOG_INCLUDE_DIRS]
 if {[llength $include_dirs]} { set_db init_hdl_search_path $include_dirs }
+# Reject unresolved RTL during elaboration. check_design alone only reports it.
+set_db hdl_error_on_blackbox true
 set_db hdl_flatten_complex_port true
 set_db hdl_record_naming_style %s_%s
 set_db library $libworst
