@@ -240,6 +240,66 @@ def collect_top_pins_from_def(def_path: str) -> List[str]:
 
     return pin_names
 
+class OutputInverters:
+    """One plan for both views of a base netlist. DEF selects connected outputs."""
+
+    def __init__(self):
+        self.rules = {}
+        self.pending = {}
+        self.components = []
+        self.nets = []
+        self.serial = 0
+
+    def register(self, data, base, die, view):
+        pins = view.get("inverted_outputs", [])
+        if not pins:
+            return 0.0
+        spec = data["output_inverter"]
+        inv = data["cells"][spec["cell"]][_tier_name(die)]
+        a = inv["pin_map"][spec["input"]]
+        y = inv["pin_map"][spec["output"]]
+        self.rules[die, base] = {
+            view["pin_map"][pin]: (inv["macro"], a, y) for pin in pins
+        }
+        return len(pins) * inv["width"] * inv["height"]
+
+    def connect_def(self, die, base, inst, pin):
+        spec = self.rules.get((die, base), {}).get(pin)
+        if not spec:
+            return f"( {inst} {pin} )"
+        master, a, y = spec
+        self.serial += 1
+        name = f"PIN3D_inv_{self.serial}"
+        self.components.append(f"    - {name} {master} ;\n")
+        self.nets.append(f"    - {name}_net ( {inst} {pin} ) ( {name} {a} ) + USE SIGNAL ;\n")
+        key = (normalize_from_def(inst), pin)
+        if key in self.pending:
+            raise ValueError(f"Repeated DEF connection on {inst}/{pin}")
+        self.pending[key] = (name, master, a, y)
+        return f"( {name} {y} )"
+
+    def connect_verilog(self, die, base, inst, stmt):
+        pins = self.rules.get((die, base))
+        if not pins:
+            return stmt
+        extra = []
+
+        def connect(match):
+            pin, net = match.groups()
+            if pin not in pins or not net.strip():
+                return match.group()
+            if (inst, pin) not in self.pending:
+                raise ValueError(f"No matching DEF connection for Verilog output {inst}/{pin}")
+            name, master, a, y = self.pending.pop((inst, pin))
+            extra.append(f"  wire {name}_net;\n  {master} {name} (.{a}({name}_net), .{y}({net}));\n")
+            return f".{pin}({name}_net)"
+
+        mapped = re.sub(r"\.\s*(\w+)\s*\(([^()]*)\)", connect, stmt)
+        if not extra:
+            return mapped
+        return "\n" + "".join(extra) + mapped.lstrip("\n")
+
+
 def rewrite_def_net_block(
     net_lines: List[str],
     part_map: Dict[str, int],
@@ -247,6 +307,7 @@ def rewrite_def_net_block(
     base_to_bottom_pin_map: Dict[str, Dict[str, str]],
     base_to_upper_pin_map: Dict[str, Dict[str, str]],
     has_cell_map: bool,
+    inverters: Optional[OutputInverters] = None,
 ) -> List[str]:
     """
     Rewrite one DEF net block (from '-' to terminating ';'):
@@ -288,6 +349,8 @@ def rewrite_def_net_block(
             )
             return m.group(0)
 
+        if inverters:
+            return inverters.connect_def(die, base, inst, new_pin)
         return f"( {inst} {new_pin} )"
 
     new_text = DEF_CONN_RE.sub(repl, text)
@@ -304,6 +367,7 @@ def rewrite_def(
     base_to_bottom_pin_map: Dict[str, Dict[str, str]],
     base_to_upper_pin_map: Dict[str, Dict[str, str]],
     has_cell_map: bool,
+    inverters: Optional[OutputInverters] = None,
 ) -> None:
     """
     Rewrite DEF:
@@ -317,6 +381,11 @@ def rewrite_def(
         return
 
     inst2base = collect_inst_base_from_def(def_in)
+    if inverters and inverters.rules:
+        # Reserve existing instance and net names before allocating private ones.
+        for line in lines:
+            for serial in re.findall(r"\bPIN3D_inv_(\d+)", line):
+                inverters.serial = max(inverters.serial, int(serial))
 
     out: List[str] = []
     in_comp = False
@@ -329,6 +398,7 @@ def rewrite_def(
         # COMPONENTS begin/end
         if not in_comp and COMP_BEGIN_RE.match(line):
             in_comp = True
+            comp_header = len(out)
             out.append(line)
             i += 1
             continue
@@ -379,6 +449,7 @@ def rewrite_def(
         # NETS begin/end
         if not in_nets and NETS_BEGIN_RE.match(line):
             in_nets = True
+            nets_header = len(out)
             out.append(line)
             i += 1
             continue
@@ -393,11 +464,8 @@ def rewrite_def(
             if stripped.startswith("-"):
                 buf = [line]
                 i += 1
-                while i < n:
+                while ";" not in buf[-1] and i < n:
                     buf.append(lines[i])
-                    if ";" in lines[i]:
-                        i += 1
-                        break
                     i += 1
                 new_block = rewrite_def_net_block(
                     buf,
@@ -406,6 +474,7 @@ def rewrite_def(
                     base_to_bottom_pin_map,
                     base_to_upper_pin_map,
                     has_cell_map,
+                    inverters,
                 )
                 out.extend(new_block)
                 continue
@@ -415,6 +484,12 @@ def rewrite_def(
 
         out.append(line)
         i += 1
+
+    if inverters and inverters.components:
+        # Insert into the later section first so header indices remain valid.
+        for index, entries in ((nets_header, inverters.nets), (comp_header, inverters.components)):
+            out[index] = re.sub(r"\d+", lambda m: str(int(m[0]) + len(entries)), out[index], count=1)
+            out[index + 1:index + 1] = entries
 
     with open(def_out, "w", encoding="utf-8") as f:
         f.writelines(out)
@@ -548,7 +623,9 @@ def _append_const_ports_instance(stmt: str, const_pins: Dict[str, str]) -> str:
         ins += f",\n{indent}.{p}({value})"
     return stmt[:k] + ins + stmt[k:]
 
-def parse_cell_map_json(cell_map_path: Optional[str]):
+def parse_cell_map_json(cell_map_path: Optional[str], inverters: Optional[OutputInverters] = None):
+    # 3D-Syn restores names on already mapped tier cells. Only a fresh
+    # conversion from base logic needs to insert output inverters.
     base_to_bottom: Dict[str, str] = {}
     base_to_upper: Dict[str, str] = {}
     base_to_bottom_pin_map: Dict[str, Dict[str, str]] = {}
@@ -618,13 +695,15 @@ def parse_cell_map_json(cell_map_path: Optional[str]):
         if upper_const:
             base_to_upper_const_pins[base] = upper_const
 
+        bottom_extra = inverters.register(data, base, 1, bottom) if inverters else 0.0
+        upper_extra = inverters.register(data, base, 0, upper) if inverters else 0.0
         bw = _try_float(bottom.get("width"))
         bh = _try_float(bottom.get("height"))
         uw = _try_float(upper.get("width"))
         uh = _try_float(upper.get("height"))
         if None not in (bw, bh, uw, uh):
-            bottom_area = bw * bh
-            upper_area = uw * uh
+            bottom_area = bw * bh + bottom_extra
+            upper_area = uw * uh + upper_extra
             base_to_tier_areas[base] = (bottom_area, upper_area)
 
             bottom_macro = bottom.get("macro")
@@ -655,6 +734,7 @@ def rewrite_verilog(
     base_to_bottom_const_pins: Dict[str, Dict[str, str]],
     base_to_upper_const_pins: Dict[str, Dict[str, str]],
     has_cell_map: bool,
+    inverters: Optional[OutputInverters] = None,
 ) -> None:
     """
     Robust rewrite for structural/gate-level Verilog instance statements.
@@ -741,11 +821,15 @@ def rewrite_verilog(
                 base_to_upper_const_pins,
             )
             stmt2 = _append_const_ports_instance(stmt2, const_pins)
+            if inverters:
+                stmt2 = inverters.connect_verilog(die, module_base, inst_norm, stmt2)
 
         out_chunks.append(stmt2)
 
     out_chunks.append(text[last:])
 
+    if inverters and inverters.pending:
+        raise ValueError(f"DEF output {next(iter(inverters.pending))} missing from Verilog")
     with open(v_out, "w", encoding="utf-8") as f:
         f.write("".join(out_chunks))
 
@@ -886,8 +970,15 @@ def main():
     ap.add_argument("--cell-map", default=None, help="optional map.json with base/bottom/upper macro and tier pin_map")
     args = ap.parse_args()
 
+    # The two views must share a connectivity plan. Unlike the ODB mapper
+    # this text-based path cannot construct a missing DEF from Verilog.
+    for path in (args.def_in, args.v_in):
+        if not os.path.isfile(path):
+            ap.error(f"missing input file: {path}")
+
     # Partition map (must exist if you want deterministic conversion)
     part = parse_partition_file(args.partition)
+    inverters = OutputInverters()
     if args.partition:
         missing = collect_inst_base_from_def(args.def_in).keys() - part.keys()
         if missing:
@@ -902,7 +993,7 @@ def main():
         base_to_tier_areas,
         has_heterogeneous_area_map,
         has_cell_map,
-    ) = parse_cell_map_json(args.cell_map)
+    ) = parse_cell_map_json(args.cell_map, inverters)
 
     part = choose_partition_orientation_by_area(
         part,
@@ -925,6 +1016,7 @@ def main():
         base_to_bottom_pin_map,
         base_to_upper_pin_map,
         has_cell_map,
+        inverters,
     )
     rewrite_verilog(
         args.v_in,
@@ -937,6 +1029,7 @@ def main():
         base_to_bottom_const_pins,
         base_to_upper_const_pins,
         has_cell_map,
+        inverters,
     )
 
 if __name__ == "__main__":

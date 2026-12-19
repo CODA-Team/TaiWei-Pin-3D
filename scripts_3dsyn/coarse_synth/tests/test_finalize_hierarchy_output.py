@@ -12,6 +12,27 @@ sys.path.insert(0, str(COARSE_SYNTH_DIR))
 import finalize_hierarchy_output as finalize
 
 
+class OutputPolarityTest(unittest.TestCase):
+    def test_upper_conversion_inserts_inverters_once(self):
+        from yosys_json_toolkit import Module, add_cell
+
+        module = Module("arith")
+        add_cell(module, "ha", "HA_X1", {"A": [2], "B": [3], "S": [4], "CO": [5]})
+        add_cell(module, "fa", "FA_X1", {"A": [2], "B": [3], "CI": [4], "S": [6]})
+        platform = finalize.HETERO_PLATFORM
+        tables = finalize.build_map_tables(platform)
+        for _ in range(2):
+            finalize.remap_module_for_target(module, platform, finalize.UPPER, tables)
+            self.assertEqual(len(module.cells), 5)
+            drivers = {cell.connections["Y"][0]: cell.connections["A"]
+                       for cell in module.cells.values() if cell.type == "INVx1_ASAP7_75t_R_upper"}
+            self.assertEqual(drivers[4], module.cells["ha"].connections["SN"])
+            self.assertEqual(drivers[5], module.cells["ha"].connections["CON"])
+            self.assertEqual(drivers[6], module.cells["fa"].connections["SN"])
+            self.assertEqual(module.cells["fa"].connections["CI"], [4])
+            self.assertTrue(all(bits[0] > 6 for bits in drivers.values()))
+
+
 class ZeroAreaClassificationTest(unittest.TestCase):
     def test_nonzero_area_is_retained(self):
         self.assertFalse(

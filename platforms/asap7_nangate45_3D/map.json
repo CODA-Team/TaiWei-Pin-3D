@@ -1,6 +1,7 @@
 {
   "bottom_file": "NangateOpenCellLibrary.macro.mod.bottom.processed.lef",
   "upper_file": "asap7sc7p5t_28_R_1x_220121a.upper.processed.lef",
+  "output_inverter": {"cell": "INV_X4", "input": "A", "output": "ZN"},
   "cells": {
     "AND2_X1": {
       "base": {
@@ -1250,6 +1251,7 @@
       },
       "upper": {
         "macro": "FAx1_ASAP7_75t_R_upper",
+        "inverted_outputs": ["S", "CO"],
         "width": 0.756,
         "height": 0.27,
         "pins": [
@@ -1307,6 +1309,7 @@
       },
       "upper": {
         "macro": "HAxp5_ASAP7_75t_R_upper",
+        "inverted_outputs": ["S", "CO"],
         "width": 0.486,
         "height": 0.27,
         "pins": [

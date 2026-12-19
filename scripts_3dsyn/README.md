@@ -123,6 +123,21 @@ The two tier-specific variables are required when the upper and bottom macro
 masters differ. Hard macros remain black boxes during per-tier synthesis and
 are mapped to their final tier masters during backend handoff.
 
+### Mixed-library output polarity
+
+In `map.json`, `pin_map` renames pins. A tier's `inverted_outputs` lists **base**
+pins whose physical outputs have the opposite polarity. The mapper resolves
+`output_inverter` through the same tier's cell and pin map. For example, the
+ASAP7 adders drive `SN` and `CON`. Each connected output gets one inverter
+before it drives the original sum or carry net.
+
+3D-Syn applies this correction when mapping coarse units and direct leaf cells.
+The backend handoff restores names on cells that have already been mapped.
+Do not insert another inverter during that round trip. The intermediate
+`base.v` is an exchange view with renamed pins. Use the restored tier netlist
+for functional checks. Regenerate previously mapped designs from the 2D input
+if they contain upper-tier adders.
+
 ## Running 3D-Syn
 
 Run all four stages for one platform and design:

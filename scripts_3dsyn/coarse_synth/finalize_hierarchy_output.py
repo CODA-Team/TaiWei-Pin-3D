@@ -16,6 +16,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 FLOW_HOME = os.path.dirname(os.path.dirname(SCRIPT_DIR))
 sys.path.insert(0, os.path.join(SCRIPT_DIR, "common"))
 
+from output_polarity import restore_output_polarity
 from yosys_json_toolkit import Design, dump_design, load_design, module_interface_signature, validate_design
 
 
@@ -235,9 +236,11 @@ def load_platform_lib_cell_areas(platform, tier):
 
 
 def build_map_tables(platform):
-    cells = load_map_json()["cells"] if platform == HETERO_PLATFORM else {}
+    mapping = load_map_json() if platform == HETERO_PLATFORM else {"cells": {}}
+    cells = mapping["cells"]
     tables = {
         "cells": cells,
+        "mapping": mapping,
         "base_to_bottom": {},
         "base_to_upper": {},
         "bottom_to_base": {},
@@ -492,10 +495,13 @@ def classify_hetero_cell_type(cell_type, map_tables):
 
 def remap_module_for_target(module, platform, target_tier, map_tables):
     if platform == HETERO_PLATFORM:
+        conversions = []
         for cell_name, cell in module.cells.items():
             current_form, base_name = classify_hetero_cell_type(cell.type, map_tables)
             if base_name is None:
                 continue
+            if current_form != target_tier:
+                conversions.append((cell_name, base_name, current_form))
             if current_form == "upper" and target_tier == BOTTOM:
                 remap_cell_connection_ports(
                     module,
@@ -515,6 +521,7 @@ def remap_module_for_target(module, platform, target_tier, map_tables):
                 cell.type = map_tables["base_to_bottom"][base_name]
             else:
                 cell.type = map_tables["base_to_upper"][base_name]
+        restore_output_polarity(module, map_tables["mapping"], target_tier, conversions)
         return
 
     suffix = "_bottom" if target_tier == BOTTOM else "_upper"

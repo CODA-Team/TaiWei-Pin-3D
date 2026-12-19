@@ -152,6 +152,7 @@ proc ::pin3d::empty_cell_map {} {
     base_to_upper_pin_map [dict create] \
     base_to_bottom_const_pins [dict create] \
     base_to_upper_const_pins [dict create] \
+    output_inverters [dict create] \
     base_to_tier_areas [dict create] \
     has_heterogeneous_area_map 0 \
     has_cell_map 0]
@@ -216,6 +217,7 @@ proc ::pin3d::parse_cell_map {path} {
   set base_to_upper_pin_map [dict create]
   set base_to_bottom_const_pins [dict create]
   set base_to_upper_const_pins [dict create]
+  set output_inverters [dict create]
   set base_to_tier_areas [dict create]
   set has_heterogeneous_area_map 0
 
@@ -247,13 +249,34 @@ proc ::pin3d::parse_cell_map {path} {
       dict set base_to_upper_const_pins $base $upper_const_pins
     }
 
+    # The target may expose the complement of a base output. Resolve the
+    # inverter through this tier's existing cell and pin map.
+    foreach die {0 1} tier {upper bottom} view [list $upper $bottom] {
+      set extra_area($tier) 0.0
+      set pins [::json_lite::dict_get_default $view inverted_outputs {}]
+      if {![llength $pins]} { continue }
+      set spec [dict get $data output_inverter]
+      set inv [dict get $cells [dict get $spec cell] $tier]
+      # Budget all potential outputs when orienting partition labels.
+      set extra_area($tier) [expr {[llength $pins] * [dict get $inv width] * [dict get $inv height]}]
+      set master [dict get $inv macro]
+      set input [dict get $inv pin_map [dict get $spec input]]
+      set output [dict get $inv pin_map [dict get $spec output]]
+      foreach pin $pins {
+        if {![dict exists $view pin_map $pin]} {
+          error "Unknown inverted output $base/$pin in $tier pin_map"
+        }
+        dict set output_inverters $die $base $pin [list $master $input $output]
+      }
+    }
+
     set bw [::json_lite::try_double [::json_lite::dict_get_default $bottom width ""] ""]
     set bh [::json_lite::try_double [::json_lite::dict_get_default $bottom height ""] ""]
     set uw [::json_lite::try_double [::json_lite::dict_get_default $upper width ""] ""]
     set uh [::json_lite::try_double [::json_lite::dict_get_default $upper height ""] ""]
     if {$bw ne "" && $bh ne "" && $uw ne "" && $uh ne ""} {
-      set bottom_area [expr {$bw * $bh}]
-      set upper_area [expr {$uw * $uh}]
+      set bottom_area [expr {$bw * $bh + $extra_area(bottom)}]
+      set upper_area [expr {$uw * $uh + $extra_area(upper)}]
       dict set base_to_tier_areas $base [list $bottom_area $upper_area]
       if {$bottom_macro ne $upper_macro || abs($bottom_area - $upper_area) > 1.0e-12} {
         set has_heterogeneous_area_map 1
@@ -268,6 +291,7 @@ proc ::pin3d::parse_cell_map {path} {
     base_to_upper_pin_map $base_to_upper_pin_map \
     base_to_bottom_const_pins $base_to_bottom_const_pins \
     base_to_upper_const_pins $base_to_upper_const_pins \
+    output_inverters $output_inverters \
     base_to_tier_areas $base_to_tier_areas \
     has_heterogeneous_area_map $has_heterogeneous_area_map \
     has_cell_map 1]
@@ -523,6 +547,33 @@ proc ::pin3d::lookup_target_master {db target_master_name cache_var} {
   return [dict get $cache $target_master_name]
 }
 
+# Keep the original net (including top ports and all loads) on the
+# positive side. Only the driver and the new inverter share a private net.
+proc ::pin3d::connect_inverted_output {block db driver net spec serial_var} {
+  upvar 1 $serial_var serial
+  lassign $spec master input output
+  set target [$db findMaster $master]
+  if {$target eq "NULL" || [[$driver getMTerm] getIoType] ne "OUTPUT"} {
+    error "Invalid inverter $master or non-output driver on [$net getName]"
+  }
+  while {1} {
+    set stem "PIN3D_inv_[incr serial]"
+    if {[$block findInst $stem] eq "NULL" && [$block findNet $stem] eq "NULL"
+        && [$block findInst "${stem}_net"] eq "NULL" && [$block findNet "${stem}_net"] eq "NULL"} { break }
+  }
+  set inv [odb::dbInst_create $block $target $stem]
+  set a [$inv findITerm $input]
+  set y [$inv findITerm $output]
+  if {$a eq "NULL" || $y eq "NULL" || [[$a getMTerm] getIoType] ne "INPUT"
+      || [[$y getMTerm] getIoType] ne "OUTPUT"} {
+    error "Invalid inverter pins $master ($input -> $output)"
+  }
+  set internal [odb::dbNet_create $block "${stem}_net"]
+  $driver connect $internal
+  $a connect $internal
+  $y connect $net
+}
+
 proc ::pin3d::replace_partitioned_instances {block db insts part_map cell_map norm_to_inst tie_masters} {
   set ties {}
   set stats [dict create upper_count 0 bottom_count 0 fallback_count 0 ignored_partition_names 0 total_partition_names [dict size $part_map]]
@@ -539,6 +590,8 @@ proc ::pin3d::replace_partitioned_instances {block db insts part_map cell_map no
 
   dict set stats total_instances [llength $insts]
   dict set stats replaced_instances 0
+  dict set stats output_inverters 0
+  set inv_serial 0
 
   foreach inst $insts {
     set inst_name [$inst getName]
@@ -604,7 +657,15 @@ proc ::pin3d::replace_partitioned_instances {block db insts part_map cell_map no
         utl::error PIN3D 112 "Target pin '$new_pin' not found on master '$target_master_name' for instance '$inst_name'."
       }
       set new_iterm [dict get $new_iterms $new_pin]
-      $new_iterm connect $net
+      if {[dict exists $cell_map output_inverters $die $base $old_pin]} {
+        set spec [dict get $cell_map output_inverters $die $base $old_pin]
+        ::pin3d::connect_inverted_output $block $db $new_iterm $net $spec inv_serial
+        dict incr stats output_inverters
+        dict incr stats total_instances
+        dict incr stats [lindex {upper_count bottom_count} $die]
+      } else {
+        $new_iterm connect $net
+      }
       dict set connected_targets $new_pin 1
     }
     ::pin3d::record_instance_const_pins const_bindings $inst_name $const_pins $connected_targets
@@ -945,13 +1006,14 @@ proc ::pin3d::map_and_write {run_inputs part_map cell_map tie_specs} {
   # Write the mapped design and patch extra constant pins in Verilog.
   ::pin3d::write_outputs $run_inputs $const_bindings stats
 
-  ::pin3d::log [format "Summary: total_instances=%d replaced=%d upper=%d bottom=%d fallback=%d extra_pin_injections=%d ignored_partition_names=%d" \
+  ::pin3d::log [format "Summary: total_instances=%d replaced=%d upper=%d bottom=%d fallback=%d extra_pin_injections=%d ignored_partition_names=%d output_inverters=%d" \
     [dict get $stats total_instances] \
     [dict get $stats replaced_instances] \
     [dict get $stats upper_count] \
     [dict get $stats bottom_count] \
     [dict get $stats fallback_count] \
     [dict get $stats extra_pin_injection_count] \
-    [dict get $stats ignored_partition_names]]
+    [dict get $stats ignored_partition_names] \
+    [dict get $stats output_inverters]]
   return $stats
 }

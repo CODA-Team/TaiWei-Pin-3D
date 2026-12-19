@@ -9,6 +9,7 @@ This step intentionally does only one thing:
   coarse module internals to base naming
 - in heterogeneous mode, remap top direct leaf cells to target tier macro naming
 - in heterogeneous mode, remap the selected leaf-cell instance pin names via `map.json` `pin_map`
+- compensate inverted outputs only on newly mapped direct leaf cells
 - verify non-top modules are naming-consistent with the selected mode
 - write 04 remapped JSON / Verilog outputs
 """
@@ -44,6 +45,7 @@ from flow_config import (
     YOSYS,
 )
 from cell_map import load_cell_map
+from output_polarity import restore_output_polarity
 from yosys_json_toolkit import (
     collect_instance_type_counts,
     dump_design,
@@ -250,6 +252,7 @@ def build_heterogeneous_mapper(tier, map_json_path):
         other_label=other_key,
         base_to_target_port_map=base_to_target_port_map,
     )
+    mapper.cell_map = data
     mapper.base_pin_sets = base_pin_sets
     mapper.target_pin_sets = target_pin_sets
     return mapper
@@ -496,6 +499,13 @@ def remap_tier_design(tier, in_json, out_json, out_v, top_module_name):
             if module_name == top_module_name and port_remap_count:
                 before_signature[module_name]["cell_connections"] = after_signature[module_name]["cell_connections"]
     assert_structural_signature_unchanged(before_signature, after_signature, "04 {}".format(tier))
+
+    # First verify the one-to-one rename above. Only then add physical cells
+    # for opposite-polarity outputs. Coarse modules already use native pins.
+    if mapper.mode == HETEROGENEOUS_MAP_JSON:
+        conversions = ((name, base, "base") for name, base in remap_source_type_by_cell.items())
+        restore_output_polarity(top_module, mapper.cell_map, tier, conversions)
+        assert_top_leaf_ports(top_module, coarse_module_types, mapper)
 
     print("[04] tier={} remapped connection-port count: {}".format(tier, port_remap_count))
     print("[04] tier={} non-top summary: {}".format(tier, non_top_summary))
