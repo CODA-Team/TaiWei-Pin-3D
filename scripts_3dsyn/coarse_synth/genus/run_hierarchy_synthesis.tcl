@@ -198,10 +198,7 @@ if {[llength $coarse_hinsts] > 0} {
   catch { set_db $coarse_hinsts .ungroup_ok false }
 }
 
-set genus_dont_use {}
-if {[info exists ::env(DONT_USE_CELLS)] && $::env(DONT_USE_CELLS) ne ""} {
-  set genus_dont_use [concat $genus_dont_use $::env(DONT_USE_CELLS)]
-}
+set genus_dont_use $::env(DONT_USE_CELLS)
 set genus_dont_use_file [_get GENUS_DONT_USE_FILE]
 if {$genus_dont_use_file ne "" && [file exists $genus_dont_use_file]} {
   set fp [open $genus_dont_use_file r]

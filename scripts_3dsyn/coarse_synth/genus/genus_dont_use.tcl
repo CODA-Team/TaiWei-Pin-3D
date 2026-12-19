@@ -3,9 +3,8 @@
 # granting permission to share our research to help promote and foster the next
 # generation of innovators.
 proc configure_genus_dont_use {patterns exception_names report_path} {
-  if {[string trim $patterns] eq ""} {
-    error "Genus dont-use patterns are empty; refusing to run synthesis without a cell-use policy"
-  }
+  # The 2D library can be prefiltered. The launchers require its policy
+  # to be defined and validate non-empty per-tier patterns separately.
 
   set matched_cells {}
   set pattern_rows {}

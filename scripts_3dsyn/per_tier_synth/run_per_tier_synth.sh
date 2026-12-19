@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# A processed 2D library can explicitly exclude no cells. Tier policies
+# below still have to be non-empty.
+: "${DONT_USE_CELLS?Define DONT_USE_CELLS in the platform, even when empty}"
 required_variables=(
   FLOW_HOME
   PYTHON_EXE
@@ -18,7 +21,6 @@ required_variables=(
   OBJECTS_DIR
   LOG_DIR
   REPORTS_DIR
-  DONT_USE_CELLS
   SYN3D_DONT_USE_CELLS_UPPER
   SYN3D_DONT_USE_CELLS_BOTTOM
   SYN3D_DNU_FOR_UPPER

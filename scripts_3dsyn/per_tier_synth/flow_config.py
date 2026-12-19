@@ -378,7 +378,8 @@ GENUS_SYNTHESIS_MAX_FANOUT_TCL = _norm(
         "genus_synthesis_max_fanout.tcl",
     )
 )
-SYN3D_2D_DONT_USE_CELLS = _env_cell_list("DONT_USE_CELLS", required=True)
+# An explicitly empty 2D policy is valid for a prefiltered library.
+SYN3D_2D_DONT_USE_CELLS = shlex.split(os.environ["DONT_USE_CELLS"])
 SYN3D_2D_GENUS_DONT_USE_EXCEPTIONS = _env_cell_list("GENUS_DONT_USE_EXCEPTIONS")
 DONT_USE_CELLS_UPPER = _env_cell_list("SYN3D_DONT_USE_CELLS_UPPER", required=True)
 DONT_USE_CELLS_BOTTOM = _env_cell_list("SYN3D_DONT_USE_CELLS_BOTTOM", required=True)

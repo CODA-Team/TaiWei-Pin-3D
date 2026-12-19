@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# A processed 2D library can explicitly exclude no cells. Tier policies
+# below still have to be non-empty.
+: "${DONT_USE_CELLS?Define DONT_USE_CELLS in the platform, even when empty}"
 required_variables=(
   FLOW_HOME
   YOSYS_EXE
@@ -12,7 +15,6 @@ required_variables=(
   SYN3D_PLATFORM
   DESIGN_NAME
   LIB_FILES
-  DONT_USE_CELLS
   SYN3D_DONT_USE_CELLS_UPPER
   SYN3D_DONT_USE_CELLS_BOTTOM
   SDC_FILE
