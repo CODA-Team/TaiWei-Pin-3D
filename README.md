@@ -27,10 +27,8 @@ The most useful documents in this repository are:
 
 ### Supported Tools
 - **Open-source PD tools**: [ORFS-Research](https://github.com/ieee-ceda-datc/ORFS-Research) (ORD)
-  - **Tested ORFS-Research commit**: `568eb04da9173695d6bfc1b10ba868e0b6b8a9fa`
-  - **Bundled OpenROAD commit**: `305d3ba2ddfd00591924cc586ad408179f566afe`
-  - Other versions may work but have not been fully validated. If you encounter issues, please open a GitHub issue in this repository.
-  - Note: the branch used in the paper differs from the public release; please use the commits above for reproducibility.
+  - **For new experiments, use the latest [`main` branch of TaiWei](https://github.com/CODA-Team/TaiWei/tree/main) and its pinned submodules.**
+  - Historical versions only: ORFS-Research `568eb04da9173695d6bfc1b10ba868e0b6b8a9fa` and OpenROAD `305d3ba2ddfd00591924cc586ad408179f566afe`.
 - **Commercial PD tools**: Cadence tool suite (CDS)
   - Innovus `v21.39`
   - Genus `v21.39`
@@ -81,6 +79,8 @@ After running above command (ASASP7-NanGate45-GCD), you can visualize chip layou
 ```bash
 bash experiment_scripts/gcd.sh
 ```
+
+> The layout images below come from the [original README](https://github.com/CODA-Team/TaiWei-Pin-3D/blob/2a13559fe3f3a3f606b7897710898cee8fe8f7c1/README.md), not a run of the current `main` branch. The paper used a separate branch from the public release.
 
 <p align="center">
 <table align="center" width="90%">
