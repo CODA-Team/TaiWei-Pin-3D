@@ -26,6 +26,18 @@ STAGES = {
     "route": Stage("4_cts", "5_route", "ord-final"),
 }
 
+# Insertion edits an existing boundary in a fresh variant, not a new native step.
+INSERTABLE = ("global-place", "legalize", "design-opt", "cts-owner", "cts")
+EDIT_MODES = ("geometry", "netlist")
+
+
+def after_stage(name: str) -> Stage:
+    if name not in INSERTABLE:
+        raise ValueError(f"Unsupported insertion point: {name}")
+    stage = STAGES[name]
+    return stage._replace(input_stem=stage.output_stem)
+
+
 MACRO = {"macro-upper", "macro-bottom", "macro-place"}
 PRE_PDN = MACRO | {"io-place"}
 FLOORPLAN = PRE_PDN | {"pdn"}

@@ -12,7 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from util.handoff_stages import STAGES
+from util.handoff_stages import INSERTABLE, STAGES, after_stage
 
 UTIL = ROOT / "util"
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "stage_exchange"
@@ -34,12 +34,12 @@ class StageExchangeTests(unittest.TestCase):
         for ext in ("odb", "enc"):
             (self.base / f"3_legalize.{ext}").write_bytes(b"unrelated native state")
 
-    def cli(self, action, *args, stage="design-opt", variant="trial", ok=True):
+    def cli(self, action, *args, stage="design-opt", after=None, variant="trial", source="base", ok=True):
         cmd = [sys.executable, "-B", UTIL / "stage_exchange.py", "--repo-root", self.root,
                action, "--bundle", self.bundle]
         if action in ("export", "run"):
-            cmd.extend(["--platform", "nangate45_3D", "--design", "tiny", "--source", "base",
-                        "--stage", stage])
+            cmd.extend(["--platform", "nangate45_3D", "--design", "tiny", "--source", source,
+                        "--after" if after else "--stage", after or stage])
         if action in ("import", "run"):
             cmd.extend(["--variant", variant])
         result = subprocess.run([*cmd, *args], text=True, capture_output=True)
@@ -72,6 +72,92 @@ class StageExchangeTests(unittest.TestCase):
                 span = 2 if name in {"macro-place", "placement", "cts", "route"} else 1
                 self.assertEqual(stage.input_stem, checkpoints[index - span])
                 self.assertEqual(stage.resume, targets[index + 1])
+
+    def test_insertions_keep_the_checkpoint_and_resume_after_it(self):
+        self.assertEqual(set(INSERTABLE), {"global-place", "legalize", "design-opt", "cts-owner", "cts"})
+        for name in INSERTABLE:
+            with self.subTest(after=name):
+                self.bundle = self.root / name
+                stage = after_stage(name)
+                self.assertEqual(stage.input_stem, STAGES[name].output_stem)
+                self.assertEqual(stage.output_stem, stage.input_stem)
+                self.seed_stage(stage.input_stem)
+                result = self.cli("run", "--", *COPIER, after=name, variant=name)
+                self.assertIn("START_FROM=" + STAGES[name].resume, result.stdout)
+                receipt = json.loads((self.bundle / f"{name}.receipt.json").read_text())
+                self.assertEqual(receipt["schema"], 2)
+                self.assertEqual(receipt["edit_mode"], "geometry")
+                self.assertEqual(receipt["input_sha256"], receipt["output_sha256"])
+                self.assertEqual(set(receipt["output_sha256"]), {f"{stage.input_stem}.{ext}" for ext in EXTS})
+
+    def test_chain_after_cts_never_carries_an_odb_or_prior_timing(self):
+        self.seed_stage("4_cts")
+        self.cli("run", "--", *COPIER, after="cts")
+        self.bundle = self.root / "second"
+        script = """import os, json, shutil
+from pathlib import Path
+info = json.loads(Path(os.environ['TAIWEI_CHECKPOINT_MANIFEST']).read_text())
+assert info['identity']['variant'] == 'trial' and info['producer'] == 'external-after'
+assert set(info['artifacts']) == {'def', 'v', 'sdc'} and 'timing' not in info
+assert os.environ['TAIWEI_AFTER'] == 'cts' and os.environ['TAIWEI_EDIT_MODE'] == 'geometry'
+shutil.copyfile(os.environ['DEF_IN'], os.environ['DEF_OUT'])
+"""
+        self.cli("run", "--", sys.executable, "-c", script, after="cts", source="trial", variant="second")
+        doc = json.loads((self.base.parent / "second/4_cts.manifest.json").read_text())
+        self.assertEqual(doc["provenance"]["source_variant"], "trial")
+        self.assertEqual(doc["identity"]["variant"], "second")
+
+    def test_insertion_modes_and_offline_round_trip(self):
+        self.seed_stage("4_cts")
+        self.cli("export", after="cts")
+        for ext in ("def", "v"):
+            src = self.base / f"4_cts.{ext}"
+            (self.output / src.name).write_text(src.read_text().replace("BUF_X1", "BUF_X2"))
+        self.assertIn("Placement masters", self.cli("import", ok=False).stderr)
+        self.assertFalse(self.trial.exists())
+        self.bundle = self.root / "netlist"
+        self.cli("export", "--edit-mode", "netlist", after="cts")
+        target = self.bundle / "output"
+        shutil.copyfile(self.output / "4_cts.def", target / "4_cts.def")
+        self.cli("validate", ok=False)  # netlist mode always requires both views
+        shutil.copyfile(self.output / "4_cts.v", target / "4_cts.v")
+        self.cli("validate")
+        self.cli("import")
+        self.assertIn("BUF_X2", (self.trial / "4_cts.v").read_text())
+        self.assertIn("BUF_X1", (self.base / "4_cts.v").read_text())
+        self.assertEqual((self.trial / "4_cts.sdc").read_bytes(), (self.base / "4_cts.sdc").read_bytes())
+
+    def test_insertion_fails_before_tool_and_rejects_wrong_boundaries(self):
+        self.cli("export", after="route", ok=False)
+        self.cli("export", "--stage", "cts", after="cts", ok=False)
+        self.cli("export", "--edit-mode", "netlist", ok=False)
+        self.cli("export", "--edit-mode", "anything", after="cts", ok=False)
+        self.cli("run", "--", *COPIER, after="legalize", variant="base", ok=False)
+        self.assertFalse(self.bundle.exists())
+        self.cli("export", after="legalize")
+        path = self.bundle / "manifest.json"
+        meta = json.loads(path.read_text())
+        meta["resume"] = "ord-final"
+        path.write_text(json.dumps(meta))
+        self.assertIn("disagree", self.cli("import", ok=False).stderr)
+
+    def test_manifest_snapshot_separate_from_checked_files(self):
+        files = {f"3_legalize.{ext}": hashlib.sha256((self.base / f"3_legalize.{ext}").read_bytes()).hexdigest()
+                 for ext in EXTS}
+        identity = dict(platform="nangate45_3D", design="tiny", variant="base", stage="3_legalize")
+        sidecar = self.base / "3_legalize.manifest.json"
+        sidecar.write_text(json.dumps(dict(schema_version=1, identity=identity, sha256=files)))
+        self.cli("export", after="legalize")
+        self.assertEqual(len(list((self.bundle / "input").iterdir())), 3)
+        self.assertEqual(sidecar.read_bytes(), (self.bundle / "source.manifest.json").read_bytes())
+        shutil.copyfile(self.base / "3_legalize.def", self.output / "3_legalize.def")
+        self.cli("validate")
+        (self.bundle / "source.manifest.json").write_text("{}")
+        self.assertIn("manifest changed", self.cli("import", ok=False).stderr)
+        self.bundle = self.root / "other"
+        with (self.base / "3_legalize.sdc").open("a") as out:
+            out.write("# changed after capture\n")
+        self.assertIn("does not match", self.cli("export", after="legalize", ok=False).stderr)
 
     def test_export_all_stage_boundaries(self):
         for name, (src, dst, resume) in STAGES.items():

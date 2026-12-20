@@ -169,4 +169,6 @@ pin3d_append_cts_locks $SDC_OUT
 
 pin3d_save_tier_image $IMAGE_OUT clock $active_tier
 
+pin3d_record_stage $DEF_IN placement_estimate
+
 exit

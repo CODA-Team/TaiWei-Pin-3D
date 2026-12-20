@@ -109,4 +109,6 @@ file delete -- $ODB_OUT.stale
 # because OpenSTA write_sdc does not preserve OpenROAD Tcl commands.
 file copy -force $SDC_IN $SDC_OUT
 
+pin3d_record_stage $DEF_IN placement_estimate $SEED_IN
+
 exit

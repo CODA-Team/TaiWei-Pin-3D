@@ -183,4 +183,6 @@ log_cmd write_verilog $V_OUT
 log_cmd write_sdc $SDC_OUT
 pin3d_save_stage_image [file join $IMAGES_DIR 5_route_routing.webp] routing
 
+pin3d_record_stage $ODB_IN global_route_estimate
+
 exit

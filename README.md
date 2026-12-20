@@ -28,6 +28,8 @@ grep -E '^(worst slack|tns max|setup violation count|hold violation count)' "rep
 cat "reports/$run/5_route_drc_count.txt"
 ```
 
+For automated runs, read the [stage records](DOC/evaluation.md#stage-records): `results/$run/4_cts.manifest.json` describes the CTS checkpoint and `reports/$run/4_cts.metrics.json` records its timing and RC source. Both are enabled by default.
+
 The [GCD walkthrough](DOC/gcd.md) shows how to read the reports, compare routing options from the same clock tree and replace DesignOpt from the same legalized placement.
 
 Both backends default to `TIMING_DRIVEN_ROUTING=1`. OpenROAD uses resistance-aware global routing. Innovus enables timing-driven NanoRoute. Set `TIMING_DRIVEN_ROUTING=0` to compare against the same CTS checkpoint with that option disabled. [GRT repair](DOC/gcd.md#keep-the-clock-tree-fixed) is a separate choice.
@@ -54,7 +56,7 @@ make external-design-opt DESIGN_CONFIG=designs/nangate45_3D/gcd/config.mk \
 
 TaiWei keeps the original SDC, checks the files and runs OpenROAD physical checks. Review the result before running the printed CTS command. For a netlist change, see [how to request a logic proof](DOC/stage_exchange.md#logic-equivalence).
 
-[Write an adapter](DOC/stage_exchange.md#write-an-adapter) · [See all 13 stages](DOC/stage_exchange.md#pick-a-boundary) · [Try it without EDA tools](DOC/stage_exchange.md#try-the-adapter-without-an-eda-run) · [Compare variants](DOC/baselines.md#compare-existing-results)
+[Write an adapter](DOC/stage_exchange.md#write-an-adapter) · [Replace a stage (13 options)](DOC/stage_exchange.md#pick-a-boundary) · [Insert a tool (5 options)](DOC/stage_exchange.md#insert-a-tool-after-a-stage) · [Try it without EDA tools](DOC/stage_exchange.md#try-the-adapter-without-an-eda-run) · [Compare variants](DOC/baselines.md#compare-existing-results)
 
 ## How the 3D flow works
 

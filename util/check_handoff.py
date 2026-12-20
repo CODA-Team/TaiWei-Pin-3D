@@ -13,16 +13,18 @@ import subprocess
 import tempfile
 
 if __package__:
-    from .handoff_stages import FLOORPLAN, MACRO, PLACEMENT, STAGES
+    from .handoff_stages import EDIT_MODES, FLOORPLAN, INSERTABLE, MACRO, PLACEMENT, STAGES
     from .flat_netlist import read_verilog
 else:
-    from handoff_stages import FLOORPLAN, MACRO, PLACEMENT, STAGES
+    from handoff_stages import EDIT_MODES, FLOORPLAN, INSERTABLE, MACRO, PLACEMENT, STAGES
     from flat_netlist import read_verilog
 
 
 ROOT = Path(__file__).resolve().parents[1]
 _LOCATION = re.compile(r"\+\s+(PLACED|FIXED|COVER)\s+\(\s*(-?\d+)\s+(-?\d+)\s*\)\s+(\w+)")
 _ENDPOINT = re.compile(r"\s*\(\s*(\S+)\s+(\S+?)\s*\)")
+# A non-default clock rule can insert TAPER or TAPERRULE before the first point.
+_ROUTE_START = re.compile(r"\+\s+(?:ROUTED|FIXED|COVER)\s+\S+\s+(?:(?:TAPER|TAPERRULE\s+\S+)\s+)?\(")
 _TIER = re.compile(r"_(upper|bottom|lower)$", re.I)
 
 
@@ -135,7 +137,7 @@ def _read_def(text):
             pins[key] = name
             count += 1
             start = match.end()
-        if count > 1 and not re.search(r"\+\s+(ROUTED|FIXED|COVER)\s+\S+\s+\(", data):
+        if count > 1 and not _ROUTE_START.search(data):
             unrouted.append(name)
     _same("DEF PINS/NETS", port_nets, {k: v for k, v in pins.items() if k[0] == "PIN"})
     return Design(top, units, die, ports, io_locations, masters, pins, fixed, supplies, grids, unplaced, unrouted)
@@ -170,7 +172,7 @@ def check_input(input_dir: Path, input_stem: str) -> dict:
     return _read(Path(input_dir), input_stem).summary()
 
 
-def _physical(output_def, trusted_sdc, platform, design, stage):
+def _physical(output_def, trusted_sdc, platform, design, stage, *, lock_source=None):
     for part in (platform, design):
         if not part or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.+-]*", part):
             raise ValueError("Physical checks require a platform and design nickname")
@@ -180,29 +182,45 @@ def _physical(output_def, trusted_sdc, platform, design, stage):
     # The checker reads only the original SDC. No native DB, candidate Tcl
     # files or make fragments are used. Keep reports outside every variant.
     with tempfile.TemporaryDirectory(prefix="taiwei-check-") as work:
-        env = dict(os.environ, DEF_IN=str(output_def.resolve()), SDC_IN=str(trusted_sdc.resolve()))
+        env = dict(os.environ, SDC_IN=str(trusted_sdc.resolve()))
         for key in ("RESULTS_DIR", "OBJECTS_DIR", "LOG_DIR", "REPORTS_DIR",
                     "MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS", "GNUMAKEFLAGS"):
             env.pop(key, None)
-        result = subprocess.run(["make", "-s", "ord-check-handoff", f"DESIGN_CONFIG={config}",
-                                 f"WORK_HOME={work}", "NUM_CORES=1", f"HANDOFF_STAGE={stage}"],
-                                cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT)
-        if result.returncode or "HANDOFF_CHECK_COMPLETE" not in result.stdout.splitlines():
-            raise ValueError(f"OpenROAD handoff check failed:\n{result.stdout[-2400:]}")
+
+        def inspect(path, lock_mode):
+            env.update(DEF_IN=str(path.resolve()), HANDOFF_LOCK_MODE=lock_mode)
+            result = subprocess.run(["make", "-s", "ord-check-handoff", f"DESIGN_CONFIG={config}",
+                                     f"WORK_HOME={work}", "NUM_CORES=1", f"HANDOFF_STAGE={stage}"],
+                                    cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT)
+            if result.returncode or "HANDOFF_CHECK_COMPLETE" not in result.stdout.splitlines():
+                raise ValueError(f"OpenROAD handoff check failed:\n{result.stdout[-2400:]}")
+            return result.stdout
+
+        output = inspect(output_def, "candidate" if lock_source else "off")
+        if lock_source:
+            source = inspect(lock_source, "source")
+
+            def locks(text):
+                return sorted(line for line in text.splitlines() if line.startswith("HANDOFF_LOCK "))
+
+            if locks(source) != locks(output):
+                raise ValueError("Insertion changed locked instances or nets (set_dont_touch)")
         checks = {"status": "passed", "placement": stage not in FLOORPLAN and stage != "global-place", "route": stage == "route"}
         if stage == "route":
-            crossing, cuts = _one(result.stdout, r"^HANDOFF_BONDS (\d+) (\d+)$", "HB check result")
+            crossing, cuts = _one(output, r"^HANDOFF_BONDS (\d+) (\d+)$", "HB check result")
             checks.update(cross_tier_signals=int(crossing), bond_cuts=int(cuts))
         return checks
 
 
 def check_handoff(input_dir: Path, input_stem: str, output_dir: Path, output_stem: str, *,
                   stage: str, platform: str | None = None, design: str | None = None,
-                  physical: bool = False) -> dict:
+                  physical: bool = False, edit_mode: str | None = None) -> dict:
     """Validate a pair of triples. Raise ValueError before a failed pair is published."""
     if stage not in STAGES:
         raise ValueError(f"Unsupported handoff stage: {stage}")
+    if edit_mode is not None and (stage not in INSERTABLE or edit_mode not in EDIT_MODES):
+        raise ValueError(f"Unsupported insertion: {stage} ({edit_mode})")
     input_dir, output_dir = Path(input_dir), Path(output_dir)
     before = _read(input_dir, input_stem)
     after = _read(output_dir, output_stem)
@@ -230,7 +248,7 @@ def check_handoff(input_dir: Path, input_stem: str, output_dir: Path, output_ste
         raise ValueError(f"Output has {after.unplaced} unplaced components")
     if stage == "route" and after.unrouted:
         raise ValueError(f"Missing routing for {len(after.unrouted)} nets, e.g. {after.unrouted[0]}")
-    if stage in PLACEMENT or stage in FLOORPLAN:
+    if edit_mode == "geometry" or (edit_mode is None and stage in PLACEMENT | FLOORPLAN):
         _same("Placement masters", before.masters, after.masters)
         _same("Placement connectivity", before.pins, after.pins)
     sdc = input_dir / f"{input_stem}.sdc"
@@ -238,7 +256,8 @@ def check_handoff(input_dir: Path, input_stem: str, output_dir: Path, output_ste
         raise ValueError("SDC changed. Omit the output SDC during exchange or copy the original byte-for-byte.")
     status = {"status": "not_run"}
     if physical:
-        status = _physical(output_dir / f"{output_stem}.def", sdc, platform, design, stage)
+        status = _physical(output_dir / f"{output_stem}.def", sdc, platform, design, stage,
+                           lock_source=input_dir / f"{input_stem}.def" if edit_mode else None)
     return {"input": before.summary(), "output": after.summary(),
             "connectivity_unchanged": before.pins == after.pins,
             "masters_unchanged": before.masters == after.masters,

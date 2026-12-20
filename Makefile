@@ -206,6 +206,13 @@ export PIN3D_IO_FEEDBACK ?= 0
 export PIN3D_PARTITION_ESTIMATE_RC ?= 0
 # Batch OpenROAD stage snapshots; use 1 to skip all new stage images.
 export SKIP_STAGE_IMAGES ?= 0
+# Native OpenROAD 3D checkpoints. SKIP_REPORT_METRICS also disables stage JSON.
+export WRITE_CHECKPOINT_MANIFEST ?= 1
+export WRITE_STAGE_METRICS ?= 1
+ifneq (,$(filter ord-% external-%,$(MAKECMDGOALS)))
+  $(foreach key,WRITE_CHECKPOINT_MANIFEST WRITE_STAGE_METRICS,\
+    $(if $(and $(filter 1,$(words $($(key)))),$(filter 0 1,$($(key)))),,$(error $(key) must be 0 or 1)))
+endif
 # 3D frontend targets load config2d.mk but publish into the 3D experiment tree.
 export WORK_PLATFORM   ?= $(if $(filter cds-coarse-synth cds-coarse-partition ord-coarse-partition cds-per-tier-synth cds-3dsyn-handoff ord-3dsyn-handoff,$(MAKECMDGOALS)),$(3D_PLATFORM),$(PLATFORM))
 
@@ -259,6 +266,8 @@ endef
 define _start_checkpoint
 	$(call _require_checkpoint,$(1))
 	@touch "$(RESULTS_DIR)/$(2).incomplete"
+	@rm -f -- $(foreach stem,$(filter $(record_stems),$(2) $(3)),\
+	  "$(RESULTS_DIR)/$(stem).manifest.json" "$(REPORTS_DIR)/$(stem).metrics.json" "$(OBJECTS_DIR)/.$(stem).record")
 	@for stem in $(3); do \
 	  if [[ -e "$(RESULTS_DIR)/$$stem.def" || -e "$(RESULTS_DIR)/$$stem.odb" ]]; then \
 	    touch "$(RESULTS_DIR)/$$stem.incomplete" || exit 1; \
@@ -277,6 +286,20 @@ _ord_after = $(if $(strip $(1)),\
     $(call _ord_after,$(call _ord_tail,$(1)),$(2))))
 define _start_ord_checkpoint
 	$(call _start_checkpoint,$(1),$(2),$(call _ord_after,$(ord_checkpoints),$(2)))
+endef
+
+# The marker guards both JSON files, including retries with reporting disabled.
+# Only these Make targets own the Tcl capture and its completion barrier.
+record_stems := 3_global_place 3_legalize 3_place 4_0_cts 4_cts 5_1_grt 5_route 6_final
+record_targets := ord-global-place ord-legalize ord-design-opt ord-cts ord-cts-post \
+                  ord-route-global ord-route-detail ord-final
+$(record_targets): private export PIN3D_RECORD_TARGET = $@
+$(record_targets): private export PIN3D_DESIGN_CONFIG = $(abspath $(DESIGN_CONFIG))
+stage_metrics_enabled = $(if $(filter 1,$(SKIP_REPORT_METRICS)),0,$(WRITE_STAGE_METRICS))
+define _finish_ord_checkpoint
+	$(if $(filter 1,$(WRITE_CHECKPOINT_MANIFEST) $(stage_metrics_enabled)),\
+	  @"$(PYTHON_EXE)" "$(UTILS_DIR)/checkpoint_manifest.py" "$(1)")
+	@rm -f -- "$(RESULTS_DIR)/$(1).incomplete"
 endef
 
 # The Tcl completion line also catches an early exit with a zero process status.
@@ -683,12 +706,20 @@ ord-handoff-libs:
 # Run one tool at the boundary defined in util/handoff_stages.py.
 # Reuse the case's Liberty files unless the user selected another LEC corner.
 ifneq (,$(external_goals))
+ifneq (,$(filter external-after,$(external_goals)))
+  ifeq (,$(strip $(AFTER)))
+    $(error Set AFTER for external-after. See DOC/stage_exchange.md)
+  endif
+  export AFTER
+  export EDIT_MODE ?= geometry
+endif
 export SOURCE_VARIANT EXTERNAL_TOOL EQUIVALENCE_SCRIPT
 export TAIWEI_LEC_LIBS ?= $(LIB_FILES)
 .PHONY: $(external_goals)
 $(external_goals): external-%:
 	@"$(PYTHON_EXE)" "$(UTILS_DIR)/stage_exchange.py" --repo-root "$$WORK_HOME" run \
-	  --platform "$$PLATFORM" --design "$$DESIGN_NICKNAME" --stage "$*" \
+	  --platform "$$PLATFORM" --design "$$DESIGN_NICKNAME" \
+	  $(if $(filter after,$*),--after "$$AFTER" --edit-mode "$$EDIT_MODE",--stage "$*") \
 	  --source "$$SOURCE_VARIANT" --variant "$$FLOW_VARIANT" \
 	  --physical $(if $(strip $(EQUIVALENCE_SCRIPT)),--equivalence-script "$$EQUIVALENCE_SCRIPT") \
 	  -- "$$EXTERNAL_TOOL"
@@ -725,21 +756,21 @@ ord-global-place: ord-check-global-place
 	@$(call _mkstdirs)
 	$(call _start_ord_checkpoint,2_floorplan,3_global_place)
 	$(call _run_with_tmp_log,$(LOG_DIR)/3_global_place.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/global_place_3d.tcl)
-	@rm -f -- "$(RESULTS_DIR)/3_global_place.incomplete"
+	$(call _finish_ord_checkpoint,3_global_place)
 
 ord-legalize:
 	@echo "[ORD] 3D legalization"
 	@$(call _mkstdirs)
 	$(call _start_ord_checkpoint,3_global_place,3_legalize)
 	$(call _run_with_tmp_log,$(LOG_DIR)/3_legalize.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/legalize_3d.tcl)
-	@rm -f -- "$(RESULTS_DIR)/3_legalize.incomplete"
+	$(call _finish_ord_checkpoint,3_legalize)
 
 ord-design-opt:
 	@echo "[ORD] 3D design optimization and legalization"
 	@$(call _mkstdirs)
 	$(call _start_ord_checkpoint,3_legalize,3_place)
 	$(call _run_with_tmp_log,$(LOG_DIR)/3_design_opt.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/design_opt_3d.tcl)
-	@rm -f -- "$(RESULTS_DIR)/3_place.incomplete"
+	$(call _finish_ord_checkpoint,3_place)
 
 # Aggregate the independent placement stages in checkpoint order.
 ord-placement:
@@ -754,7 +785,7 @@ ord-cts:
 	@$(call _mkstdirs)
 	$(call _start_ord_checkpoint,3_place,4_0_cts)
 	$(call _run_with_tmp_log,$(LOG_DIR)/4_0_cts.log,LEF_FILES="$(LEF_FILES)" COVER_LAYER="$(COVER_LAYER)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/cts.tcl)
-	@rm -f -- "$(RESULTS_DIR)/4_0_cts.incomplete"
+	$(call _finish_ord_checkpoint,4_0_cts)
 
 .PHONY: ord-cts-post
 ord-cts-post:
@@ -762,7 +793,7 @@ ord-cts-post:
 	@$(call _mkstdirs)
 	$(call _start_ord_checkpoint,4_0_cts,4_cts)
 	$(call _run_with_tmp_log,$(LOG_DIR)/4_1_cts_post.log,LEF_FILES="$(LEF_FILES)" COVER_LAYER="$(COVER_LAYER)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/cts_post.tcl)
-	@rm -f -- "$(RESULTS_DIR)/4_cts.incomplete"
+	$(call _finish_ord_checkpoint,4_cts)
 
 .PHONY: ord-cts-3d
 ord-cts-3d:
@@ -781,7 +812,7 @@ ord-route-global:
 	@$(call _mkstdirs)
 	$(call _start_ord_checkpoint,4_cts,5_1_grt)
 	$(call _run_with_tmp_log,$(LOG_DIR)/5_1_grt.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/global_route.tcl)
-	@rm -f -- "$(RESULTS_DIR)/5_1_grt.incomplete"
+	$(call _finish_ord_checkpoint,5_1_grt)
 
 .PHONY: ord-route-detail
 ord-route-detail:
@@ -789,7 +820,7 @@ ord-route-detail:
 	@$(call _mkstdirs)
 	$(call _start_ord_checkpoint,5_1_grt,5_route)
 	$(call _run_with_tmp_log,$(LOG_DIR)/5_2_route.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/detail_route.tcl)
-	@rm -f -- "$(RESULTS_DIR)/5_route.incomplete"
+	$(call _finish_ord_checkpoint,5_route)
 
 .PHONY: ord-route
 ord-route:
@@ -814,7 +845,7 @@ ifneq ($(SKIP_REPORT_METRICS),1)
 		--openroad-result-dir "$(RESULTS_DIR)" \
 		--openroad-output "$(REPORTS_DIR)/openroad_eval.json"
 endif
-	@rm -f -- "$(RESULTS_DIR)/6_final.incomplete"
+	$(call _finish_ord_checkpoint,6_final)
 
 .PHONY: ord-3d-flow-2dpart
 ord-3d-flow-2dpart:

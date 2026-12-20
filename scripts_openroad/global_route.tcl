@@ -186,12 +186,14 @@ pin3d_clear_macro_halos
 log_cmd write_db $ODB_OUT
 log_cmd write_sdc $SDC_OUT
 
+pin3d_record_stage $DEF_IN global_route_estimate
+
 # The auxiliary reference redefines a clock. Generate it only after saving
 # the real DRT constraints, so the reference cannot change their waveform.
 log_cmd write_ref_sdc $REF_SDC_OUT
 
 # The canonical checkpoint is complete only after all writes succeed.
-file delete -- $gr_incomplete
+if {![info exists ::env(PIN3D_RECORD_TARGET)]} { file delete -- $gr_incomplete }
 
 pin3d_save_stage_image [file join $IMAGES_DIR 5_1_grt_congestion.webp] congestion
 

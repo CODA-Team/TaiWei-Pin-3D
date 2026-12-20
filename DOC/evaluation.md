@@ -6,6 +6,58 @@ IO constraints, RC model, power activity and downstream stages fixed. See the
 [baseline comparison](baselines.md) guides. The results are research metrics.
 They do not certify signoff or functional equivalence.
 
+## Stage records
+
+The standard OpenROAD 3D backend writes two JSON files by default. For
+example, after `ord-cts-post` in the GCD walkthrough:
+
+```bash
+run=nangate45_3D/gcd/gcd_demo
+python3 -m json.tool "results/$run/4_cts.manifest.json"
+python3 -m json.tool "reports/$run/4_cts.metrics.json"
+```
+
+Both use `schema_version: 1`, `identity` (platform, design nickname, variant,
+checkpoint stem) and `producer`. Read only after successful Make completion
+and **never while `results/$run/<stem>.incomplete` exists**. Rerunning a
+producer invalidates its records and those of downstream native checkpoints.
+Use one writer per variant. Missing, null or skipped values are not zero.
+
+| Stem | Timing RC at the report point |
+| --- | --- |
+| `3_global_place`, `3_legalize`, `3_place`, `4_0_cts`, `4_cts` | `placement_estimate` |
+| `5_1_grt`, `5_route` | `global_route_estimate` (even after detailed routing) |
+| `6_final` | `extracted_spef` after readback, otherwise `global_route_estimate` or `none` |
+
+**Manifest.** `inputs` and `artifacts` name the files relative to the result
+folder (the optional GP seed is absolute). `5_1_grt` publishes ODB, SDC and
+`route.guide`, not a DEF/netlist. `sha256` covers the portable DEF, Verilog
+and SDC where present, not large ODB, SPEF or technology files.
+`configuration` includes ordered LEFs and Liberty files, optional per-corner
+bindings, technology and RC paths, and clock periods in `time_unit`. File
+paths describe the producer's machine. With a corner list use `corner_lib_files`
+in `corners` order; the platform's tier defaults alone do not establish the
+active analysis corner. Use the SDC itself for I/O delays and exceptions.
+`provenance` identifies the running OpenROAD, the configured Yosys path and
+Pin-3D Git state if available. A dirty commit is not a reproducible snapshot.
+
+**Metrics.** The existing `report_metrics` Tcl routine writes detailed `.rpt`
+files. Stage JSON samples OpenSTA during that same report. `timing.setup` and
+`timing.hold` each contain signed `worst_slack`, zero-clipped `wns`, `tns`
+and `violating_endpoints`. Read `timing.time_unit` before comparing platforms.
+`erc` counts max slew, capacitance and fanout violations. `power_w` is the
+first reported corner including input nets. `elapsed_s` measures Tcl stage
+work through capture, not queue time or the full Make process. DRT adds
+`drc_errors`. Final evaluation also supplies physical `hbt_count`, DRC and
+area in µm². Use `parasitics_source` to distinguish prediction from extraction.
+`openroad_eval.json` and its [legacy field definitions](#metric-definitions)
+remain unchanged for baseline comparison.
+
+Set `WRITE_CHECKPOINT_MANIFEST=0` or `WRITE_STAGE_METRICS=0` to disable one
+product. The existing `SKIP_REPORT_METRICS=1` suppresses detailed metric
+reports, stage metrics and final evaluation JSON, not the checkpoint manifest.
+Neither new switch enables reporting for Cadence, legacy or alternate 3D CTS.
+
 ## Re-extract an existing run
 
 From the flow root, use the same relative case path for all three directories.

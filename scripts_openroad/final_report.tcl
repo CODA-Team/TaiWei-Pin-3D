@@ -81,6 +81,7 @@ if {$rcx_rules ne ""} {
   log_cmd write_spef $SPEF_OUT
   file delete -- $::env(DESIGN_NAME).totCap
   log_cmd read_spef $SPEF_OUT
+  set rc_source extracted_spef
 
   set rc_meta [open $RCX_CONFIG_OUT w]
   puts $rc_meta "rcx_rules=$rcx_rules"
@@ -91,7 +92,9 @@ if {$rcx_rules ne ""} {
 } elseif {!$skip_metrics && [grt::have_routes]} {
   puts "INFO(RC): No RCX deck, using global routing RC for final metrics"
   log_cmd estimate_parasitics -global_routing
+  set rc_source global_route_estimate
 } else {
+  set rc_source none
   puts "INFO(RC): No RCX deck, no parasitics extracted"
 }
 
@@ -107,6 +110,8 @@ log_cmd report_wire_length -detailed_route -summary
 log_cmd report_wire_length -net {*} -detailed_route -file $WIRE_REPORT
 _write_openroad_final_summary $SUMMARY_OUT $finish_report $WIRE_REPORT $cross_tier_stats $DRC_REPORT
 puts "Final summary written to $SUMMARY_OUT"
+
+pin3d_record_stage $design_in $rc_source
 
 if {[pin3d_prepare_image_environment]} {
   if {[catch {log_cmd source $::env(OPENROAD_SCRIPTS_DIR)/save_images.tcl} err]} {

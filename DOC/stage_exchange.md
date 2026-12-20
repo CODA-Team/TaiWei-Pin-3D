@@ -1,4 +1,4 @@
-# Replace one 3D stage
+# Replace or extend a 3D stage
 
 Use `make external-<stage>` for a local executable. Choose a completed
 `SOURCE_VARIANT` and an unused `FLOW_VARIANT`. TaiWei checks the tool's files
@@ -32,6 +32,49 @@ Keep `START_FROM` set. A full restart clears the destination variant.
 For a comparison, [freeze the inputs](baselines.md#freeze-experiment-inputs)
 and use the same downstream settings for both runs.
 
+## Insert a tool after a stage
+
+`external-cts` replaces both CTS steps. `external-after AFTER=cts` keeps both
+steps and edits the resulting `4_cts` in a **new** variant. The following
+example copies the files unchanged and requests a logic proof. Use your own
+executable in its place. No edits to the Makefile or launcher are required.
+
+```bash
+source ./env.sh
+make external-after AFTER=cts EDIT_MODE=netlist \
+  DESIGN_CONFIG=designs/nangate45_3D/gcd/config.mk \
+  SOURCE_VARIANT=gcd_demo FLOW_VARIANT=gcd_refined \
+  EXTERNAL_TOOL=./util/example_design_opt.py EQUIVALENCE_SCRIPT=util/yosys_equivalence.py
+START_FROM=ord-route-global bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D gcd_refined openroad gcd
+```
+
+| `AFTER` | Read and publish this stem | Resume at |
+| --- | --- | --- |
+| `global-place` | `3_global_place` | `ord-legalize` |
+| `legalize` | `3_legalize` | `ord-design-opt` |
+| `design-opt` | `3_place` | `ord-cts` |
+| `cts-owner` | `4_0_cts` | `ord-cts-post` |
+| `cts` | `4_cts` | `ord-route-global` |
+
+- `EDIT_MODE=geometry` (default): return DEF only, or DEF and a matching
+  netlist. Instance names, masters and signal connectivity must not change.
+- `EDIT_MODE=netlist`: return **both** DEF and Verilog, including edits such
+  as sizing or inserted buffers. Connect PG yourself. Request a suitable
+  [logic proof](#logic-equivalence); structural agreement is not equivalence.
+- Both modes keep the original SDC. Make reads the trusted SDC on both DEF
+  views to check locked cells and nets. Overlap is only allowed after GP.
+  No prior ODB, guides, SPEF or QoR are copied into the new variant.
+- To chain two tools, use the first output as `SOURCE_VARIANT` and another
+  unused `FLOW_VARIANT`. Resume only when the last tool has finished.
+  These are explicit steps, not callbacks on every native run. Do not use
+  the full launcher for a custom `WORK_HOME`; run the printed resume target
+  via Make with the same paths and overrides instead.
+
+The Python `run` and `export` commands take `--after cts --edit-mode netlist`
+**instead of** `--stage cts`. The insertion bundle uses exchange schema 2
+with `stage` and `edit_mode`; validation and import read these from the bundle.
+Replacement bundles remain schema 1. `--physical` is opt-in on the Python CLI.
+
 ## Write an adapter
 
 `EXTERNAL_TOOL` names one executable. Use an executable shell script to pass
@@ -56,6 +99,8 @@ Run `chmod +x my_opt.sh`, then repeat the GCD command with
 | `DEF_IN`, `V_IN`, `SDC_IN` | Absolute paths to input copies. Leave all three unchanged. |
 | `DEF_OUT` | Write the connected DEF here for every stage. |
 | `V_OUT` | Write a matching structural netlist when required below. |
+| `TAIWEI_AFTER`, `TAIWEI_EDIT_MODE` | Insertion point and edit mode; empty for a replacement. |
+| `TAIWEI_CHECKPOINT_MANIFEST` | Snapshot of the source checkpoint metadata, or empty for a legacy source. Use `*_IN` for the actual tool input files. |
 | `TECH_LEF`, `LEF_FILES`, `LIB_FILES` | Make supplies the case's technology LEF, full LEF list and Liberty list. The lists are space-separated. |
 
 TaiWei always uses the original timing constraints. Omit the output SDC.
@@ -107,6 +152,14 @@ for the executable's output, `input/` for the source copy and `output/` for
 the exact files the tool returned. Keep scratch files and logs outside these
 two directories. Extra entries, empty files and symlinks are rejected.
 
+If the source has a [checkpoint manifest](evaluation.md#stage-records), export
+checks its identity and portable hashes and copies it to `source.manifest.json`
+beside the exchange `manifest.json`. Keep both files unchanged. An insertion
+publishes its own manifest by default, with the new hashes, source variant
+and inherited configuration (null if unavailable). The configuration describes
+the input, not an independent measurement of the external tool. Replacements
+still publish only the original three-file contract.
+
 The receipt `<FLOW_VARIANT>.receipt.json` records the published hashes,
 `checks.inherited_files`, the checks performed and the resume target.
 A nonzero tool exit leaves `run.incomplete` and prevents import. Choose a
@@ -125,7 +178,7 @@ evaluates SDC as Tcl.
   contain overlaps before legalization.
 - Use a single flat, mapped, signal-only Verilog module with named cell
   pins. The reader assumes descending, zero-based SRAM buses. The DEF and
-  Verilog must describe the same instances and connections. IO through
+  Verilog must describe the same instances and connections. Replacements from IO through
   legalization must also preserve the input masters and connectivity.
 
 ## Try the adapter without an EDA run
@@ -229,11 +282,13 @@ temporary copy. The receipt records the checker's path and SHA-256.
 
 The [GCD integration test](../test/openroad/check_stage_exchange.py) needs
 a previously mapped Nangate45 GCD directory with `gcd_3D.fp.v`,
-`partition.txt` and `1_synth.sdc`. It runs a single-threaded backend,
+`partition.txt`, `1_synth.sdc` and a placed `2_3_physical_synth.odb` or
+`.def` seed. It runs a single-threaded backend,
 returns only DEF for geometry stages and DEF plus Verilog for later stages,
 checks the assembled files using OpenROAD and Yosys, and starts
-the next target in each new variant. It compares the native and DEF-only
-routed evaluations in both directions. Keep the scratch directory for logs.
+the next target for each replacement and insertion. It compares both the
+DEF-only route and the post-CTS pass-through against the native evaluation
+in both directions. Keep the scratch directory for logs.
 
 ```bash
 source ./env.sh

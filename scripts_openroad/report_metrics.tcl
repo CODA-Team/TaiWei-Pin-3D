@@ -2,6 +2,8 @@ if {![llength [info commands log_cmd]]} {
   source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
 }
 
+source [file join [file dirname [info script]] stage_record.tcl]
+
 proc report_puts { out } {
   upvar 1 when when
   upvar 1 filename filename
@@ -90,6 +92,7 @@ proc report_power_with_inputs {filename} {
         utl::metric_float power__leakage__total $leakage
         utl::metric_float power__input_net__switching $inputs
         utl::metric_float power__total $total
+        set ::pin3d_power_w $total
       }
     }
   } finally {
@@ -374,6 +377,7 @@ proc report_metrics { stage when { include_erc true } { include_clock_skew true 
   puts "--------------------------------------------------------------------------"
   report_design_area
   report_design_area_metrics
+  pin3d_capture_metrics
 }
 
 # IO layers become known only after pin placement. "off" means unmeasured.

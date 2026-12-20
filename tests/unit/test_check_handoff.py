@@ -93,6 +93,16 @@ class HandoffTest(unittest.TestCase):
             self.change("def", f"( u1 {pin} )", f"( u1 {pin} ) + ROUTED M5 ( 1 2 ) ( 3 2 )")
         self.assertEqual(self.check("route")["output"]["unrouted_multi_pin_nets"], 0)
 
+    def test_route_accepts_clock_taper_only_with_a_coordinate(self):
+        for pin in ("A", "Z"):
+            self.change("def", f"( u1 {pin} )", f"( u1 {pin} ) + ROUTED M2 TAPER")
+        with self.assertRaisesRegex(ValueError, "Missing routing"):
+            self.check("route")
+        self.change("def", "M2 TAPER", "M2 TAPER ( 1 2 ) ( 3 2 )")
+        self.assertEqual(self.check("route")["output"]["unrouted_multi_pin_nets"], 0)
+        self.change("def", "M2 TAPER", "M2 TAPERRULE clock_0")
+        self.assertEqual(self.check("route")["output"]["unrouted_multi_pin_nets"], 0)
+
     def test_structural_buses_escaped_names_and_aliases(self):
         _, ports, cells, pins = read_verilog(r"""
           module tiny (input [1:0] a, output z);

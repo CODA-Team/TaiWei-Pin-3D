@@ -13,13 +13,24 @@ report.write_text("violation type: Short\n")
 log.write_text("[INFO DRT-0199] Number of violations = 9.\n[INFO DRT-0199] Number of violations = 4.\n")
 count = scratch / "5_route_drc_count.txt"
 count.write_text("0\n")
-for expected, remove in [(0, count), (4, log), (1, report)]:
+# A capped marker list is not a count, and only completed legacy logs are evidence.
+for state, expected in (("native", 0), ("interrupted", None), ("completed", 4), ("markers", None)):
+    if state == "interrupted":
+        count.unlink()
+    elif state == "completed":
+        with log.open("a") as stream:
+            stream.write("write_sdc ./results/5_route.sdc\n")
+    elif state == "markers":
+        log.unlink()
     metrics = payload(root, scratch, scratch, scratch)
-    assert metrics["finish__route__drc_errors"]["value"] == expected, metrics
+    key = "finish__route__drc_errors"
+    if expected is None:
+        assert key not in metrics and key in metrics["_missing_metrics"], metrics
+    else:
+        assert metrics[key]["value"] == expected, metrics
     command = 'source $::env(SCRIPTS)/final_util.tcl\nset ::env(LOG_DIR) $::env(TEST_TMPDIR)\nputs [_count_route_drc_violations $::env(TEST_TMPDIR)/5_route_drc.rpt]\n'
     out = subprocess.run(["tclsh"], input=command, text=True, capture_output=True, check=True)
-    assert out.stdout.strip() == str(expected), out
-    remove.unlink()
+    assert not out.stderr and out.stdout.strip() == ("" if expected is None else str(expected)), out
 print("DRC_METRICS_PASS")
 
 memory = {"attributes": {}, "type": "$mem_v2", "parameters": {"SIZE": "1000000000000", "WIDTH": "1000"}}

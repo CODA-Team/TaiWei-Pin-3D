@@ -14,6 +14,32 @@ if {[$block getName] ne $::env(DESIGN_NAME)} {
 read_sdc $::env(SDC_IN)
 if {![llength [all_clocks]]} { error "No clocks found in the input SDC" }
 
+# Resolve the trusted SDC against both DEF views. Byte-identical constraints
+# alone cannot detect a deleted/renamed object or a rewire under a lock.
+set lock_mode [_get HANDOFF_LOCK_MODE off]
+if {$lock_mode in {source candidate}} {
+  foreach inst [$block getInsts] {
+    if {![$inst isDoNotTouch]} { continue }
+    set pins {}
+    foreach term [$inst getITerms] {
+      set net [$term getNet]
+      if {$net ni {NULL ""}} { lappend pins [list [[$term getMTerm] getName] [$net getName]] }
+    }
+    puts [list HANDOFF_LOCK inst [$inst getName] [[$inst getMaster] getName] [$inst getLocation] [$inst getOrient] [lsort $pins]]
+  }
+  foreach net [$block getNets] {
+    if {![$net isDoNotTouch]} { continue }
+    set pins {}
+    foreach term [$net getITerms] { lappend pins [list [[$term getInst] getName] [[$term getMTerm] getName]] }
+    foreach port [$net getBTerms] { lappend pins [list [$port getName]] }
+    puts [list HANDOFF_LOCK net [$net getName] [lsort $pins]]
+  }
+  if {$lock_mode eq "source"} {
+    puts "HANDOFF_CHECK_COMPLETE"
+    exit
+  }
+}
+
 set stage $::env(HANDOFF_STAGE)
 set before_pdn [expr {$stage in {io-place macro-upper macro-bottom macro-place}}]
 foreach inst [$block getInsts] {

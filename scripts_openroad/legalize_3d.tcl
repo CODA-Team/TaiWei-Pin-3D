@@ -69,4 +69,6 @@ file delete -- $ODB_OUT.stale
 # Preserve original SDC/Tcl constraints; legalization does not edit them.
 file copy -force $SDC_IN $SDC_OUT
 
+pin3d_record_stage $design_in placement_estimate
+
 exit

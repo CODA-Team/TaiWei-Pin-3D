@@ -23,7 +23,7 @@ proc run_case {scenario args} {
       set env(REPORTS_DIR) $scratch
       set env(RESULTS_DIR) $scratch
       set env(OPENROAD_SCRIPTS_DIR) $root/scripts_openroad
-      foreach f {load util design_opt_options} { source $env(OPENROAD_SCRIPTS_DIR)/$f.tcl }
+      foreach f {load util design_opt_options stage_record} { source $env(OPENROAD_SCRIPTS_DIR)/$f.tcl }
       source $root/scripts_openroad/prects_utils.tcl
       rename source load_script
       proc source {path} {}

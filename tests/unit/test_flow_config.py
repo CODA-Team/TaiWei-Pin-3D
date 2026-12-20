@@ -154,7 +154,9 @@ puts "last [dict get $opt post_repair_args]"
         opts = dict(CAP_MARGIN="17", DESIGN_OPT_RECOVER_POWER="60", DESIGN_OPT_INIT_SLEW_MARGIN="7",
                     REPAIR_DESIGN_ARGS="-max_utilization 75 -cap 10 -c 0", SETUP_SLACK_MARGIN="0.03")
         report = self.make(case, **opts)
-        actual = self.make(case, target="ord-design-opt", OPENROAD_EXE=str(stub), **opts)
+        # The stub only prints options; it never writes a checkpoint or an STA sample.
+        actual = self.make(case, target="ord-design-opt", OPENROAD_EXE=str(stub),
+                           WRITE_CHECKPOINT_MANIFEST="0", WRITE_STAGE_METRICS="0", **opts)
         self.assertIn("design_opt effective", actual)
         self.assertIn("setup_margin=0.03", actual)
         for name, prefix in (("first", "DESIGN_OPT_INIT_"), ("last", "DESIGN_OPT_")):
@@ -553,7 +555,8 @@ fi
 """)
         stub.chmod(0o755)
         def route(case, target, *options):
-            output = self.make(f"nangate45_3D/{case}", *options, target=target, OPENROAD_EXE=str(stub))
+            output = self.make(f"nangate45_3D/{case}", *options, target=target, OPENROAD_EXE=str(stub),
+                               WRITE_CHECKPOINT_MANIFEST="0", WRITE_STAGE_METRICS="0")
             return re.findall(r"grt_skip=(\d)", output)
 
         self.assertEqual(route("ibex", "ord-route"), ["0"])

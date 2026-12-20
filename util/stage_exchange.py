@@ -16,10 +16,10 @@ import sys
 import tempfile
 
 if __package__:
-    from .handoff_stages import OPTIONAL_VERILOG, STAGES
+    from .handoff_stages import EDIT_MODES, INSERTABLE, OPTIONAL_VERILOG, STAGES, after_stage
     from .check_handoff import check_handoff, check_input
 else:
-    from handoff_stages import OPTIONAL_VERILOG, STAGES
+    from handoff_stages import EDIT_MODES, INSERTABLE, OPTIONAL_VERILOG, STAGES, after_stage
     from check_handoff import check_handoff, check_input
 
 
@@ -44,7 +44,10 @@ def parse_args():
             sub.add_argument("--platform", required=True)
             sub.add_argument("--design", required=True)
             sub.add_argument("--source", required=True, help="Source variant")
-            sub.add_argument("--stage", choices=STAGES, required=True)
+            boundary = sub.add_mutually_exclusive_group(required=True)
+            boundary.add_argument("--stage", choices=STAGES, help="Replace a native stage")
+            boundary.add_argument("--after", choices=INSERTABLE, help="Edit a completed checkpoint")
+            sub.add_argument("--edit-mode", choices=EDIT_MODES, help="Insertion only (default: geometry)")
         if action in ("run", "import"):
             sub.add_argument("--variant", required=True, help="Unused destination variant")
         if action != "export":
@@ -55,6 +58,8 @@ def parse_args():
             sub.add_argument("command", nargs=argparse.REMAINDER,
                              help="-- executable [args ...], with optional {input} and {output} placeholders")
     args = parser.parse_args()
+    if getattr(args, "edit_mode", None) and not args.after:
+        parser.error("--edit-mode requires --after")
     if args.action == "run":
         if args.bundle is None:
             args.bundle = args.repo_root / "objects" / args.platform / args.design / ".exchange" / args.variant
@@ -107,10 +112,16 @@ def copy_files(src, dst, names):
         shutil.copyfile(src / name, dst / name)
 
 
+def optional_verilog(meta):
+    if "edit_mode" in meta:
+        return meta["edit_mode"] == "geometry"
+    return meta["stage"] in OPTIONAL_VERILOG
+
+
 def prepare_output(src, dst, payload, meta):
     """Assemble a complete checkpoint without editing the tool's raw output."""
     stem = meta["output_stem"]
-    optional = ("v", "sdc") if meta["stage"] in OPTIONAL_VERILOG else ("sdc",)
+    optional = ("v", "sdc") if optional_verilog(meta) else ("sdc",)
     expected = checkpoint(dst, stem, exact=True, optional=optional)
     copy_files(dst, payload, expected)
 
@@ -145,7 +156,7 @@ def write_json(path, data):
         out.write("\n")
 
 
-def invoke(bundle, stage, command):
+def invoke(bundle, stage, command, meta):
     # A tool can fail after writing files. Only a successful exit clears this marker.
     marker = bundle / "run.incomplete"
     marker.touch(exist_ok=False)
@@ -157,6 +168,9 @@ def invoke(bundle, stage, command):
                DEF_OUT=f"{after}.def", V_OUT=f"{after}.v",
                TAIWEI_INPUT_DIR=str(src), TAIWEI_OUTPUT_DIR=str(dst),
                TAIWEI_INPUT_STEM=stage.input_stem, TAIWEI_OUTPUT_STEM=stage.output_stem)
+    env["TAIWEI_CHECKPOINT_MANIFEST"] = str(bundle / "source.manifest.json") if "source_manifest_sha256" in meta else ""
+    env.update(TAIWEI_AFTER=meta["stage"] if "edit_mode" in meta else "",
+               TAIWEI_EDIT_MODE=meta.get("edit_mode", ""))
     log = bundle / "tool.log"
     with log.open("xb") as out:
         result = subprocess.run(argv, env=env, stdout=out, stderr=subprocess.STDOUT)
@@ -182,12 +196,27 @@ def read_manifest(bundle):
     if bundle.is_symlink() or manifest.is_symlink() or os.path.lexists(bundle / "run.incomplete"):
         raise ValueError("Invalid exchange bundle or incomplete external run")
     meta = json.loads(manifest.read_text(encoding="utf-8"))
-    if not isinstance(meta, dict) or meta.get("schema") != 1:
+    if not isinstance(meta, dict):
         raise ValueError("Unsupported exchange manifest")
-    stage = STAGES.get(flow_name(meta.get("stage")))
+    name = flow_name(meta.get("stage"))
+    if meta.get("schema") == 1 and "edit_mode" not in meta:
+        stage = STAGES.get(name)
+    elif meta.get("schema") == 2 and meta.get("edit_mode") in EDIT_MODES:
+        stage = after_stage(name)
+    else:
+        raise ValueError("Unsupported exchange manifest or edit mode")
     if not stage or any(meta.get(key) != value for key, value in stage._asdict().items()):
         raise ValueError("Stage and checkpoint names disagree")
-    return meta
+    return meta, stage
+
+
+def verify_source_manifest(path, meta, stage, hashes):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    identity = dict(platform=meta["platform"], design=meta["design"], variant=meta["source"], stage=stage.input_stem)
+    if (not isinstance(data, dict) or data.get("schema_version") != 1 or data.get("identity") != identity
+            or data.get("sha256") != hashes):
+        raise ValueError("Checkpoint manifest does not match the source variant and files")
+    return data
 
 
 def export_input(bundle, prior, stage, meta):
@@ -204,10 +233,20 @@ def export_input(bundle, prior, stage, meta):
     if checkpoint(src, stage.input_stem, exact=True) != original:
         raise ValueError("Source changed during export")
     check_input(src, stage.input_stem)
+    sidecar = prior / f"{stage.input_stem}.manifest.json"
+    if os.path.lexists(sidecar):
+        if sidecar.is_symlink() or not sidecar.is_file():
+            raise ValueError("Invalid checkpoint manifest")
+        snapshot = bundle / "source.manifest.json"
+        shutil.copyfile(sidecar, snapshot)
+        verify_source_manifest(snapshot, meta, stage, original)
+        meta["source_manifest_sha256"] = sha256(snapshot)
     meta.update(input_sha256=original, **stage._asdict())
     write_json(bundle / "manifest.json", meta)
     name = meta["stage"]
-    required = ".def" if name in OPTIONAL_VERILOG else ".{def,v}"
+    required = ".def" if optional_verilog(meta) else ".{def,v}"
+    if "edit_mode" in meta:
+        name = f"after {name}, {meta['edit_mode']}"
     print(f"[{name}] {prior / stage.input_stem}.{{def,v,sdc}} -> {stage.output_stem} -> {stage.resume}")
     print(f"Tool input: {src / stage.input_stem}.{{def,v,sdc}}")
     if name == "route":
@@ -236,9 +275,13 @@ def exchange(args):
     publishing = args.action in ("import", "run")
     if exporting:
         meta = dict(schema=1, platform=args.platform, design=args.design, source=args.source, stage=args.stage)
+        if args.after:
+            meta.update(schema=2, stage=args.after, edit_mode=args.edit_mode or "geometry")
+            stage = after_stage(args.after)
+        else:
+            stage = STAGES[args.stage]
     else:
-        meta = read_manifest(bundle)
-    stage = STAGES[meta["stage"]]
+        meta, stage = read_manifest(bundle)
     case = Path(flow_name(meta.get("platform"))) / flow_name(meta.get("design"))
     prior = root / "results" / case / flow_name(meta.get("source"))
     if publishing:
@@ -248,7 +291,20 @@ def exchange(args):
         export_input(bundle, prior, stage, meta)
         if args.action == "export":
             return
-        invoke(bundle, stage, args.command)
+        invoke(bundle, stage, args.command, meta)
+        if read_manifest(bundle)[0] != meta:
+            raise ValueError("Exchange manifest changed during run")
+
+    source_info = None
+    if "source_manifest_sha256" in meta:
+        snapshot = bundle / "source.manifest.json"
+        if snapshot.is_symlink() or sha256(snapshot) != meta["source_manifest_sha256"]:
+            raise ValueError("Source manifest changed after export")
+        source_info = verify_source_manifest(snapshot, meta, stage, meta.get("input_sha256"))
+        if publishing or args.physical:
+            original = prior / f"{stage.input_stem}.manifest.json"
+            if original.is_symlink() or not original.is_file() or sha256(original) != meta["source_manifest_sha256"]:
+                raise ValueError("Source manifest changed after export")
 
     if checkpoint(src, stage.input_stem, exact=True) != meta.get("input_sha256"):
         raise ValueError("Bundle input changed after export")
@@ -264,7 +320,8 @@ def exchange(args):
         payload = Path(tmp) / "checkpoint"
         output_hashes, inherited = prepare_output(src, dst, payload, meta)
         checks = check_handoff(src, stage.input_stem, payload, stage.output_stem, stage=meta["stage"],
-                               platform=meta["platform"], design=meta["design"], physical=args.physical)
+                               platform=meta["platform"], design=meta["design"], physical=args.physical,
+                               edit_mode=meta.get("edit_mode"))
         if args.equivalence_script:
             checks["equivalence"] = prove_equivalence(args.equivalence_script, src, payload, meta)
         if args.physical or args.equivalence_script:
@@ -277,6 +334,19 @@ def exchange(args):
             return
 
         fresh_destination(root, case, args.variant, bundle.resolve())
+        # Carry the input configuration, never stale ODB, timing or native provenance,
+        # to another insertion. Do not extend the original replacement contract.
+        if "edit_mode" in meta and os.getenv("WRITE_CHECKPOINT_MANIFEST", "1") == "1":
+            stem = stage.output_stem
+            info = dict(schema_version=1, producer="external-after",
+                        identity=dict(platform=meta["platform"], design=meta["design"],
+                                      variant=args.variant, stage=stem),
+                        artifacts={ext: f"{stem}.{ext}" for ext in EXTENSIONS}, sha256=output_hashes,
+                        configuration=source_info.get("configuration") if source_info else None,
+                        provenance=dict(source_variant=meta["source"], after=meta["stage"],
+                                        edit_mode=meta["edit_mode"], input_sha256=meta["input_sha256"],
+                                        source_manifest_sha256=meta.get("source_manifest_sha256")))
+            write_json(payload / f"{stem}.manifest.json", info)
         receipt = bundle / f"{args.variant}.receipt.json"
         write_json(receipt, dict(meta, variant=args.variant, output_sha256=output_hashes, checks=checks))
         try:

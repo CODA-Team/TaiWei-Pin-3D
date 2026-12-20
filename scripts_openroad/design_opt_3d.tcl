@@ -222,4 +222,6 @@ log_cmd write_def $DEF_OUT
 log_cmd write_verilog $V_OUT
 file copy -force $SDC_IN $SDC_OUT
 
+pin3d_record_stage $design_in placement_estimate
+
 exit
