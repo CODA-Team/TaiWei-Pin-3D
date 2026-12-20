@@ -4,6 +4,8 @@ TaiWei-Pin-3D builds a face-to-face 3D design from RTL using Yosys, OpenROAD and
 
 [First run](#quick-start) · [GCD experiment](DOC/gcd.md) · [OpenROAD stage map](DOC/openroad_3d_cooptimization_strategy.md#stage-map) · [View a checkpoint](test/README.md#inspect-a-checkpoint-in-the-gui) · [Add a stage](DOC/openroad_developer_guide.md)
 
+**For coding agents** · [Run and verify a design](DOC/agent_usage.md) · [Develop and test changes](DOC/agent_development.md)
+
 ## Quick start
 
 Use the matching research tools from [TaiWei](https://github.com/CODA-Team/TaiWei). Run the commands below from **TaiWei-Pin-3D** on Linux. The default installation lives under `../ORFS-Research/tools/install`. Export `ORFS_DIR` or the individual executable paths before sourcing [env.sh](env.sh) if the tools are elsewhere.
