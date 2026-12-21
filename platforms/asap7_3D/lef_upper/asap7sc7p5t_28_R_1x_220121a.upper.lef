@@ -6650,14 +6650,14 @@ MACRO ASYNC_DFFHx1_ASAP7_75t_R_upper
     DIRECTION INPUT ;
     USE SIGNAL ;
     PORT
-      LAYER M2 ;
+      LAYER M2_m ;
         RECT 0.632 0.108 1.067 0.126 ;
       LAYER M1_m ;
         RECT 1.044 0.103 1.062 0.168 ;
         RECT 0.612 0.18 0.668 0.198 ;
         RECT 0.612 0.108 0.662 0.126 ;
         RECT 0.612 0.108 0.63 0.198 ;
-      LAYER V1 ;
+      LAYER V1_m ;
         RECT 0.637 0.108 0.655 0.126 ;
         RECT 1.044 0.108 1.062 0.126 ;
     END
@@ -6666,12 +6666,12 @@ MACRO ASYNC_DFFHx1_ASAP7_75t_R_upper
     DIRECTION INPUT ;
     USE SIGNAL ;
     PORT
-      LAYER M2 ;
+      LAYER M2_m ;
         RECT 0.783 0.072 1.067 0.09 ;
       LAYER M1_m ;
         RECT 0.774 0.072 0.811 0.09 ;
         RECT 0.774 0.072 0.792 0.173 ;
-      LAYER V1 ;
+      LAYER V1_m ;
         RECT 0.788 0.072 0.806 0.09 ;
     END
   END SET
@@ -6707,14 +6707,14 @@ MACRO ASYNC_DFFHx1_ASAP7_75t_R_upper
       RECT 0.369 0.054 0.387 0.101 ;
       RECT 0.342 0.12 0.36 0.167 ;
       RECT 0.142 0.106 0.16 0.167 ;
-    LAYER M2 ;
+    LAYER M2_m ;
       RECT 0.913 0.144 1.337 0.162 ;
       RECT 0.783 0.036 1.198 0.054 ;
       RECT 0.741 0.216 1.008 0.234 ;
       RECT 0.175 0.18 0.926 0.198 ;
       RECT 0.019 0.144 0.852 0.162 ;
       RECT 0.364 0.072 0.752 0.09 ;
-    LAYER V1 ;
+    LAYER V1_m ;
       RECT 1.314 0.144 1.332 0.162 ;
       RECT 1.175 0.036 1.193 0.054 ;
       RECT 1.098 0.144 1.116 0.162 ;
