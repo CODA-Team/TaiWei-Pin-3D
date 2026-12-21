@@ -13,7 +13,7 @@ proc log_cmd { cmd args } {
   return $result
 }
 
-proc repair_timing_helper { args } {
+proc repair_timing_args {args} {
   set additional_args {}
   append_env_var additional_args SETUP_SLACK_MARGIN -setup_margin 1
   append_env_var additional_args HOLD_SLACK_MARGIN -hold_margin 1
@@ -28,7 +28,11 @@ proc repair_timing_helper { args } {
   append_env_var additional_args MATCH_CELL_FOOTPRINT -match_cell_footprint 0
   lappend additional_args {*}$args -verbose
 
-  log_cmd repair_timing {*}$additional_args
+  return $additional_args
+}
+
+proc repair_timing_helper {args} {
+  log_cmd repair_timing {*}[repair_timing_args {*}$args]
 }
 
 proc repair_design_args {} {
@@ -144,6 +148,27 @@ proc get_env_args {env_var} {
     error "$env_var must be a Tcl list of command arguments"
   }
   return $extra_args
+}
+
+# Optional displacement in microns, then the shared fallback, then DPL's
+# native default. Return options so each stage can show its native command.
+proc pin3d_detailed_placement_args {{limits {}}} {
+  set args {}
+  if {$limits eq "" && [info exists ::env(PIN3D_DPL_MAX_DISPLACEMENT)]} {
+    set limits $::env(PIN3D_DPL_MAX_DISPLACEMENT)
+  }
+  if {$limits ne ""} {
+    if {[llength $limits] != 2} {
+      error "PIN3D_DPL_MAX_DISPLACEMENT requires two distances in microns: {x y}"
+    }
+    foreach limit $limits {
+      if {![string is integer -strict $limit] || $limit <= 0} {
+        error "PIN3D_DPL_MAX_DISPLACEMENT distances must be positive integers in microns"
+      }
+    }
+    set args [list -max_displacement $limits]
+  }
+  return $args
 }
 
 # One switch owns -resistance_aware, including runs that replace GLOBAL_ROUTE_ARGS.

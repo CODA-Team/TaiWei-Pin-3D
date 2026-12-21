@@ -23,7 +23,7 @@ proc run_case {scenario args} {
       set env(REPORTS_DIR) $scratch
       set env(RESULTS_DIR) $scratch
       set env(OPENROAD_SCRIPTS_DIR) $root/scripts_openroad
-      foreach f {load util design_opt_options stage_record} { source $env(OPENROAD_SCRIPTS_DIR)/$f.tcl }
+      foreach f {load util design_opt_options stage_record tier_local_tree} { source $env(OPENROAD_SCRIPTS_DIR)/$f.tcl }
       source $root/scripts_openroad/prects_utils.tcl
       rename source load_script
       proc source {path} {}
@@ -39,7 +39,7 @@ proc run_case {scenario args} {
       namespace eval rsz {}
       foreach name {utl::set_metrics_stage pin3d_restore_placement_locks pin3d_connect_existing_stdcell_pg
                     pin3d_save_tier_image pin3d_clear_macro_halos pin3d_metrics_invalidate_cache
-                    pin3d_capture_placement_locks pin3d_detailed_placement_args} {
+                    pin3d_capture_placement_locks} {
         proc $name {args} {}
       }
       proc _pin3d_metric_report_mode {} { return [_get PIN3D_METRIC_REPORT_MODE off] }

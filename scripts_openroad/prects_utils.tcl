@@ -1,5 +1,5 @@
-# Pre-CTS measurements, driver discovery and tier-local async branches.
-# The port-tree implementation and its limits come from Pin-3D.
+# Full-stack measurements and driver selection for pre-CTS repair.
+# Netlist edits and their order are controlled by design_opt_3d.tcl.
 namespace eval ::pin3d::prects {
   proc electrical_counts {} {
     return [list [sta::max_slew_violation_count] \
@@ -63,61 +63,17 @@ namespace eval ::pin3d::prects {
     return $drivers
   }
 
-  # The port builder in 4c cannot see through an existing buffer.
-  # Give only overloaded, mixed internal nets a local async branch.
-  # Finish a started branch on the other tier even if its shared
-  # driver is now below the limit. Recheck the driver, net and loads.
-  proc async_trees {tier drivers locks pending_var} {
-    upvar 1 $pending_var pending
+  # A previously overloaded driver may be below its limit after upper
+  # repair. Re-resolve the saved names before finishing its bottom branch.
+  proc async_drivers {counts pending} {
+    set drivers [overloaded_drivers $counts]
     dict for {name pin} $pending {
       set driver [signal_driver $pin]
       if {$driver ne "" && [[$driver getNet] getName] eq $name} {
         dict set drivers $name $driver
       }
     }
-    set pending {}
-    if {![dict size $drivers]} { return 0 }
-    set block [ord::get_db_block]
-    set clocks [_clock_net_name_set]
-    set mixed {}
-    dict for {name driver} $drivers {
-      set net [$driver getNet]
-      if {[$net getBTermCount] || $name in $clocks
-          || [dict exists $locks instances [[$driver getInst] getName]]
-          || [_net_optimization_class $net] ne "mixed"} { continue }
-      dict set mixed $name $net
-    }
-    if {![dict size $mixed]} { return 0 }
-
-    set groups {}
-    foreach pin [all_registers -async_pins] {
-      set it [sta::sta_to_db_pin $pin]
-      if {$it in {"" NULL}} { continue }
-      set net [$it getNet]
-      if {$net in {"" NULL} || ![dict exists $mixed [$net getName]]} { continue }
-      set inst [$it getInst]
-      if {[$inst isDoNotTouch] || [$inst getPlacementStatus] in {FIRM LOCKED COVER}
-          || [_or_inst_tier $inst] ne $tier
-          || [_pin3d_safe_iotype_from_mterm [$it getMTerm]] ne "INPUT"} { continue }
-      dict lappend groups [$net getName] $it
-    }
-
-    set min_loads [::pin3d_local_tree::env_positive_int PIN3D_LOCAL_TREE_MIN_FANOUT 32]
-    set fanout [::pin3d_local_tree::env_positive_int PIN3D_LOCAL_TREE_BRANCH_FACTOR 32]
-    set branch [expr {max(2, $fanout)}]
-    set added 0
-    foreach name [lsort [dict keys $groups]] {
-      set loads [dict get $groups $name]
-      if {[llength $loads] < $min_loads} { continue }
-      if {!$added} {
-        unset -nocomplain ::pin3d_local_tree::candidates($tier)
-        ::pin3d_local_tree::init_existing_names $block
-      }
-      dict set pending $name [_pin3d_iterm_full_name [dict get $drivers $name]]
-      incr added [::pin3d_local_tree::build_port_tree $block [dict get $mixed $name] \
-        $loads $tier "$name:async_branch" $branch stdout]
-    }
-    return $added
+    return $drivers
   }
 
   # Snapshot by pin name. Setup may replace a driver or delete its net.
@@ -132,6 +88,17 @@ namespace eval ::pin3d::prects {
     return $active
   }
 
+  # Only electrical repair can act on new drivers. Avoid a full pin
+  # report in timing-only runs.
+  proc setup_snapshot {tier opt} {
+    set counts [electrical_counts]
+    set drivers {}
+    if {![dict get $opt skip_design]} {
+      set drivers [local_overloads $tier $counts]
+    }
+    return [list $counts $drivers]
+  }
+
   # A full-stack violation count cannot tell us whether setup introduced
   # a new driver on this tier. Compare stable pin names across that edit.
   proc has_new_overload {tier before counts} {
@@ -142,5 +109,18 @@ namespace eval ::pin3d::prects {
       }
     }
     return 0
+  }
+
+  # Downsizing needs setup headroom, clean hold and no electrical violations.
+  proc power_allowed {reserve} {
+    expr {[sta::worst_slack -max] >= $reserve
+          && [sta::worst_slack_vertex max] ni {"" NULL}
+          && [sta::worst_slack -min] >= 0 && [electrical_counts] eq {0 0 0}}
+  }
+
+  # Count an insertion even if area, worst slack and violation counts tie.
+  proc cleanup_changed {previous counts} {
+    expr {[rsz::repair_design_buffer_count] != 0 || [timing_state] ne $previous
+          || [electrical_counts] ne $counts}
   }
 }

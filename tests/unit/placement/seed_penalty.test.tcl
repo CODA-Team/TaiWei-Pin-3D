@@ -1,7 +1,6 @@
 # Run with tclsh. No OpenROAD database or PDK is required.
 set root [file normalize [file join [file dirname [info script]] .. .. ..]]
 source $root/scripts_openroad/seed_penalty.tcl
-source $root/scripts_openroad/relative_gp.tcl
 proc check {x} {if {![uplevel 1 [list expr $x]]} {error "failed $x"}}
 set last 0
 for {set i 0} {$i<=1000} {incr i} {
@@ -32,23 +31,3 @@ check {[::relative_gp::growth_limit 0.05 0] == 1.05}
 check {[::relative_gp::growth_limit 0.15 0.2] < [::relative_gp::growth_limit 0.15 0.9]}
 check {[::relative_gp::penalty_from_excess 0.5 0.1] < [::relative_gp::penalty_from_excess 0.5 0.3]}
 puts "PASS: capacity, clipped halo, phi limit"
-
-proc block {method} {return {locked free}}
-proc net {id method args} {
-  if {$method eq "isDoNotTouch"} {return $::locks($id)}
-  if {$method ne "setDoNotTouch"} {error "unexpected net method"}
-  if {$id eq "locked"} {error "caller lock must remain untouched"}
-  set ::locks($id) [lindex $args 0]
-}
-foreach id {locked free} {interp alias {} $id {} net $id}
-array set locks {locked 1 free 0}
-proc fake_gpl {fail} {
-  check {$::locks(locked) && $::locks(free)}
-  if {$fail} {error "test failure"}
-  return ok
-}
-check {[::relative_gp::with_timing_net_locks block {fake_gpl 0}] eq "ok"}
-check {$locks(locked) && !$locks(free)}
-check {[catch {::relative_gp::with_timing_net_locks block {fake_gpl 1}} msg] && $msg eq "test failure"}
-check {$locks(locked) && !$locks(free)}
-puts "PASS: net lock restoration on success and error"

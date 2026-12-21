@@ -1,26 +1,5 @@
-# Placement options and scoped tier-local DPL for the OpenROAD stages.
+# Run tier-local DPL. Shared displacement arguments live in util.tcl.
 source $::env(OPENROAD_SCRIPTS_DIR)/tier_view.tcl
-
-# Optional displacement in microns, then the shared fallback, then DPL's
-# native default. Return options so each stage can show its native command.
-proc pin3d_detailed_placement_args {{limits {}}} {
-  set args {}
-  if {$limits eq "" && [info exists ::env(PIN3D_DPL_MAX_DISPLACEMENT)]} {
-    set limits $::env(PIN3D_DPL_MAX_DISPLACEMENT)
-  }
-  if {$limits ne ""} {
-    if {[llength $limits] != 2} {
-      error "PIN3D_DPL_MAX_DISPLACEMENT requires two distances in microns: {x y}"
-    }
-    foreach limit $limits {
-      if {![string is integer -strict $limit] || $limit <= 0} {
-        error "PIN3D_DPL_MAX_DISPLACEMENT distances must be positive integers in microns"
-      }
-    }
-    set args [list -max_displacement $limits]
-  }
-  return $args
-}
 
 proc pin3d_detailed_placement {{limits {}}} {
   log_cmd detailed_placement {*}[pin3d_detailed_placement_args $limits]

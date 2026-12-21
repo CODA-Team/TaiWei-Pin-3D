@@ -1,25 +1,5 @@
 # Map movable cell centers into the 3D core without changing the selected macros.
 namespace eval ::relative_gp {
-  # Keep timing weights on the placed netlist. In this OpenROAD revision even
-  # a virtual resize would rebuild buffer trees before rolling them back.
-  # Only change net locks, never instance placement status. Preserve user locks.
-  proc with_timing_net_locks {block command} {
-    set unlocked {}
-    try {
-      foreach net [$block getNets] {
-        if {![$net isDoNotTouch]} {
-          lappend unlocked $net
-          $net setDoNotTouch 1
-        }
-      }
-      uplevel 1 $command
-    } finally {
-      foreach net $unlocked {
-        $net setDoNotTouch 0
-      }
-    }
-  }
-
   proc rect {box} {
     return [list [$box xMin] [$box yMin] [$box xMax] [$box yMax]]
   }

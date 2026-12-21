@@ -1,6 +1,28 @@
 # tier_masks.tcl
 # Apply net and instance optimization masks without rebuilding rows.
 
+# Keep timing weights on the placed netlist. In this OpenROAD revision even
+# a virtual resize would rebuild buffer trees before rolling them back.
+# Only change net locks, never instance placement status. Preserve user locks.
+proc pin3d_with_gp_net_locks {timing_driven body} {
+  if {!$timing_driven} { return [uplevel 1 $body] }
+
+  set locked_here {}
+  try {
+    foreach net [[ord::get_db_block] getNets] {
+      if {![$net isDoNotTouch]} {
+        lappend locked_here $net
+        $net setDoNotTouch 1
+      }
+    }
+    uplevel 1 $body
+  } finally {
+    foreach net $locked_here {
+      $net setDoNotTouch 0
+    }
+  }
+}
+
 proc _net_class_is_unlocked {allow_net klass} {
   switch -- $allow_net {
     all {

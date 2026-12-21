@@ -223,12 +223,24 @@ supplies the macros, rows, connectivity and constraints.
   and initialization are stage-owned. Remove obsolete `INITIAL_PLACE_ARGS`
   from local configurations.
 
+Use `ord-show-config` to see the [GP settings](../scripts_openroad/gp_options.tcl)
+and their sources before loading a design. To check what actually ran, find
+the `global_placement` command under each tier heading in the GP log.
+`pin3d_global_placement_pass` builds that command after the row rebuild,
+when the active tier's density, penalty and growth cap are known.
+
 `ord-check-placement` validates both option sets without any design files.
 `ord-check-global-place` also resolves the seed before invalidating an
 existing GP checkpoint. A standalone `ord-design-opt` needs only the
 legalized checkpoint.
 
 ### Pre-CTS DesignOpt
+
+The [main Tcl](../scripts_openroad/design_opt_3d.tcl) reads `3_legalize`,
+optimizes upper then bottom in one database and writes `3_place` for CTS.
+Section 5 shows the commands in execution order. The [measurement helpers](../scripts_openroad/prects_utils.tcl)
+track overloaded drivers across setup repair. The [tree builder](../scripts_openroad/tier_local_tree.tcl)
+handles input ports and internal async branches separately.
 
 The [option resolver](../scripts_openroad/design_opt_options.tcl) runs before
 the launcher clears a variant, including partition imports. Direct Make

@@ -22,6 +22,14 @@ namespace eval ::relative_gp {
       error "INITIAL_PLACE_ARGS does not apply to 2D relative initialization"
     }
 
+    set stage [dict create timing $timing penalty $penalty iterations $iterations \
+      padding $padding partition_input [_get ORD_PARTITION_INPUT 2_3_physical_synth]]
+    return [dict merge $stage [native_options [get_env_args GLOBAL_PLACE_ARGS]]]
+  }
+
+  # Share the grid and growth cap with the density estimator. Keep all other
+  # GPL arguments as Tcl list elements, including list-valued options.
+  proc native_options {extra} {
     # Reject native overrides (including prefixes) that change the seed,
     # the die's density or the virtual-only timing policy.
     set reserved {-density -pad_left -pad_right -timing_driven -disable_timing_driven
@@ -29,11 +37,9 @@ namespace eval ::relative_gp {
       -initial_place_max_iter -force_center_initial_place -skip_nesterov_place
       -incremental -routability_driven -disable_routability_driven -skip_io}
     set args {}
-    # The grid and growth cap are consumed by both the estimator and GPL.
     # Normalize abbreviated keys and use the last value, as OpenSTA does.
     set bins ""
     set phi ""
-    set extra [get_env_args GLOBAL_PLACE_ARGS]
     for {set i 0} {$i < [llength $extra]} {incr i} {
       set arg [lindex $extra $i]
       if {![string match -* $arg] || [string is double -strict $arg]} {
@@ -60,9 +66,7 @@ namespace eval ::relative_gp {
       }
     }
     if {$bins ne ""} { lappend args -bin_grid_count $bins }
-    return [dict create timing $timing penalty $penalty iterations $iterations \
-      padding $padding bins $bins max_phi $phi extra_args $args \
-      partition_input [_get ORD_PARTITION_INPUT 2_3_physical_synth]]
+    return [dict create bins $bins max_phi $phi extra_args $args]
   }
 
   # Resolve the same input during preflight and execution. Do not mask a

@@ -1,15 +1,11 @@
 # ============================================================
-# design_opt_3d.tcl
-# Improve placement, repair DRV/setup and re-legalize each die before CTS.
-# Input:  3_legalize.odb (native) or 3_legalize.def (exchange), plus 3_legalize.sdc.
-# Output: 3_place.odb, 3_place.def, 3_place.v, 3_place.sdc.
-# Upper then bottom. Keep input buffers by default. Repair electrical limits
-# once, meet setup if needed, and allow at most one cleanup before DPL.
-# DESIGN_OPT_IMPROVE_ARGS, REPAIR_DESIGN_ARGS and
-# DESIGN_OPT_DPL_ARGS append options to their respective commands.
-# SKIP_DESIGN_OPT_REPAIR=1 skips buffer cleanup, electrical repair, pre-CTS
-# timing repair and tie repair on both dies. PIN3D_LOCAL_TREE_ENABLE
-# independently controls local buffer trees.
+# design_opt_3d.tcl (ord-design-opt)
+# Input:  3_legalize.odb (native) or .def (exchange), plus 3_legalize.sdc.
+# Output: 3_place.{odb,def,v,sdc} for CTS.
+# Improve and repair upper, then bottom. Measure timing on the full stack.
+# Each tier gets at most one electrical cleanup and one final legalization.
+# SKIP_DESIGN_OPT_REPAIR disables RSZ and tie repair. High-fanout input
+# trees have independent switches. Internal async trees require DRV repair.
 # ============================================================
 
 # 1. Load utilities
@@ -17,56 +13,12 @@ source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/design_opt_options.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
-source $::env(OPENROAD_SCRIPTS_DIR)/detailed_placement_utils.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/tier_view.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/placement_opt_utils.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/pdn_macro_utils.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/report_metrics.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/stage_image_utils.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/prects_utils.tcl
-
-# These two passes use full-stack timing. The active tier policy limits edits.
-namespace eval ::pin3d::prects {
-  proc repair_setup {tier pct} {
-    set ws [sta::worst_slack -max]
-    set target [margin $pct]
-    set needed [expr {[sta::worst_slack_vertex max] ni {"" NULL} && $ws < $target}]
-    puts "INFO(OR): design_opt tier=$tier setup_ws=$ws target=$target repair_setup=$needed"
-    if {!$needed} { return 0 }
-
-    set args {-setup}
-    if {$pct ne ""} {
-      set value [format "%.6g" $target]
-      puts [format "INFO(OR): pre-CTS setup_margin=%s (%.3g%% of min clock period)" $value $pct]
-      if {$target > 0} { lappend args -setup_margin $value }
-    }
-    repair_timing_helper {*}$args
-    log_cmd estimate_parasitics -placement
-    return 1
-  }
-
-  # Require the configured post-recovery slack reserve on the full
-  # stack and stop as soon as an electrical or timing guard fails.
-  proc recover_power {tier opt} {
-    set power [dict get $opt recover_power]
-    if {$power == 0 || ![llength [all_clocks]]} { return 0 }
-    set reserve [expr {max(0.0, [margin [dict get $opt post_setup_margin_pct]])}]
-    set options [list -recover_power $power -verbose]
-    append_env_var options MATCH_CELL_FOOTPRINT -match_cell_footprint 0
-    set recovered 0
-    for {set iter 1} {$iter <= [dict get $opt recover_power_iters]} {incr iter} {
-      if {[sta::worst_slack -max] < $reserve || [sta::worst_slack_vertex max] in {"" NULL}
-          || [sta::worst_slack -min] < 0 || [electrical_counts] ne {0 0 0}} {
-        break
-      }
-      set changed [log_cmd repair_timing {*}$options]
-      puts "INFO(OR): design_opt recover_power tier=$tier iter=$iter changed=$changed"
-      if {!$changed} { break }
-      set recovered 1
-      log_cmd estimate_parasitics -placement
-    }
-    return $recovered
-  }
-}
 
 # 2. Define stage files and options
 set RESULTS_DIR [_get RESULTS_DIR]
@@ -84,15 +36,20 @@ set SDC_OUT     [file join $RESULTS_DIR 3_place.sdc]
 set opt [pin3d_design_opt_options]
 pin3d_log_design_opt_options $opt
 set padding [_get CELL_PAD_IN_SITES_DETAIL_PLACEMENT]
+set improve_args [dict get $opt improve_args]
+set repair_args [dict get $opt init_repair_args]
+set cleanup_args [dict get $opt post_repair_args]
+set margins_changed [expr {$repair_args ne $cleanup_args}]
 set run_design [expr {![dict get $opt skip_design]}]
 set run_timing [expr {![dict get $opt skip_timing]}]
-set enable_local_tree [legacy_repair_flag PIN3D_LOCAL_TREE_ENABLE 1]
-if {$enable_local_tree} { source $::env(OPENROAD_SCRIPTS_DIR)/tier_local_tree.tcl }
+set run_ties [expr {![dict get $opt skip_ties]}]
+set local_trees [legacy_repair_flag PIN3D_LOCAL_TREE_ENABLE 1]
 set tie_separation 5  ;# microns
+if {$local_trees} {
+  source $::env(OPENROAD_SCRIPTS_DIR)/tier_local_tree.tcl
+}
 
-# 3. Load the legalized checkpoint and preserve input protections.
-# Native restarts retain the database. Imported checkpoints have only a
-# connected DEF. Never substitute an older ODB from a different producer.
+# 3. Read the connected DEF when the native ODB is missing or marked stale.
 set design_in $ODB_IN
 if {![file isfile $ODB_IN] || [file exists $ODB_IN.stale]} {
   set design_in $DEF_IN
@@ -104,10 +61,47 @@ if {[_pin3d_metric_report_mode] ne "off"} {
   report_placement_metrics design_opt before
 }
 
-# 4. Optimize and re-legalize one die at a time.
-# Keep both dies in the database while the active tier placement view,
-# libraries and optimization masks are selected.
-# Only driver names may cross a tier switch. Start clean on every run.
+# 4. Setup repair and optional power recovery. Both use full-stack timing.
+# Return whether setup ran. Only a fresh measurement can show what it changed.
+proc ::pin3d::prects::repair_setup {tier pct} {
+  set target [margin $pct]
+  set ws [sta::worst_slack -max]
+  set needed [expr {[sta::worst_slack_vertex max] ni {"" NULL} && $ws < $target}]
+  puts "INFO(OR): design_opt tier=$tier setup_ws=$ws target=$target repair_setup=$needed"
+  if {!$needed} { return 0 }
+
+  # An absolute SETUP_SLACK_MARGIN is already included in repair_timing_args.
+  set args {-setup}
+  if {$pct ne "" && $target > 0} {
+    set value [format "%.6g" $target]
+    puts [format "INFO(OR): pre-CTS setup_margin=%s (%.3g%% of min clock period)" $value $pct]
+    lappend args -setup_margin $value
+  }
+  log_cmd repair_timing {*}[repair_timing_args {*}$args]
+  log_cmd estimate_parasitics -placement
+  return 1
+}
+
+# Optional downsizing stops on a failed guard or the first unchanged pass.
+proc ::pin3d::prects::recover_power {tier opt} {
+  set power [dict get $opt recover_power]
+  if {$power == 0 || ![llength [all_clocks]]} { return 0 }
+  set reserve [expr {max(0.0, [margin [dict get $opt post_setup_margin_pct]])}]
+  set args [list -recover_power $power -verbose]
+  append_env_var args MATCH_CELL_FOOTPRINT -match_cell_footprint 0
+  set changed 0
+  for {set i 1} {$i <= [dict get $opt recover_power_iters]} {incr i} {
+    if {![power_allowed $reserve]} { break }
+    set edited [log_cmd repair_timing {*}$args]
+    puts "INFO(OR): design_opt recover_power tier=$tier iter=$i changed=$edited"
+    if {!$edited} { break }
+    set changed 1
+    log_cmd estimate_parasitics -placement
+  }
+  return $changed
+}
+
+# 5. Optimize one die at a time. Only driver names survive a tier switch.
 set pending_branches {}
 foreach tier {upper bottom} {
   set tag 3_design_opt_$tier
@@ -117,91 +111,77 @@ foreach tier {upper bottom} {
     pin3d_restore_placement_locks $input_locks
     log_cmd set_placement_padding -global -left $padding -right $padding
 
-    # 4a. Improve an already legal placement BEFORE timing repair so pure-HPWL
-    # swaps cannot undo setup closure.
-    log_cmd improve_placement {*}[dict get $opt improve_args]
+    # 5a. Improve wirelength before timing repair. Keep 2D buffers by default.
+    log_cmd improve_placement {*}$improve_args
     log_cmd optimize_mirroring
-
-    # 4b. Preserve the input buffers unless removal was explicitly requested.
     if {[dict get $opt remove_buffers]} {
       log_cmd estimate_parasitics -placement
       log_cmd remove_buffers
     }
 
-    # 4c. Build high-fanout input trees on this tier, independently of electrical repair.
-    if {$enable_local_tree} {
+    # 5b. Group input loads before measuring electrical violations.
+    # PIN3D_PORT_TREE_ENABLE=0 keeps the report but inserts no port buffers.
+    if {$local_trees} {
       log_cmd pin3d_build_local_trees_for_tier $tier -report [file join $REPORTS_DIR $tag.local_tree.rpt]
       pin3d_connect_existing_stdcell_pg
     }
-
-    # 4d. Use current RC for repair decisions. Long wires can need repair
-    # even with zero DRVs. Prime the fanout checker before counting.
     if {$run_design || $run_timing} {
       log_cmd estimate_parasitics -placement
-      sta::max_fanout_min_slack
+      sta::max_fanout_min_slack  ;# Prime the fanout checker before counting.
       set entry [::pin3d::prects::electrical_counts]
     }
-    if {$run_design} {
-      if {$enable_local_tree} {
-        set added [::pin3d::prects::async_trees $tier [::pin3d::prects::overloaded_drivers $entry] \
-          $input_locks pending_branches]
-        puts "INFO(OR): async_branch tier=$tier buffers=$added"
-        if {$added} {
-          pin3d_connect_existing_stdcell_pg
-          pin3d_metrics_invalidate_cache
-          log_cmd estimate_parasitics -placement
-        }
+
+    # 5c. Internal async nets can already have buffers between the port and loads.
+    if {$run_design && $local_trees} {
+      set added [::pin3d_local_tree::build_async_trees $tier \
+        [::pin3d::prects::async_drivers $entry $pending_branches] $input_locks pending_branches]
+      puts "INFO(OR): async_branch tier=$tier buffers=$added"
+      if {$added} {
+        pin3d_connect_existing_stdcell_pg
+        pin3d_metrics_invalidate_cache
+        log_cmd estimate_parasitics -placement
       }
-      log_cmd repair_design {*}[dict get $opt init_repair_args]
+    }
+
+    # 5d. Long wires may need repair even when all electrical checks pass.
+    if {$run_design} {
+      log_cmd repair_design {*}$repair_args
       log_cmd estimate_parasitics -placement
     }
 
-    # 4e. A pre-existing violation on either die is not a reason to loop.
-    # After setup, only new active drivers, a power edit or a change in
-    # margins justify one cleanup pass.
+    # 5e. Track new overloads on this die across setup repair.
     if {$run_timing} {
-      set electrical [::pin3d::prects::electrical_counts]
-      if {$run_design} {
-        set before [::pin3d::prects::local_overloads $tier $electrical]
-      }
-      set pct [dict get $opt setup_margin_pct]
-      set ran_setup [::pin3d::prects::repair_setup $tier $pct]
-      set after $electrical
-      if {$ran_setup} { set after [::pin3d::prects::electrical_counts] }
-      set retry [expr {$run_design && $ran_setup
-        && [::pin3d::prects::has_new_overload $tier $before $after]}]
+      lassign [::pin3d::prects::setup_snapshot $tier $opt] electrical drivers_before
+      set setup_pct [dict get $opt setup_margin_pct]
+      set ran_setup [::pin3d::prects::repair_setup $tier $setup_pct]
+      set after_setup $electrical
+      if {$ran_setup} { set after_setup [::pin3d::prects::electrical_counts] }
+      set new_overload [expr {$run_design && $ran_setup
+        && [::pin3d::prects::has_new_overload $tier $drivers_before $after_setup]}]
       set recovered [::pin3d::prects::recover_power $tier $opt]
-      set cleanup [expr {$run_design && ($retry || $recovered
-        || [dict get $opt init_repair_args] ne [dict get $opt post_repair_args])}]
-      puts "INFO(OR): design_opt tier=$tier entry={$entry} electrical={$electrical} setup={$after} retry=$retry recovered=$recovered cleanup=$cleanup"
 
-      # Do not repeat setup if cleanup left every observable unchanged.
+      # 5f. Allow one electrical cleanup. Revisit setup only after an edit.
+      set cleanup [expr {$run_design && ($new_overload || $recovered || $margins_changed)}]
+      puts "INFO(OR): design_opt tier=$tier entry={$entry} electrical={$electrical} setup={$after_setup} retry=$new_overload recovered=$recovered cleanup=$cleanup"
       set recheck $recovered
       if {$cleanup} {
         set previous [::pin3d::prects::timing_state]
-        log_cmd repair_design {*}[dict get $opt post_repair_args]
+        log_cmd repair_design {*}$cleanup_args
         log_cmd estimate_parasitics -placement
-        set recheck [expr {$recovered || [rsz::repair_design_buffer_count] != 0
-          || [::pin3d::prects::timing_state] ne $previous
-          || [::pin3d::prects::electrical_counts] ne $after}]
-        if {!$recheck} {
-          puts "INFO(OR): design_opt tier=$tier stop=unchanged_after_cleanup"
-        }
+        set recheck [expr {$recovered || [::pin3d::prects::cleanup_changed $previous $after_setup]}]
       }
-      if {$recovered} { set pct [dict get $opt post_setup_margin_pct] }
-      if {$recheck} { ::pin3d::prects::repair_setup $tier $pct }
+      if {$recheck} {
+        if {$recovered} { set setup_pct [dict get $opt post_setup_margin_pct] }
+        ::pin3d::prects::repair_setup $tier $setup_pct
+      }
     }
 
-    # 4f. Replicate the active tier tie cells using the existing 5 um separation.
-    if {![dict get $opt skip_ties]} {
+    # 5g. Repair ties with this tier's library, then legalize and check once.
+    if {$run_ties} {
       foreach spec [list $::env(TIELO_CELL_AND_PORT) $::env(TIEHI_CELL_AND_PORT)] {
         log_cmd repair_tie_fanout -separation $tie_separation [pin3d_tie_lib_pin $spec]
       }
-    } else {
-      puts "INFO(OR): repair_tie_fanout disabled"
     }
-
-    # 4g. Reconnect PG, then legalize and check the resulting placement once.
     pin3d_connect_existing_stdcell_pg
     set limits [_get PIN3D_DPL_MAX_DISPLACEMENT_[string toupper $tier]]
     log_cmd detailed_placement {*}[pin3d_detailed_placement_args $limits] {*}[dict get $opt dpl_extra_args]
@@ -211,17 +191,14 @@ foreach tier {upper bottom} {
   pin3d_save_tier_image [file join $IMAGES_DIR $tag.webp] design_opt $tier
 }
 
-# 5. Restore the full stack and report after both placement checks.
+# 6. Restore input protections, report once and publish the full stack for CTS.
 pin3d_restore_placement_locks $input_locks -release_tier_locks
 report_placement_metrics design_opt after
 pin3d_clear_macro_halos
-
-# 6. Publish the CTS input. Preserve embedded OpenROAD commands in the SDC.
 log_cmd write_db $ODB_OUT
 log_cmd write_def $DEF_OUT
 log_cmd write_verilog $V_OUT
 file copy -force $SDC_IN $SDC_OUT
-
 pin3d_record_stage $design_in placement_estimate
 
 exit

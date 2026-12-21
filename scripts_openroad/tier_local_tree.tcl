@@ -1,8 +1,8 @@
 # ============================================================
 # tier_local_tree.tcl
 # DesignOpt groups high-fanout input loads on the active tier by proximity.
-# Each qualifying port gets one local root per tier. Other-tier loads stay
-# on the original net. The resizer can optimize these buffers afterwards.
+# Each qualifying port gets one local root per tier. Overloaded mixed nets
+# can also receive an async branch. Both paths keep other-tier loads intact.
 # Source placement_utils.tcl before calling the builder.
 # ============================================================
 
@@ -328,4 +328,53 @@ proc pin3d_build_local_trees_for_tier {tier args} {
   pin3d_metrics_invalidate_cache
   puts "INFO(OR): PIN3D local trees tier=$tier trees=$tree_count buffers=$buffer_count report=$opt(-report)"
   return [dict create trees $tree_count buffers $buffer_count report $opt(-report)]
+}
+
+# Handle async loads on overloaded internal nets that span both dies.
+# Keep driver names, never OpenDB handles, across the tier switch.
+proc ::pin3d_local_tree::build_async_trees {tier drivers locks pending_var} {
+  upvar 1 $pending_var pending
+  set pending {}
+  if {![dict size $drivers]} { return 0 }
+  set block [ord::get_db_block]
+  set clocks [_clock_net_name_set]
+  set mixed {}
+  dict for {name driver} $drivers {
+    set net [$driver getNet]
+    if {[$net getBTermCount] || $name in $clocks
+        || [dict exists $locks instances [[$driver getInst] getName]]
+        || [_net_optimization_class $net] ne "mixed"} { continue }
+    dict set mixed $name $net
+  }
+  if {![dict size $mixed]} { return 0 }
+
+  set groups {}
+  foreach pin [all_registers -async_pins] {
+    set it [sta::sta_to_db_pin $pin]
+    if {$it in {"" NULL}} { continue }
+    set net [$it getNet]
+    if {$net in {"" NULL} || ![dict exists $mixed [$net getName]]} { continue }
+    set inst [$it getInst]
+    if {[$inst isDoNotTouch] || [$inst getPlacementStatus] in {FIRM LOCKED COVER}
+        || [_or_inst_tier $inst] ne $tier
+        || [_pin3d_safe_iotype_from_mterm [$it getMTerm]] ne "INPUT"} { continue }
+    dict lappend groups [$net getName] $it
+  }
+
+  set min_loads [::pin3d_local_tree::env_positive_int PIN3D_LOCAL_TREE_MIN_FANOUT 32]
+  set fanout [::pin3d_local_tree::env_positive_int PIN3D_LOCAL_TREE_BRANCH_FACTOR 32]
+  set branch [expr {max(2, $fanout)}]
+  set added 0
+  foreach name [lsort [dict keys $groups]] {
+    set loads [dict get $groups $name]
+    if {[llength $loads] < $min_loads} { continue }
+    if {!$added} {
+      unset -nocomplain ::pin3d_local_tree::candidates($tier)
+      ::pin3d_local_tree::init_existing_names $block
+    }
+    dict set pending $name [_pin3d_iterm_full_name [dict get $drivers $name]]
+    incr added [::pin3d_local_tree::build_port_tree $block [dict get $mixed $name] \
+      $loads $tier "$name:async_branch" $branch stdout]
+  }
+  return $added
 }
