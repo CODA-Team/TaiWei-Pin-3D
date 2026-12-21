@@ -132,6 +132,16 @@ namespace eval ::relative_gp {
       set name [$inst getName]
       if {$tier ni {upper bottom}} { error "Unknown tier for $name" }
       set old [$source findInst $name]
+      # A flat Verilog identifier may escape every hierarchy separator
+      # when re-linked. The 2D DEF/ODB can still use the literal slashes.
+      # Prefer an exact match. Only reverse a one-to-one spelling change.
+      if {$old eq "NULL" && [string first {\/} $name] >= 0} {
+        set literal [string map [list {\/} /] $name]
+        if {[string map [list / {\/}] $literal] eq $name
+            && [$target findInst $literal] eq "NULL"} {
+          set old [$source findInst $literal]
+        }
+      }
       if {$old in {NULL ""} || [$old getPlacementStatus] in {NONE UNPLACED}} {
         error "Missing placed 2D source for $name; check ORD_PARTITION_INPUT"
       }

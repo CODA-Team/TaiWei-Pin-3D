@@ -63,4 +63,38 @@ check {[lindex $calls 1] eq {top setPlacementStatus PLACED}}
 check {[lindex $calls 3] eq {bot setPlacementStatus PLACED}}
 dict set objects(src) findInst NULL
 check {[catch {::relative_gp::map_cells src tgt} msg] && [string match {Missing placed*} $msg]}
+# The same flat path can be escaped during DEF -> Verilog -> DEF handoff.
+# Preserve exact matches and reject aliases or missing/unplaced sources.
+proc lookup {id method args} {
+  if {$method ne "findInst"} { return [obj $id $method {*}$args] }
+  set name [lindex $args 0]
+  if {[dict exists $::names($id) $name]} { return [dict get $::names($id) $name] }
+  return NULL
+}
+interp alias {} src {} lookup src
+interp alias {} tgt {} lookup tgt
+dict set objects(tgt) getInsts {bot}
+set escaped {cpu\/u[1]\/q}
+set literal {cpu/u[1]/q}
+dict set objects(bot) getName $escaped
+set names(src) [dict create $literal old]
+set names(tgt) [dict create $escaped bot]
+set calls {}
+::relative_gp::map_cells src tgt
+check {[lindex $calls 0] eq {bot setLocation 99 129}}
+dict set names(tgt) $literal top
+check {[catch {::relative_gp::map_cells src tgt} msg] && [string match {Missing placed*} $msg]}
+dict set names(src) $escaped old
+check {![catch {::relative_gp::map_cells src tgt}]}
+dict unset names(tgt) $literal
+# An unplaced exact match must not borrow a different instance's location.
+mock unplaced getPlacementStatus UNPLACED
+dict set names(src) $escaped unplaced
+check {[catch {::relative_gp::map_cells src tgt} msg] && [string match {Missing placed*} $msg]}
+dict unset names(src) $escaped
+dict set objects(old) getPlacementStatus UNPLACED
+check {[catch {::relative_gp::map_cells src tgt} msg] && [string match {Missing placed*} $msg]}
+dict set objects(old) getPlacementStatus PLACED
+dict set objects(bot) getName {cpu/u[1]\/q}
+check {[catch {::relative_gp::map_cells src tgt} msg] && [string match {Missing placed*} $msg]}
 puts "PASS: $total checks"
