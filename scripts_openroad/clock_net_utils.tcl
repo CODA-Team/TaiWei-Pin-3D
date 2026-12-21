@@ -1,5 +1,5 @@
 # clock_net_utils.tcl
-# Select the clock owner and identify clock nets for tier masks and reports.
+# Select the clock owner and identify clock nets for placement, masks and reports.
 
 proc or_cts_owner_tier {} {
   set cts_layer "bottom"
@@ -19,69 +19,49 @@ proc or_cts_fix_tier {} {
   return "upper"
 }
 
-# An input clock can still have USE SIGNAL in the DEF. Follow the SDC
-# source port to the actual OpenDB net, even when their names differ.
+# Resolve each SDC source on the current block. A port can drive a net
+# with a different name and a generated clock can start on an instance pin.
+# The port-tree pass checks IDs directly. Masks and reports expand the names.
 proc _sdc_clock_source_nets {} {
-  set clocks {}
+  set sources {}
   foreach clock [all_clocks] {
     foreach pin [$clock sources] {
-      if {![$pin is_top_level_port]} { continue }
-      set port [sta::sta_to_db_port [$pin port]]
-      set net [$port getNet]
-      if {$net ne "NULL"} { dict set clocks [$net getId] 1 }
+      if {[$pin is_top_level_port]} {
+        set term [sta::sta_to_db_port [$pin port]]
+      } else {
+        set term [sta::sta_to_db_pin $pin]
+      }
+      if {$term in {"" NULL}} { continue }
+      set net [$term getNet]
+      if {$net ni {"" NULL}} {
+        dict set sources [$net getId] [$net getName]
+      }
     }
   }
-  return $clocks
+  return $sources
 }
 
+# Keep optional port hints for masks and reports that run with partial SDC.
 proc _clock_port_name_candidates {{sdc_path ""}} {
-  array set seen {}
-  set out {}
-
-  foreach var_name {::clk_port_name clk_port_name} {
-    if {[uplevel #0 [list info exists $var_name]]} {
-      set port_name [uplevel #0 [list set $var_name]]
-      if {$port_name ne "" && $port_name ne "NULL" && ![info exists seen($port_name)]} {
-        set seen($port_name) 1
-        lappend out $port_name
-      }
-    }
+  set names {}
+  if {[info exists ::clk_port_name]} { lappend names $::clk_port_name }
+  foreach key {CLOCK_PORT CLK_PORT_NAME CLK_PORT} {
+    if {[info exists ::env($key)]} { lappend names {*}$::env($key) }
   }
-
-  foreach env_name {CLOCK_PORT CLK_PORT_NAME CLK_PORT} {
-    if {[info exists ::env($env_name)] && $::env($env_name) ne ""} {
-      foreach port_name $::env($env_name) {
-        if {$port_name ne "" && $port_name ne "NULL" && ![info exists seen($port_name)]} {
-          set seen($port_name) 1
-          lappend out $port_name
-        }
-      }
-    }
-  }
-
   if {$sdc_path ne "" && [file exists $sdc_path]} {
     set fp [open $sdc_path r]
-    while {[gets $fp line] >= 0} {
-      if {[regexp {^\s*set\s+clk_port_name\s+([^\s#;]+)} $line -> port_name]} {
-        if {$port_name ne "" && $port_name ne "NULL" && ![info exists seen($port_name)]} {
-          set seen($port_name) 1
-          lappend out $port_name
+    try {
+      while {[gets $fp line] >= 0} {
+        if {[regexp {^\s*set\s+clk_port_name\s+([^\s#;]+)} $line -> name]
+            || [regexp {create_clock.*\[get_ports\s+([^\]\s]+)\]} $line -> name]} {
+          if {[string index $name 0] ne "$"} { lappend names $name }
         }
       }
-      if {[regexp {create_clock.*\[get_ports\s+([^\]\s]+)\]} $line -> port_name]} {
-        if {[string index $port_name 0] eq "$"} {
-          continue
-        }
-        if {$port_name ne "" && $port_name ne "NULL" && ![info exists seen($port_name)]} {
-          set seen($port_name) 1
-          lappend out $port_name
-        }
-      }
+    } finally {
+      close $fp
     }
-    close $fp
   }
-
-  return $out
+  return [lsort -unique $names]
 }
 
 proc _collect_db_clock_net_names {} {
@@ -244,58 +224,22 @@ proc _clock_net_name_set {{sdc_path ""}} {
     return $::pin3d_clock_net_name_cache($cache_key)
   }
 
-  array set clock_names {}
-  foreach net_name [_collect_db_clock_net_names] {
-    set clock_names($net_name) 1
-  }
-  foreach port_name [_clock_port_name_candidates $sdc_path] {
-    set nets {}
-    if {![catch {set nets [get_nets -quiet $port_name]}] && [llength $nets] > 0} {
-      # prefer direct net lookup because some OpenROAD builds reject Port objects
-    } elseif {![catch {set port_obj [get_ports $port_name]}] && [llength $port_obj] > 0} {
-      catch {set nets [get_nets -quiet -of_objects $port_obj]}
-    }
-    if {[llength $nets] == 0} {
-      continue
-    }
-    foreach net_obj $nets {
-      if {[catch {set net_name [get_name $net_obj]}] || $net_name eq "" || $net_name eq "NULL"} {
-        continue
-      }
-      set clock_names($net_name) 1
+  # A DEF can mark some clocks as CLOCK and leave others as SIGNAL.
+  set seeds [concat [_collect_db_clock_net_names] [dict values [_sdc_clock_source_nets]]]
+  set block [ord::get_db_block]
+  foreach name [_clock_port_name_candidates $sdc_path] {
+    if {$name in {"" NULL}} { continue }
+    set port [$block findBTerm $name]
+    if {$port ni {"" NULL}} {
+      set net [$port getNet]
+      if {$net ni {"" NULL}} { lappend seeds [$net getName] }
+    } else {
+      # Older configurations also supply net names or patterns.
+      foreach net [get_nets -quiet $name] { lappend seeds [get_name $net] }
     }
   }
 
-  if {[array size clock_names] == 0} {
-    foreach clock [all_clocks] {
-      if {$clock eq "" || $clock eq "NULL"} {
-        continue
-      }
-      if {[catch {set sources [get_property $clock sources]}] || [llength $sources] == 0} {
-        continue
-      }
-      set clean_sources {}
-      foreach src $sources {
-        if {$src eq "" || $src eq "NULL"} {
-          continue
-        }
-        lappend clean_sources $src
-      }
-      if {[llength $clean_sources] == 0} {
-        continue
-      }
-      if {[catch {set nets [get_nets -quiet -of_objects $clean_sources]}]} {
-        continue
-      }
-      foreach net_obj $nets {
-        if {[catch {set net_name [get_name $net_obj]}] || $net_name eq ""} {
-          continue
-        }
-        set clock_names($net_name) 1
-      }
-    }
-  }
-  set clock_net_names [_expand_clock_nets_via_propagation_graph [array names clock_names]]
+  set clock_net_names [_expand_clock_nets_via_propagation_graph $seeds]
   set ::pin3d_clock_net_name_cache($cache_key) $clock_net_names
   return $clock_net_names
 }

@@ -17,7 +17,7 @@ puts $f {VERSION 5.8 ;
 DESIGN port_tree ;
 UNITS DISTANCE MICRONS 2000 ;
 DIEAREA ( 0 0 ) ( 304000 28000 ) ;
-COMPONENTS 64 ;}
+COMPONENTS 65 ;}
 set clocks {}
 set data {}
 for {set i 0} {$i < 64} {incr i} {
@@ -26,18 +26,30 @@ for {set i 0} {$i < 64} {incr i} {
   append clocks " ( ff$i CK )"
   append data " ( ff$i D )"
 }
+puts $f "- repeater BUF_X1_upper + PLACED ( 0 5600 ) N ;"
 puts $f {END COMPONENTS
 PINS 2 ;
 - clk_i + NET core_clock + DIRECTION INPUT + USE SIGNAL ;
 - data_i + NET data_i + DIRECTION INPUT + USE SIGNAL ;
 END PINS
-NETS 2 ;}
+NETS 5 ;}
 puts $f "- core_clock ( PIN clk_i )$clocks + USE SIGNAL ;"
 puts $f "- data_i ( PIN data_i )$data + USE SIGNAL ;"
+puts $f "- divided ( ff0 Q ) ( repeater A ) + USE SIGNAL ;"
+puts $f "- leaf ( repeater Z ) + USE SIGNAL ;"
+puts $f "- scan_clk ( ff1 Q ) + USE CLOCK ;"
 puts $f "END NETS\nEND DESIGN"
 close $f
 read_def port_tree.def
 create_clock -period 1 [get_ports clk_i]
+create_generated_clock -name div2 -source [get_ports clk_i] -divide_by 2 [get_pins ff0/Q]
+
+# Port trees need only SDC roots. Masks also need DEF clocks and propagated nets.
+unset -nocomplain ::env(CLOCK_PORT) ::env(CLK_PORT_NAME) ::env(CLK_PORT)
+set roots [lsort [dict values [_sdc_clock_source_nets]]]
+if {$roots ne {core_clock divided}} { error "Unexpected SDC sources: $roots" }
+set clocks [lsort [_clock_net_name_set]]
+if {$clocks ne {core_clock divided leaf scan_clk}} { error "Unexpected clock nets: $clocks" }
 
 set block [ord::get_db_block]
 set data_net [$block findNet data_i]
