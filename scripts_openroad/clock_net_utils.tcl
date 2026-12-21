@@ -19,6 +19,21 @@ proc or_cts_fix_tier {} {
   return "upper"
 }
 
+# An input clock can still have USE SIGNAL in the DEF. Follow the SDC
+# source port to the actual OpenDB net, even when their names differ.
+proc _sdc_clock_source_nets {} {
+  set clocks {}
+  foreach clock [all_clocks] {
+    foreach pin [$clock sources] {
+      if {![$pin is_top_level_port]} { continue }
+      set port [sta::sta_to_db_port [$pin port]]
+      set net [$port getNet]
+      if {$net ne "NULL"} { dict set clocks [$net getId] 1 }
+    }
+  }
+  return $clocks
+}
+
 proc _clock_port_name_candidates {{sdc_path ""}} {
   array set seen {}
   set out {}

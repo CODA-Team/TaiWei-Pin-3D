@@ -146,21 +146,6 @@ proc ::pin3d_local_tree::spatial_groups {records max_group_size} {
   return $groups
 }
 
-# An input clock can still have USE SIGNAL in the DEF. Follow the SDC
-# source port to the actual OpenDB net, even when their names differ.
-proc ::pin3d_local_tree::clock_port_nets {} {
-  set clocks {}
-  foreach clock [all_clocks] {
-    foreach pin [$clock sources] {
-      if {![$pin is_top_level_port]} { continue }
-      set port [sta::sta_to_db_port [$pin port]]
-      set net [$port getNet]
-      if {$net ne "NULL"} { dict set clocks [$net getId] 1 }
-    }
-  }
-  return $clocks
-}
-
 proc ::pin3d_local_tree::port_loads {net tier} {
   set loads {}
   foreach iterm [$net getITerms] {
@@ -312,7 +297,7 @@ proc pin3d_build_local_trees_for_tier {tier args} {
     # Rebuild name and master lookups for this tier and the current database.
     unset -nocomplain ::pin3d_local_tree::candidates($tier)
     ::pin3d_local_tree::init_existing_names $block
-    set clocks [::pin3d_local_tree::clock_port_nets]
+    set clocks [_sdc_clock_source_nets]
     array set seen {}
     foreach bterm [$block getBTerms] {
       set net [$bterm getNet]
