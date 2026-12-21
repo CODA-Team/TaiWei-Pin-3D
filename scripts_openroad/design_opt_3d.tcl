@@ -43,9 +43,8 @@ set margins_changed [expr {$repair_args ne $cleanup_args}]
 set run_design [expr {![dict get $opt skip_design]}]
 set run_timing [expr {![dict get $opt skip_timing]}]
 set run_ties [expr {![dict get $opt skip_ties]}]
-set local_trees [legacy_repair_flag PIN3D_LOCAL_TREE_ENABLE 1]
 set tie_separation 5  ;# microns
-if {$local_trees} {
+if {[dict get $opt local_trees]} {
   source $::env(OPENROAD_SCRIPTS_DIR)/tier_local_tree.tcl
 }
 
@@ -106,6 +105,7 @@ set pending_branches {}
 foreach tier {upper bottom} {
   set tag 3_design_opt_$tier
   set allow_net [pin3d_resolve_allow_net $tier]
+  set dpl_args [dict get $opt dpl_args $tier]
   pin3d_with_tier_view $tier {
     log_cmd apply_tier_policy $tier -fixlib 1 -allow_net $allow_net -rebuild_rows 1
     pin3d_restore_placement_locks $input_locks
@@ -121,7 +121,7 @@ foreach tier {upper bottom} {
 
     # 5b. Group input loads before measuring electrical violations.
     # PIN3D_PORT_TREE_ENABLE=0 keeps the report but inserts no port buffers.
-    if {$local_trees} {
+    if {[dict get $opt local_trees]} {
       log_cmd pin3d_build_local_trees_for_tier $tier -report [file join $REPORTS_DIR $tag.local_tree.rpt]
       pin3d_connect_existing_stdcell_pg
     }
@@ -132,7 +132,7 @@ foreach tier {upper bottom} {
     }
 
     # 5c. Internal async nets can already have buffers between the port and loads.
-    if {$run_design && $local_trees} {
+    if {[dict get $opt async_trees]} {
       set added [::pin3d_local_tree::build_async_trees $tier \
         [::pin3d::prects::async_drivers $entry $pending_branches] $input_locks pending_branches]
       puts "INFO(OR): async_branch tier=$tier buffers=$added"
@@ -183,8 +183,7 @@ foreach tier {upper bottom} {
       }
     }
     pin3d_connect_existing_stdcell_pg
-    set limits [_get PIN3D_DPL_MAX_DISPLACEMENT_[string toupper $tier]]
-    log_cmd detailed_placement {*}[pin3d_detailed_placement_args $limits] {*}[dict get $opt dpl_extra_args]
+    log_cmd detailed_placement {*}$dpl_args
     log_cmd check_placement -verbose
   }
   pin3d_metrics_invalidate_cache

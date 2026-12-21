@@ -104,6 +104,8 @@ class LauncherTests(unittest.TestCase):
         for key, value in (("PIN3D_GP_PENALTY", "0"), ("PIN3D_GP_TIMING_DRIVEN", "maybe"),
                            ("GLOBAL_PLACE_ARGS", "-density 0.8"),
                            ("DESIGN_OPT_REMOVE_BUFFERS", "flase"),
+                           ("PIN3D_PORT_TREE_ENABLE", "flase"),
+                           ("PIN3D_DPL_MAX_DISPLACEMENT_BOTTOM", "bad"),
                            ("DESIGN_OPT_RECOVER_POWER", "abc"),
                            ("DESIGN_OPT_CAP_MARGIN", "Inf"),
                            ("REPAIR_DESIGN_ARGS", "-sl")):
@@ -725,9 +727,10 @@ if {$calls ne {all upper}} { error "mask mismatch: $calls" }
         self.run_tcl(r"""
 source $::env(SCRIPTS)/placement_utils.tcl
 source $::env(SCRIPTS)/tier_local_tree.tcl
-proc net {method} {return {lo hi power out}}
+proc net {method} {return {lo hi power out locked}}
 proc pin {name method} {
   switch -- $method {
+    isDoNotTouch {return [expr {$name eq "locked"}]}
     getInst - getMTerm {return $name}
     getMaster {return $name}
     getName {return [expr {$name eq "lo" ? "BUF_bottom" : "BUF_upper"}]}
@@ -735,7 +738,7 @@ proc pin {name method} {
     getIoType {return [expr {$name eq "out" ? "OUTPUT" : "INPUT"}]}
   }
 }
-foreach name {lo hi power out} {interp alias {} $name {} pin $name}
+foreach name {lo hi power out locked} {interp alias {} $name {} pin $name}
 if {[::pin3d_local_tree::port_loads net upper] ne "hi"} {error "wrong upper loads"}
 if {[::pin3d_local_tree::port_loads net bottom] ne "lo"} {error "wrong bottom loads"}
 set ::env(PIN3D_LOCAL_TREE_FANOUT_PER_DRIVE) 24

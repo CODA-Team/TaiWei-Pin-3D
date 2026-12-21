@@ -8,7 +8,6 @@ if {$argv ne "" || [file tail $::env(CONFIG_FILE)] ne "config2d.mk"} {
     if {$argv ne "--check-global-place"} {
       source $::env(OPENROAD_SCRIPTS_DIR)/design_opt_options.tcl
       set design_opt [pin3d_design_opt_options]
-      legacy_repair_flag PIN3D_LOCAL_TREE_ENABLE 1
     }
     if {$argv ne "--check-design-opt"} {
       source $::env(OPENROAD_SCRIPTS_DIR)/gp_options.tcl
@@ -131,8 +130,9 @@ if {[file tail $::env(CONFIG_FILE)] eq "config2d.mk"} {
   show_design_opt $design_opt
   show_options {DesignOpt local trees} {
     PIN3D_LOCAL_TREE_ENABLE PIN3D_LOCAL_TREE_MIN_FANOUT PIN3D_LOCAL_TREE_BRANCH_FACTOR
-    PIN3D_PORT_ROOT_MIN_FANOUT PIN3D_LOCAL_TREE_FANOUT_PER_DRIVE PIN3D_PORT_TREE_ENABLE
+    PIN3D_PORT_ROOT_MIN_FANOUT PIN3D_LOCAL_TREE_FANOUT_PER_DRIVE
   }
+  show_effective_option PIN3D_PORT_TREE_ENABLE [dict get $design_opt port_trees]
   puts "\nDPL limits in microns (x y)"
   show_limit PIN3D_DPL_MAX_DISPLACEMENT
   show_limit PIN3D_DPL_MAX_DISPLACEMENT_UPPER

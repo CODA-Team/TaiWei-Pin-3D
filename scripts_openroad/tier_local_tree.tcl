@@ -146,6 +146,21 @@ proc ::pin3d_local_tree::spatial_groups {records max_group_size} {
   return $groups
 }
 
+# An input clock can still have USE SIGNAL in the DEF. Follow the SDC
+# source port to the actual OpenDB net, even when their names differ.
+proc ::pin3d_local_tree::clock_port_nets {} {
+  set clocks {}
+  foreach clock [all_clocks] {
+    foreach pin [$clock sources] {
+      if {![$pin is_top_level_port]} { continue }
+      set port [sta::sta_to_db_port [$pin port]]
+      set net [$port getNet]
+      if {$net ne "NULL"} { dict set clocks [$net getId] 1 }
+    }
+  }
+  return $clocks
+}
+
 proc ::pin3d_local_tree::port_loads {net tier} {
   set loads {}
   foreach iterm [$net getITerms] {
@@ -157,10 +172,9 @@ proc ::pin3d_local_tree::port_loads {net tier} {
       continue
     }
     set inst [$iterm getInst]
-    set inst_tier [_or_inst_tier $inst]
-    if {$inst_tier eq $tier} {
-      lappend loads $iterm
-    }
+    # Only count loads that can be reconnected on this tier.
+    if {[$inst isDoNotTouch] || [_or_inst_tier $inst] ne $tier} { continue }
+    lappend loads $iterm
   }
   return $loads
 }
@@ -294,26 +308,22 @@ proc pin3d_build_local_trees_for_tier {tier args} {
   set block [ord::get_db_block]
   set tree_count 0
   set buffer_count 0
-  if {[_pin3d_boolean_env PIN3D_PORT_TREE_ENABLE 1]} {
+  if {[legacy_repair_flag PIN3D_PORT_TREE_ENABLE 1]} {
     # Rebuild name and master lookups for this tier and the current database.
     unset -nocomplain ::pin3d_local_tree::candidates($tier)
     ::pin3d_local_tree::init_existing_names $block
+    set clocks [::pin3d_local_tree::clock_port_nets]
     array set seen {}
     foreach bterm [$block getBTerms] {
       set net [$bterm getNet]
       if {$net eq "" || $net eq "NULL"} { continue }
+      if {[$bterm getIoType] ni {INPUT INOUT}} { continue }
+      if {[$net isDoNotTouch] || [$net getSigType] in {CLOCK POWER GROUND}
+          || [dict exists $clocks [$net getId]]} { continue }
+
       set net_name [$net getName]
       if {[info exists seen($net_name)]} { continue }
       set seen($net_name) 1
-
-      set sig_type ""
-      catch {set sig_type [string toupper [$net getSigType]]}
-      if {$sig_type in {CLOCK POWER GROUND}} { continue }
-
-      set io_type ""
-      catch {set io_type [string toupper [$bterm getIoType]]}
-      if {$io_type ne "" && $io_type ni {INPUT INOUT}} { continue }
-
       set loads [::pin3d_local_tree::port_loads $net $tier]
       if {[llength $loads] < $port_min_fanout} { continue }
       set label "${net_name}:port_source"

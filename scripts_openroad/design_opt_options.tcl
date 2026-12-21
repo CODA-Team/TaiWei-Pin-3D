@@ -69,6 +69,20 @@ proc pin3d_design_opt_options {} {
   lassign [resolve_repair_switch SKIP_DESIGN_OPT_REPAIR_TIMING $skip_repair] skip_timing
   lassign [resolve_repair_switch SKIP_DESIGN_OPT_REPAIR_TIE_FANOUT $skip_repair] skip_ties
 
+  # Port trees are independent of RSZ repair. Internal async branches
+  # require both local trees and the electrical repair pass.
+  set local_trees [legacy_repair_flag PIN3D_LOCAL_TREE_ENABLE 1]
+  set port_trees [legacy_repair_flag PIN3D_PORT_TREE_ENABLE 1]
+
+  # Validate both tiers before the launcher invalidates a checkpoint.
+  set extra [get_env_args DESIGN_OPT_DPL_ARGS]
+  set dpl_args {}
+  foreach tier {upper bottom} {
+    set key PIN3D_DPL_MAX_DISPLACEMENT_[string toupper $tier]
+    set limits [pin3d_detailed_placement_args [_get $key] $key]
+    dict set dpl_args $tier [list {*}$limits {*}$extra]
+  }
+
   set remove [_get DESIGN_OPT_REMOVE_BUFFERS]
   if {$remove ni {0 1}} { error "DESIGN_OPT_REMOVE_BUFFERS must be 0 or 1, got '$remove'" }
   foreach name {DESIGN_OPT_CAP_MARGIN DESIGN_OPT_SLEW_MARGIN DESIGN_OPT_INIT_CAP_MARGIN DESIGN_OPT_INIT_SLEW_MARGIN} {
@@ -93,7 +107,9 @@ proc pin3d_design_opt_options {} {
 
   set repair [pin3d_design_opt_repair [expr {$power > 0}]]
   return [dict merge $repair [dict create \
-    improve_args [get_env_args DESIGN_OPT_IMPROVE_ARGS] dpl_extra_args [get_env_args DESIGN_OPT_DPL_ARGS] \
+    improve_args [get_env_args DESIGN_OPT_IMPROVE_ARGS] dpl_args $dpl_args \
+    local_trees $local_trees port_trees $port_trees \
+    async_trees [expr {$local_trees && !$skip_design}] \
     skip_repair $skip_repair skip_design $skip_design skip_timing $skip_timing skip_ties $skip_ties \
     remove_buffers [expr {!$skip_design && $remove}] recover_power $power recover_power_iters $iters \
     setup_margin_pct $setup post_setup_margin_pct $post]]
@@ -106,6 +122,7 @@ proc pin3d_log_design_opt_options {options} {
     puts "INFO(OR): SKIP_DESIGN_OPT_REPAIR_TIMING=$skip_timing (effective)"
     puts "INFO(OR): SKIP_DESIGN_OPT_REPAIR_TIE_FANOUT=$skip_ties (effective)"
     set summary "remove_buffers=$remove_buffers"
+    append summary " port_trees=[expr {$local_trees && $port_trees}] async_trees=$async_trees"
     if {!$skip_design} { append summary " repair_design={$init_repair_args}" }
     if {!$skip_timing} {
       append summary " tns_end_percent=[_get TNS_END_PERCENT]"

@@ -245,7 +245,8 @@ handles input ports and internal async branches separately.
 The [option resolver](../scripts_openroad/design_opt_options.tcl) runs before
 the launcher clears a variant, including partition imports. Direct Make
 targets check the options before modifying checkpoints. Use `ord-check-design-opt`
-for validation alone or `ord-show-config` to see the active values and their
+to check repair options, both tree switches and both tiers' displacement
+limits, or `ord-show-config` to see the active values and their
 sources. Both use the 3D case configuration. Neither needs a loaded design.
 
 | Option | Default | Effect |
@@ -429,7 +430,7 @@ PAR_LOG_ONLY=1 PAR_SEED=4 \
 - [Global placement](#global-placement) uses the 2D seed and recomputes density and penalty on the active die.
 - `LEGALIZE_ARGS` extends each die's detailed placement. [DesignOpt](#pre-cts-designopt) improves placement and mirrors cells before repair. `DESIGN_OPT_IMPROVE_ARGS`, `DESIGN_OPT_DPL_ARGS` and `REPAIR_DESIGN_ARGS` extend those commands. `PIN3D_DPL_MAX_DISPLACEMENT_UPPER` and `PIN3D_DPL_MAX_DISPLACEMENT_BOTTOM` set per-tier limits.
 - With electrical repair and local trees enabled, an overloaded internal net spanning both dies can receive a separate branch for its asynchronous register pins on the active tier. `PIN3D_LOCAL_TREE_MIN_FANOUT` sets the minimum number of eligible loads. The opposite tier rechecks the driver and its loads before finishing a branch.
-- DesignOpt builds one local buffer tree per qualifying input net and tier. `PIN3D_LOCAL_TREE_ENABLE=0` disables the pass. The legacy port switch `PIN3D_PORT_TREE_ENABLE=0` also suppresses insertion. The per-tier input threshold is `PIN3D_PORT_ROOT_MIN_FANOUT` (default 32, falling back to `PIN3D_LOCAL_TREE_MIN_FANOUT`). `PIN3D_LOCAL_TREE_BRANCH_FACTOR` limits each group to 32 loads by default. `PIN3D_LOCAL_TREE_FANOUT_PER_DRIVE` defaults to 24. The builder skips clock, power and ground nets and leaves the opposite tier's loads in place. See `reports/.../3_design_opt_<tier>.local_tree.rpt` for the selected cells and fanouts.
+- DesignOpt builds one local buffer tree per qualifying input net and tier. `PIN3D_LOCAL_TREE_ENABLE=0` disables the pass. Use `PIN3D_PORT_TREE_ENABLE=0` to suppress only port trees. The per-tier input threshold is `PIN3D_PORT_ROOT_MIN_FANOUT` (default 32, falling back to `PIN3D_LOCAL_TREE_MIN_FANOUT`). `PIN3D_LOCAL_TREE_BRANCH_FACTOR` limits each group to 32 loads by default. `PIN3D_LOCAL_TREE_FANOUT_PER_DRIVE` defaults to 24. The builder skips power, ground, nets marked `CLOCK`, SDC clock inputs and nets with `dont_touch`. It counts only editable loads on the active tier toward the threshold. Locked loads stay on their original net. See `reports/.../3_design_opt_<tier>.local_tree.rpt` for the selected cells and fanouts.
 - `CTS_LAYER` selects the tree owner. The receive tier repairs the existing tree. Temporary freezes preserve previously fixed cells. Nonempty `CTS_ARGS` replaces native defaults. `CTS_DPL_ARGS` and `CTS_POST_DPL_ARGS` extend the respective placement passes.
 - Both tools use [the shared net policy](../util/tier_options.tcl). `TIER_ALLOW_NET=active` follows each die, `all` leaves nets unrestricted and `upper-only` or `bottom-only` pins the class across passes. Geometry-only GP and legalization do not need an optimization mask.
 - `PIN3D_ALLOW_NET_FLOW=off` forces the effective net class to `all` during optimization. Inactive-cell protection remains independent of net masking. CTS exempts clock nets from tier masking.
