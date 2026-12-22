@@ -9,7 +9,6 @@
 # produce this stage's checkpoint. Platforms supply the grid geometry.
 # ============================================================
 
-# 1. Load utilities
 source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
@@ -17,11 +16,19 @@ source $::env(OPENROAD_SCRIPTS_DIR)/floorplan_utils.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/tier_view.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/stage_image_utils.tcl
 
+if {[_get PDN_STEP] eq "measure"} {
+  pin3d_pdn::measure $::env(OBJECTS_DIR) [gets stdin]
+  exit
+}
+
 # Use the same option parser as pdngen, including unambiguous prefixes.
 proc validate_pdn_args {args} {
   sta::parse_key_args "PDN_ARGS" args keys {-failed_via_report} \
     flags {-skip_trim -dont_add_pins -reset -ripup -report_only -verbose -check_only}
   sta::check_argc_eq0 "PDN_ARGS" $args
+  if {[_get PDN_3D_ENABLE 0] && [info exists keys(-failed_via_report)]} {
+    error "PDN_3D_ENABLE already writes a separate failed via report for each tier"
+  }
   foreach mode {-reset -ripup -report_only -check_only} {
     if {[info exists flags($mode)]} {
       error "PDN_ARGS cannot include $mode when generating the power grid"
@@ -57,8 +64,25 @@ switch -- [_get PDN_ONLY_TIER both] {
   default { error "PDN_ONLY_TIER must be both, bottom or upper" }
 }
 
-# 3. Generate each die's grid, capturing it before switching views.
 load_design $DEF_IN $SDC_IN "Starting 3D PDN generation"
+set full_pdn [_get PDN_3D_ENABLE 0]
+if {[_get PDN_SEARCH 0] && !$full_pdn} { error "PDN_SEARCH requires PDN_3D_ENABLE" }
+if {$full_pdn} {
+  if {$pdn_tiers ne {bottom upper}} { error "3D supply requires both tiers" }
+  file delete -force [file join $::env(REPORTS_DIR) pdn_3d.summary.rpt]
+  set pdn_sites [pin3d_pdn::candidate_sites]
+  set pdn_keep {}
+  if {[_get PDN_STEP] eq "trial"} {
+    set pdn_taps [lmap id [gets stdin] {lindex $pdn_sites $id}]
+  } else {
+    set pdn_taps [pin3d_pdn::seed_sites $pdn_sites]
+    if {[_get PDN_SEARCH 0]} {
+      set pdn_dir [file normalize $::env(OBJECTS_DIR)/pdn_search_[clock microseconds]]
+      lassign [pin3d_pdn::search $pdn_dir $pdn_sites $pdn_taps] pdn_taps pdn_keep
+    }
+  }
+}
+
 foreach active_tier $pdn_tiers {
   set stage_name pdn-${active_tier}
   puts "\n===== PDN tier: $active_tier ====="
@@ -71,13 +95,28 @@ foreach active_tier $pdn_tiers {
     if {$pdn_script eq "" || ![file isfile $pdn_script]} {
       error "Missing PDN_TCL_[string toupper $active_tier]: $pdn_script"
     }
+    if {$full_pdn && $active_tier eq "bottom"} {
+      set pdn_tsvs [pin3d_pdn::insert_tsvs $pdn_taps]
+    }
     log_cmd source $pdn_script
-    log_cmd cut_rows
-    log_cmd pdngen {*}$pdn_args
+    if {$full_pdn} {
+      pin3d_pdn::prepare $active_tier $pdn_tsvs
+      pin3d_pdn::generate $active_tier $pdn_tsvs {*}$pdn_args
+    } else {
+      log_cmd cut_rows
+      log_cmd pdngen {*}$pdn_args
+    }
     if {$active_tier eq "upper" && [env_var_exists_and_non_empty POST_PDN_TCL]} {
       log_cmd source $::env(POST_PDN_TCL)
     }
-
+    if {$full_pdn} {
+      pin3d_pdn::fit_vias $active_tier $pdn_tsvs
+      if {$active_tier eq "bottom"} {
+        pin3d_pdn::check_floating_stripes bottom
+      } else {
+        pin3d_pdn::validate $pdn_tsvs 1 $pdn_keep
+      }
+    }
     pin3d_save_stage_image \
       [file join $IMAGES_DIR "2_6_floorplan_pdn_${active_tier}.webp"] pdn $active_tier
   }

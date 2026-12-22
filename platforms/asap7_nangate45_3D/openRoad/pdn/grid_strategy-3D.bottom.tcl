@@ -71,6 +71,12 @@ lassign [derive_mesh_pitch_offset $core_height 1.4 $m7_pitch 2.0] bot_m7_pitch b
 set bot_rail_pitch [get_row_height_um 1.4]
 puts "INFO: Using hetero bottom followpins pitch = $bot_rail_pitch um"
 
+lassign {0.84 1.4} w4 w7
+if {[info exists ::env(PDN_3D_ENABLE)] && $::env(PDN_3D_ENABLE)} {
+  lassign [pin3d_pdn::mesh M4 $bot_rail_pitch 0] w4 bot_m4_pitch
+  lassign [pin3d_pdn::mesh M7 $bot_rail_pitch 1] w7 bot_m7_pitch
+}
+
 clear_global_connect
 add_global_connection -net {BOT_VDD} -inst_pattern {.*_bottom} -pin_pattern {^VDD$} -power
 add_global_connection -net {BOT_VDD} -inst_pattern {.*_bottom} -pin_pattern {^VDDPE$}
@@ -85,8 +91,12 @@ report_voltage_domains
 
 define_pdn_grid -name {BOT} -voltage_domains {Core}
 add_pdn_stripe -grid {BOT} -layer {M1} -width {0.17} -pitch $bot_rail_pitch -offset {0} -followpins -nets {BOT_VDD BOT_VSS}
-add_pdn_stripe -grid {BOT} -layer {M4} -width {0.84} -pitch $bot_m4_pitch -offset $bot_m4_offset -nets {BOT_VDD BOT_VSS}
-add_pdn_stripe -grid {BOT} -layer {M7} -width {1.4} -pitch $bot_m7_pitch -offset $bot_m7_offset -nets {BOT_VDD BOT_VSS}
+add_pdn_stripe -grid {BOT} -layer {M4} -width $w4 -pitch $bot_m4_pitch -offset $bot_m4_offset -nets {BOT_VDD BOT_VSS}
+add_pdn_stripe -grid {BOT} -layer {M7} -width $w7 -pitch $bot_m7_pitch -offset $bot_m7_offset -nets {BOT_VDD BOT_VSS}
+if {[info exists ::env(PDN_3D_ENABLE)] && $::env(PDN_3D_ENABLE)} {
+  set m10_pitch [dict get [pin3d_pdn::profile] tile]
+  add_pdn_stripe -grid {BOT} -layer M10 -width [pin3d_pdn::feed_width M10] -pitch $m10_pitch -offset 2 -nets {BOT_VDD BOT_VSS}
+}
 add_pdn_connect -grid {BOT} -layers {M1 M4}
 add_pdn_connect -grid {BOT} -layers {M4 M7}
 

@@ -193,6 +193,24 @@ ifneq (,$(strip $(PLATFORM_GCELL_SIZE_UM)))
   endif
 endif
 
+# Keep the TSV abstract available when later stages reload the DEF.
+export PDN_SEARCH ?= 0
+export PDN_3D_ENABLE ?= $(PDN_SEARCH)
+unexport PDN_STEP
+ifeq ($(USE_FLOW),openroad)
+LEF_FILES += $(TSV_LEF)
+# Initialize only the active site when the two row heights are incompatible.
+# All subsequent stages read the original full cell views.
+ifneq (,$(filter 1 true yes on,$(PDN_3D_ENABLE)))
+ifneq ($(UPPER_SITE),$(BOTTOM_SITE))
+ord-3d-floorplan: private SC_LEF = $(SC_LEF_UPPER_COVER)
+endif
+endif
+endif
+ifneq (,$(strip $(TSV_PLACEMENT_FILE) $(PDN_HBT_SITES) $(TSV_LANDING_LAYER)))
+$(error Manual TSV/HBT locations and landing overrides have been removed)
+endif
+
 # ---------------- Work dirs ----------------
 export DESIGN_NICKNAME ?= $(DESIGN_NAME)
 # can be openroad / cadence / hybrid
@@ -679,6 +697,10 @@ ord-place-macro-bottom:
 
 # Default PDN is one process; single-die targets are explicit debug entries.
 .PHONY: ord-3d-pdn-only ord-3d-pdn-only-bottom ord-3d-pdn-only-upper
+ifneq (,$(filter 1 true yes on,$(PDN_SEARCH)))
+ord-3d-pdn-only: private export GP_SEED_INPUTS = $(if $(wildcard $(gp_seed).odb),,\
+  $(if $(wildcard $(gp_seed).def),$(call mapping_inputs,config2d.mk)))
+endif
 ord-3d-pdn-only:
 	@echo "[ORD] 3D PDN (bottom then upper)"
 	@$(call _mkstdirs)

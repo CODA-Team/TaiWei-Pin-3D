@@ -1,0 +1,254 @@
+VERSION 5.8 ;
+BUSBITCHARS "[]" ;
+DIVIDERCHAR "/" ;
+
+# Single bottom-die TSV including keepout. 2.60 um M9 port fits two via9
+# cuts (2.48 um span) while keeping the parallel run below 2.70 um.
+MACRO PIN3D_TSV_VDD_M9_bottom
+  CLASS BLOCK ;
+  ORIGIN 0 0 ;
+  SIZE 3 BY 3 ;
+  SYMMETRY X Y ;
+  PIN VDD
+    DIRECTION INOUT ;
+    USE POWER ;
+    PORT
+      LAYER M9 ;
+        RECT 0.2 0.9 2.8 2.1 ;
+    END
+  END VDD
+  OBS
+    LAYER M1 ;
+      RECT 0 0 3 3 ;
+    LAYER M2 ;
+      RECT 0 0 3 3 ;
+    LAYER M3 ;
+      RECT 0 0 3 3 ;
+    LAYER M4 ;
+      RECT 0 0 3 3 ;
+    LAYER M5 ;
+      RECT 0 0 3 3 ;
+    LAYER M6 ;
+      RECT 0 0 3 3 ;
+    LAYER M7 ;
+      RECT 0 0 3 3 ;
+    LAYER M8 ;
+      RECT 0 0 3 3 ;
+    LAYER M9 ;
+      RECT 0 0 3 0.095 ;
+      RECT 0 2.905 3 3 ;
+  END
+END PIN3D_TSV_VDD_M9_bottom
+
+MACRO PIN3D_TSV_VSS_M9_bottom
+  CLASS BLOCK ;
+  ORIGIN 0 0 ;
+  SIZE 3 BY 3 ;
+  SYMMETRY X Y ;
+  PIN VSS
+    DIRECTION INOUT ;
+    USE GROUND ;
+    PORT
+      LAYER M9 ;
+        RECT 0.2 0.9 2.8 2.1 ;
+    END
+  END VSS
+  OBS
+    LAYER M1 ;
+      RECT 0 0 3 3 ;
+    LAYER M2 ;
+      RECT 0 0 3 3 ;
+    LAYER M3 ;
+      RECT 0 0 3 3 ;
+    LAYER M4 ;
+      RECT 0 0 3 3 ;
+    LAYER M5 ;
+      RECT 0 0 3 3 ;
+    LAYER M6 ;
+      RECT 0 0 3 3 ;
+    LAYER M7 ;
+      RECT 0 0 3 3 ;
+    LAYER M8 ;
+      RECT 0 0 3 3 ;
+    LAYER M9 ;
+      RECT 0 0 3 0.095 ;
+      RECT 0 2.905 3 3 ;
+  END
+END PIN3D_TSV_VSS_M9_bottom
+
+# Optional same-net arrays, 3 um pitch. Each long M9 port is 1 um
+# wide, leaving 0.905 um to its guards for the longer parallel run.
+MACRO PIN3D_TSV_2X2_VDD_M9_bottom
+  CLASS BLOCK ;
+  ORIGIN 0 0 ;
+  SIZE 6 BY 6 ;
+  SYMMETRY X Y ;
+  PIN VDD
+    DIRECTION INOUT ;
+    USE POWER ;
+    PORT
+      LAYER M9 ;
+        RECT 0.5 1 5.5 2 ;
+    END
+    PORT
+      LAYER M9 ;
+        RECT 0.5 4 5.5 5 ;
+    END
+  END VDD
+  OBS
+    LAYER M1 ;
+      RECT 0 0 6 6 ;
+    LAYER M2 ;
+      RECT 0 0 6 6 ;
+    LAYER M3 ;
+      RECT 0 0 6 6 ;
+    LAYER M4 ;
+      RECT 0 0 6 6 ;
+    LAYER M5 ;
+      RECT 0 0 6 6 ;
+    LAYER M6 ;
+      RECT 0 0 6 6 ;
+    LAYER M7 ;
+      RECT 0 0 6 6 ;
+    LAYER M8 ;
+      RECT 0 0 6 6 ;
+    LAYER M9 ;
+      RECT 0 0 6 0.095 ;
+      RECT 0 2.905 6 3.095 ;
+      RECT 0 5.905 6 6 ;
+  END
+END PIN3D_TSV_2X2_VDD_M9_bottom
+
+MACRO PIN3D_TSV_2X2_VSS_M9_bottom
+  CLASS BLOCK ;
+  ORIGIN 0 0 ;
+  SIZE 6 BY 6 ;
+  SYMMETRY X Y ;
+  PIN VSS
+    DIRECTION INOUT ;
+    USE GROUND ;
+    PORT
+      LAYER M9 ;
+        RECT 0.5 1 5.5 2 ;
+    END
+    PORT
+      LAYER M9 ;
+        RECT 0.5 4 5.5 5 ;
+    END
+  END VSS
+  OBS
+    LAYER M1 ;
+      RECT 0 0 6 6 ;
+    LAYER M2 ;
+      RECT 0 0 6 6 ;
+    LAYER M3 ;
+      RECT 0 0 6 6 ;
+    LAYER M4 ;
+      RECT 0 0 6 6 ;
+    LAYER M5 ;
+      RECT 0 0 6 6 ;
+    LAYER M6 ;
+      RECT 0 0 6 6 ;
+    LAYER M7 ;
+      RECT 0 0 6 6 ;
+    LAYER M8 ;
+      RECT 0 0 6 6 ;
+    LAYER M9 ;
+      RECT 0 0 6 0.095 ;
+      RECT 0 2.905 6 3.095 ;
+      RECT 0 5.905 6 6 ;
+  END
+END PIN3D_TSV_2X2_VSS_M9_bottom
+
+MACRO PIN3D_TSV_3X3_VDD_M9_bottom
+  CLASS BLOCK ;
+  ORIGIN 0 0 ;
+  SIZE 9 BY 9 ;
+  SYMMETRY X Y ;
+  PIN VDD
+    DIRECTION INOUT ;
+    USE POWER ;
+    PORT
+      LAYER M9 ;
+        RECT 0.5 1 8.5 2 ;
+    END
+    PORT
+      LAYER M9 ;
+        RECT 0.5 4 8.5 5 ;
+    END
+    PORT
+      LAYER M9 ;
+        RECT 0.5 7 8.5 8 ;
+    END
+  END VDD
+  OBS
+    LAYER M1 ;
+      RECT 0 0 9 9 ;
+    LAYER M2 ;
+      RECT 0 0 9 9 ;
+    LAYER M3 ;
+      RECT 0 0 9 9 ;
+    LAYER M4 ;
+      RECT 0 0 9 9 ;
+    LAYER M5 ;
+      RECT 0 0 9 9 ;
+    LAYER M6 ;
+      RECT 0 0 9 9 ;
+    LAYER M7 ;
+      RECT 0 0 9 9 ;
+    LAYER M8 ;
+      RECT 0 0 9 9 ;
+    LAYER M9 ;
+      RECT 0 0 9 0.095 ;
+      RECT 0 2.905 9 3.095 ;
+      RECT 0 5.905 9 6.095 ;
+      RECT 0 8.905 9 9 ;
+  END
+END PIN3D_TSV_3X3_VDD_M9_bottom
+
+MACRO PIN3D_TSV_3X3_VSS_M9_bottom
+  CLASS BLOCK ;
+  ORIGIN 0 0 ;
+  SIZE 9 BY 9 ;
+  SYMMETRY X Y ;
+  PIN VSS
+    DIRECTION INOUT ;
+    USE GROUND ;
+    PORT
+      LAYER M9 ;
+        RECT 0.5 1 8.5 2 ;
+    END
+    PORT
+      LAYER M9 ;
+        RECT 0.5 4 8.5 5 ;
+    END
+    PORT
+      LAYER M9 ;
+        RECT 0.5 7 8.5 8 ;
+    END
+  END VSS
+  OBS
+    LAYER M1 ;
+      RECT 0 0 9 9 ;
+    LAYER M2 ;
+      RECT 0 0 9 9 ;
+    LAYER M3 ;
+      RECT 0 0 9 9 ;
+    LAYER M4 ;
+      RECT 0 0 9 9 ;
+    LAYER M5 ;
+      RECT 0 0 9 9 ;
+    LAYER M6 ;
+      RECT 0 0 9 9 ;
+    LAYER M7 ;
+      RECT 0 0 9 9 ;
+    LAYER M8 ;
+      RECT 0 0 9 9 ;
+    LAYER M9 ;
+      RECT 0 0 9 0.095 ;
+      RECT 0 2.905 9 3.095 ;
+      RECT 0 5.905 9 6.095 ;
+      RECT 0 8.905 9 9 ;
+  END
+END PIN3D_TSV_3X3_VSS_M9_bottom
+END LIBRARY

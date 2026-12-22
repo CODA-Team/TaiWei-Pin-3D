@@ -57,11 +57,20 @@ proc rename_upper_bottom_insts {} {
 set core_area_bbox [[odb::get_block] getCoreArea]
 set core_width  [ord::dbu_to_microns [expr {[$core_area_bbox xMax] - [$core_area_bbox xMin]}]]
 set core_height [ord::dbu_to_microns [expr {[$core_area_bbox yMax] - [$core_area_bbox yMin]}]]
-lassign [derive_mesh_pitch_offset $core_width 0.234 5.4 0.300] top_m3_pitch top_m3_offset
-lassign [derive_mesh_pitch_offset $core_height 0.288 5.4 0.513] top_m6_pitch top_m6_offset
+set top_rail_pitch [get_row_height_um 0.27]
+set shared [expr {[info exists ::env(PDN_3D_ENABLE)] && $::env(PDN_3D_ENABLE)}]
+set top_nets [expr {$shared ? {BOT_VDD BOT_VSS} : {TOP_VDD TOP_VSS}}]
+set mesh_snap [expr {$shared ? "-snap_to_grid" : ""}]
+if {$shared} {
+  lassign [pin3d_pdn::mesh M3_m $top_rail_pitch 0] w3 p3
+  lassign [pin3d_pdn::mesh M6_m $top_rail_pitch 1] w6 p6
+} else {
+  lassign {0.234 5.4 0.288 5.4} w3 p3 w6 p6
+}
+lassign [derive_mesh_pitch_offset $core_width $w3 $p3 0.300] top_m3_pitch top_m3_offset
+lassign [derive_mesh_pitch_offset $core_height $w6 $p6 0.513] top_m6_pitch top_m6_offset
 
 # The PDN stage has prepared the active tier rows.
-set top_rail_pitch [get_row_height_um 0.27]
 puts "INFO: Using hetero upper followpins pitch = $top_rail_pitch um"
 
 clear_global_connect
@@ -70,23 +79,23 @@ add_global_connection -net {BOT_VDD} -inst_pattern {.*_bottom} -pin_pattern {^VD
 add_global_connection -net {BOT_VDD} -inst_pattern {.*_bottom} -pin_pattern {^VDDCE$}
 add_global_connection -net {BOT_VSS} -inst_pattern {.*_bottom} -pin_pattern {^VSS$} -ground
 add_global_connection -net {BOT_VSS} -inst_pattern {.*_bottom} -pin_pattern {^VSSE$}
-add_global_connection -net {TOP_VDD} -inst_pattern {.*_upper} -pin_pattern {^VDD$} -power
-add_global_connection -net {TOP_VDD} -inst_pattern {.*_upper} -pin_pattern {^VDDPE$}
-add_global_connection -net {TOP_VDD} -inst_pattern {.*_upper} -pin_pattern {^VDDCE$}
-add_global_connection -net {TOP_VSS} -inst_pattern {.*_upper} -pin_pattern {^VSS$} -ground
-add_global_connection -net {TOP_VSS} -inst_pattern {.*_upper} -pin_pattern {^VSSE$}
+add_global_connection -net [lindex $top_nets 0] -inst_pattern {.*_upper} -pin_pattern {^VDD$} -power
+add_global_connection -net [lindex $top_nets 0] -inst_pattern {.*_upper} -pin_pattern {^VDDPE$}
+add_global_connection -net [lindex $top_nets 0] -inst_pattern {.*_upper} -pin_pattern {^VDDCE$}
+add_global_connection -net [lindex $top_nets 1] -inst_pattern {.*_upper} -pin_pattern {^VSS$} -ground
+add_global_connection -net [lindex $top_nets 1] -inst_pattern {.*_upper} -pin_pattern {^VSSE$}
 pin3d_add_macro_global_connections bottom BOT_VDD BOT_VSS
-pin3d_add_macro_global_connections upper TOP_VDD TOP_VSS
+pin3d_add_macro_global_connections upper {*}$top_nets
 global_connect
 
-set_voltage_domain -name {Core} -power {TOP_VDD} -ground {TOP_VSS}
+set_voltage_domain -name {Core} -power [lindex $top_nets 0] -ground [lindex $top_nets 1]
 report_voltage_domains
 
 define_pdn_grid -name {TOP} -voltage_domains {Core}
-add_pdn_stripe -grid {TOP} -layer {M1_m} -width {0.018} -pitch $top_rail_pitch -offset {0} -followpins -nets {TOP_VDD TOP_VSS}
-add_pdn_stripe -grid {TOP} -layer {M2_m} -width {0.018} -pitch $top_rail_pitch -offset {0} -followpins -nets {TOP_VDD TOP_VSS}
-add_pdn_stripe -grid {TOP} -layer {M3_m} -width {0.234} -spacing {0.072} -pitch $top_m3_pitch -offset $top_m3_offset -nets {TOP_VDD TOP_VSS}
-add_pdn_stripe -grid {TOP} -layer {M6_m} -width {0.288} -spacing {0.096} -pitch $top_m6_pitch -offset $top_m6_offset -nets {TOP_VDD TOP_VSS}
+add_pdn_stripe -grid {TOP} -layer {M1_m} -width {0.018} -pitch $top_rail_pitch -offset {0} -followpins -nets $top_nets
+add_pdn_stripe -grid {TOP} -layer {M2_m} -width {0.018} -pitch $top_rail_pitch -offset {0} -followpins -nets $top_nets
+add_pdn_stripe -grid {TOP} -layer {M3_m} -width $w3 -spacing {0.072} -pitch $top_m3_pitch -offset $top_m3_offset -nets $top_nets {*}$mesh_snap
+add_pdn_stripe -grid {TOP} -layer {M6_m} -width $w6 -spacing {0.096} -pitch $top_m6_pitch -offset $top_m6_offset -nets $top_nets {*}$mesh_snap
 add_pdn_connect -grid {TOP} -layers {M1_m M2_m}
 add_pdn_connect -grid {TOP} -layers {M2_m M3_m}
 add_pdn_connect -grid {TOP} -layers {M3_m M6_m}
@@ -95,7 +104,7 @@ add_pdn_connect -grid {TOP} -layers {M3_m M6_m}
 #   -tier upper \
 #   -grid_prefix TOP \
 #   -voltage_domain Core \
-#   -nets {TOP_VDD TOP_VSS} \
+#   -nets $top_nets \
 #   -grid_mode pg_pins \
 #   -macro_layers {} \
 #   -stripe_widths {} \

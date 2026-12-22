@@ -1,8 +1,8 @@
 ############################################################
-# Nangate45 3D PDN bottom pass
+# Nangate45 3D PDN upper pass
 ############################################################
 
-puts "INFO: Start Nangate45 bottom PDN..."
+puts "INFO: Start Nangate45 upper PDN..."
 source $::env(OPENROAD_SCRIPTS_DIR)/pdn_macro_utils.tcl
 
 proc get_row_height_um {{fallback 1.4}} {
@@ -15,12 +15,6 @@ proc get_row_height_um {{fallback 1.4}} {
   if {[catch {set h_dbu [$site getHeight]}]} { return $fallback }
   if {$h_dbu <= 0} { return $fallback }
   return [ord::dbu_to_microns $h_dbu]
-}
-
-proc tech_layer_exists {lname} {
-  set tech [ord::get_db_tech]
-  set layer [::odb::dbTech_findLayer $tech $lname]
-  expr {$layer ne "NULL" && $layer ne ""}
 }
 
 proc derive_mesh_pitch_offset {span_um stripe_width_um requested_pitch_um requested_offset_um} {
@@ -69,52 +63,52 @@ set m4_pitch [expr {round($m4_pitch / $mfg_grid) * $mfg_grid}]
 set m7_pitch [expr {$core_height / 1.1}]
 if {$m7_pitch > 40} { set m7_pitch 40 }
 set m7_pitch [expr {round($m7_pitch / $mfg_grid) * $mfg_grid}]
-lassign [derive_mesh_pitch_offset $core_width 0.84 $m4_pitch 2.0] bot_m4_pitch bot_m4_offset
-lassign [derive_mesh_pitch_offset $core_height 2.4 $m7_pitch 2.0] bot_m7_pitch bot_m7_offset
+lassign [derive_mesh_pitch_offset $core_width 0.84 $m4_pitch 2.0] top_m4_pitch top_m4_offset
+lassign [derive_mesh_pitch_offset $core_height 2.4 $m7_pitch 2.0] top_m7_pitch top_m7_offset
 
 # The PDN stage has prepared the active tier rows.
 set rail_pitch [get_row_height_um 1.4]
-puts "INFO: Using Nangate45 bottom followpins pitch = $rail_pitch um"
+puts "INFO: Using Nangate45 upper followpins pitch = $rail_pitch um"
+
+lassign {0.84 2.4} w4 w7
+if {[info exists ::env(PDN_3D_ENABLE)] && $::env(PDN_3D_ENABLE)} {
+  lassign [pin3d_pdn::mesh M4_m $rail_pitch 0] w4 top_m4_pitch
+  lassign [pin3d_pdn::mesh M7_m $rail_pitch 1] w7 top_m7_pitch
+}
 
 clear_global_connect
 pin3d_connect_stdcell_pg [dict create bottom {BOT_VDD BOT_VSS}]
+set top_nets {TOP_VDD TOP_VSS}
+if {[info exists ::env(PDN_3D_ENABLE)] && $::env(PDN_3D_ENABLE)} {
+  set top_nets {BOT_VDD BOT_VSS}
+}
+pin3d_connect_stdcell_pg [dict create upper $top_nets]
 pin3d_add_macro_global_connections bottom BOT_VDD BOT_VSS
+pin3d_add_macro_global_connections upper {*}$top_nets
 global_connect
 
-set_voltage_domain -name {Core} -power {BOT_VDD} -ground {BOT_VSS}
+set_voltage_domain -name {Core} -power [lindex $top_nets 0] -ground [lindex $top_nets 1]
 report_voltage_domains
 
-define_pdn_grid -name {BOT} -voltage_domains {Core}
-add_pdn_stripe -grid {BOT} -layer {M1} -width {0.14} -pitch $rail_pitch -offset {0} -followpins -nets {BOT_VDD BOT_VSS}
-add_pdn_stripe -grid {BOT} -layer {M4} -width {0.84} -pitch $bot_m4_pitch -offset $bot_m4_offset -nets {BOT_VDD BOT_VSS}
-add_pdn_stripe -grid {BOT} -layer {M7} -width {2.4} -pitch $bot_m7_pitch -offset $bot_m7_offset -nets {BOT_VDD BOT_VSS}
-if {[tech_layer_exists "M10"]} {
-  set m10_pitch 32.0
-  # The default M10 pair needs 21.2 um; use an 18-track pitch for a small core.
-  if {$core_width < 21.2} { set m10_pitch 28.8 }
-  add_pdn_stripe -grid {BOT} -layer {M10} -width {3.2} -pitch $m10_pitch -offset {2} -nets {BOT_VDD BOT_VSS}
-}
-add_pdn_connect -grid {BOT} -layers {M1 M4}
-add_pdn_connect -grid {BOT} -layers {M4 M7}
+define_pdn_grid -name {TOP} -voltage_domains {Core}
+add_pdn_stripe -grid {TOP} -layer {M1_m} -width {0.14} -pitch $rail_pitch -offset {0} -followpins -nets $top_nets
+add_pdn_stripe -grid {TOP} -layer {M4_m} -width $w4 -pitch $top_m4_pitch -offset $top_m4_offset -nets $top_nets
+add_pdn_stripe -grid {TOP} -layer {M7_m} -width $w7 -pitch $top_m7_pitch -offset $top_m7_offset -nets $top_nets
+add_pdn_connect -grid {TOP} -layers {M1_m M4_m}
+add_pdn_connect -grid {TOP} -layers {M4_m M7_m}
 
 # pin3d_add_macro_grids \
-#   -tier bottom \
-#   -grid_prefix BOT \
+#   -tier upper \
+#   -grid_prefix TOP \
 #   -voltage_domain Core \
-#   -nets {BOT_VDD BOT_VSS} \
+#   -nets {TOP_VDD TOP_VSS} \
 #   -grid_mode pg_pins \
 #   -macro_layers {} \
 #   -stripe_widths {} \
 #   -stripe_pitches {} \
 #   -stripe_offsets {} \
 #   -stripe_spacings {} \
-#   -connect_layers {{M4 M7}}
-
-# The bottom swerv_wrapper macro geometry leaves irreducible M1 followpin
-# fragments near the left/right macro columns. Allow PDNGEN to keep those
-# repair-channel markers without hard-failing this bottom pass.
-pdn::allow_repair_channels true
-puts "INFO: Nangate45 bottom PDN enables allow_repair_channels"
+#   -connect_layers {{M4_m M7_m}}
 
 # pdngen
-puts "INFO: Done Nangate45 bottom PDN."
+puts "INFO: Done Nangate45 upper PDN."

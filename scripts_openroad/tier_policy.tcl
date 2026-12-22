@@ -1,6 +1,8 @@
 # tier_policy.tcl
 # Select libraries, site, tie cells, optional netlist masks and rows for one tier.
 
+source [file join [file dirname [info script]] .. platforms common pdn pdn_core.tcl]
+
 # Match the library patterns in the platform configuration.
 proc _as_list {name} {
   if {[info exists ::env($name)]} { return $::env($name) }
@@ -131,7 +133,7 @@ proc apply_tier_policy {tier args} {
   set rebuild_elapsed_ms 0
   if {$opt(-rebuild_rows)} {
     set rebuild_start_ms [clock milliseconds]
-    or_rebuild_rows_for_site $::env(PLACE_SITE) $tier
+    pin3d_pdn::rebuild_rows $::env(PLACE_SITE) $tier
     set rebuild_elapsed_ms [_pin3d_elapsed_ms $rebuild_start_ms]
   }
   if {!$opt(-quiet)} {

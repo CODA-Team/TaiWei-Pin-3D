@@ -52,8 +52,16 @@ report_voltage_domains
 define_pdn_grid -name {BOT} -voltage_domains {Core}
 add_pdn_stripe -grid {BOT} -layer {M1} -width {0.018} -pitch $rail_pitch -offset {0} -followpins -nets {BOT_VDD BOT_VSS}
 add_pdn_stripe -grid {BOT} -layer {M2} -width {0.018} -pitch $rail_pitch -offset {0} -followpins -nets {BOT_VDD BOT_VSS}
-add_pdn_stripe -grid {BOT} -layer {M3} -width {0.234} -spacing {0.072} -pitch {5.4} -offset {0.300} -nets {BOT_VDD BOT_VSS}
-add_pdn_stripe -grid {BOT} -layer {M6} -width {0.288} -spacing {0.096} -pitch {5.4} -offset {0.513} -nets {BOT_VDD BOT_VSS}
+set mesh_snap {}
+if {[info exists ::env(PDN_3D_ENABLE)] && $::env(PDN_3D_ENABLE)} {
+  set mesh_snap -snap_to_grid
+  lassign [pin3d_pdn::mesh M3 $rail_pitch 0] w3 p3
+  lassign [pin3d_pdn::mesh M6 $rail_pitch 1] w6 p6
+} else {
+  lassign {0.234 5.4 0.288 5.4} w3 p3 w6 p6
+}
+add_pdn_stripe -grid {BOT} -layer {M3} -width $w3 -spacing {0.072} -pitch $p3 -offset {0.300} -nets {BOT_VDD BOT_VSS} {*}$mesh_snap
+add_pdn_stripe -grid {BOT} -layer {M6} -width $w6 -spacing {0.096} -pitch $p6 -offset {0.513} -nets {BOT_VDD BOT_VSS} {*}$mesh_snap
 add_pdn_connect -grid {BOT} -layers {M1 M2}
 add_pdn_connect -grid {BOT} -layers {M2 M3}
 add_pdn_connect -grid {BOT} -layers {M3 M6}

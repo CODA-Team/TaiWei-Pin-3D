@@ -85,6 +85,8 @@ export CELL_PAD_IN_SITES_DETAIL_PLACEMENT ?= 0
 export HBT_MAX_CORE_UTILIZATION ?= 0.8
 
 # Power grids and optional tap insertion
+TSV_LEF := $(PLATFORM_DIR)/lef/tsv.lef
+export PDN_3D_CONFIG := $(PLATFORM_DIR)/openRoad/pdn/pdn_3d_config.tcl
 export PDN_TCL ?= $(PLATFORM_DIR)/openRoad/pdn/grid_strategy-M1-M2-M5-M6.tcl
 export PDN_TCL_BOTTOM ?= $(PLATFORM_DIR)/openRoad/pdn/grid_strategy-M1-M2-M5-M6.bottom.tcl
 export PDN_TCL_UPPER ?= $(PLATFORM_DIR)/openRoad/pdn/grid_strategy-M1-M2-M5-M6.upper.tcl

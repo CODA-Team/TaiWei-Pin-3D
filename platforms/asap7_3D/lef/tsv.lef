@@ -1,0 +1,216 @@
+VERSION 5.8 ;
+BUSBITCHARS "[]" ;
+DIVIDERCHAR "/" ;
+
+# Single bottom-die TSV including keepout. Horizontal M6 port to M7.
+MACRO PIN3D_TSV_VDD_M6_bottom
+  CLASS BLOCK ;
+  ORIGIN 0 0 ;
+  SIZE 3 BY 3 ;
+  SYMMETRY X Y ;
+  PIN VDD
+    DIRECTION INOUT ;
+    USE POWER ;
+    PORT
+      LAYER M6 ;
+        RECT 0.5 1.356 2.5 1.644 ;
+    END
+  END VDD
+  OBS
+    LAYER M1 ;
+      RECT 0 0 3 3 ;
+    LAYER M2 ;
+      RECT 0 0 3 3 ;
+    LAYER M3 ;
+      RECT 0 0 3 3 ;
+    LAYER M4 ;
+      RECT 0 0 3 3 ;
+    LAYER M5 ;
+      RECT 0 0 3 3 ;
+    LAYER M6 ;
+      RECT 0 0 3 1.283 ;
+      RECT 0 1.717 3 3 ;
+  END
+END PIN3D_TSV_VDD_M6_bottom
+
+MACRO PIN3D_TSV_VSS_M6_bottom
+  CLASS BLOCK ;
+  ORIGIN 0 0 ;
+  SIZE 3 BY 3 ;
+  SYMMETRY X Y ;
+  PIN VSS
+    DIRECTION INOUT ;
+    USE GROUND ;
+    PORT
+      LAYER M6 ;
+        RECT 0.5 1.356 2.5 1.644 ;
+    END
+  END VSS
+  OBS
+    LAYER M1 ;
+      RECT 0 0 3 3 ;
+    LAYER M2 ;
+      RECT 0 0 3 3 ;
+    LAYER M3 ;
+      RECT 0 0 3 3 ;
+    LAYER M4 ;
+      RECT 0 0 3 3 ;
+    LAYER M5 ;
+      RECT 0 0 3 3 ;
+    LAYER M6 ;
+      RECT 0 0 3 1.283 ;
+      RECT 0 1.717 3 3 ;
+  END
+END PIN3D_TSV_VSS_M6_bottom
+
+# Optional same-net arrays, 3 um pitch. One horizontal M6 port per row.
+MACRO PIN3D_TSV_2X2_VDD_M6_bottom
+  CLASS BLOCK ;
+  ORIGIN 0 0 ;
+  SIZE 6 BY 6 ;
+  SYMMETRY X Y ;
+  PIN VDD
+    DIRECTION INOUT ;
+    USE POWER ;
+    PORT
+      LAYER M6 ;
+        RECT 0.5 1.356 5.5 1.644 ;
+    END
+    PORT
+      LAYER M6 ;
+        RECT 0.5 4.356 5.5 4.644 ;
+    END
+  END VDD
+  OBS
+    LAYER M1 ;
+      RECT 0 0 6 6 ;
+    LAYER M2 ;
+      RECT 0 0 6 6 ;
+    LAYER M3 ;
+      RECT 0 0 6 6 ;
+    LAYER M4 ;
+      RECT 0 0 6 6 ;
+    LAYER M5 ;
+      RECT 0 0 6 6 ;
+    LAYER M6 ;
+      RECT 0 0 6 1.283 ;
+      RECT 0 1.717 6 4.283 ;
+      RECT 0 4.717 6 6 ;
+  END
+END PIN3D_TSV_2X2_VDD_M6_bottom
+
+MACRO PIN3D_TSV_2X2_VSS_M6_bottom
+  CLASS BLOCK ;
+  ORIGIN 0 0 ;
+  SIZE 6 BY 6 ;
+  SYMMETRY X Y ;
+  PIN VSS
+    DIRECTION INOUT ;
+    USE GROUND ;
+    PORT
+      LAYER M6 ;
+        RECT 0.5 1.356 5.5 1.644 ;
+    END
+    PORT
+      LAYER M6 ;
+        RECT 0.5 4.356 5.5 4.644 ;
+    END
+  END VSS
+  OBS
+    LAYER M1 ;
+      RECT 0 0 6 6 ;
+    LAYER M2 ;
+      RECT 0 0 6 6 ;
+    LAYER M3 ;
+      RECT 0 0 6 6 ;
+    LAYER M4 ;
+      RECT 0 0 6 6 ;
+    LAYER M5 ;
+      RECT 0 0 6 6 ;
+    LAYER M6 ;
+      RECT 0 0 6 1.283 ;
+      RECT 0 1.717 6 4.283 ;
+      RECT 0 4.717 6 6 ;
+  END
+END PIN3D_TSV_2X2_VSS_M6_bottom
+
+MACRO PIN3D_TSV_3X3_VDD_M6_bottom
+  CLASS BLOCK ;
+  ORIGIN 0 0 ;
+  SIZE 9 BY 9 ;
+  SYMMETRY X Y ;
+  PIN VDD
+    DIRECTION INOUT ;
+    USE POWER ;
+    PORT
+      LAYER M6 ;
+        RECT 0.5 1.356 8.5 1.644 ;
+    END
+    PORT
+      LAYER M6 ;
+        RECT 0.5 4.356 8.5 4.644 ;
+    END
+    PORT
+      LAYER M6 ;
+        RECT 0.5 7.356 8.5 7.644 ;
+    END
+  END VDD
+  OBS
+    LAYER M1 ;
+      RECT 0 0 9 9 ;
+    LAYER M2 ;
+      RECT 0 0 9 9 ;
+    LAYER M3 ;
+      RECT 0 0 9 9 ;
+    LAYER M4 ;
+      RECT 0 0 9 9 ;
+    LAYER M5 ;
+      RECT 0 0 9 9 ;
+    LAYER M6 ;
+      RECT 0 0 9 1.283 ;
+      RECT 0 1.717 9 4.283 ;
+      RECT 0 4.717 9 7.283 ;
+      RECT 0 7.717 9 9 ;
+  END
+END PIN3D_TSV_3X3_VDD_M6_bottom
+
+MACRO PIN3D_TSV_3X3_VSS_M6_bottom
+  CLASS BLOCK ;
+  ORIGIN 0 0 ;
+  SIZE 9 BY 9 ;
+  SYMMETRY X Y ;
+  PIN VSS
+    DIRECTION INOUT ;
+    USE GROUND ;
+    PORT
+      LAYER M6 ;
+        RECT 0.5 1.356 8.5 1.644 ;
+    END
+    PORT
+      LAYER M6 ;
+        RECT 0.5 4.356 8.5 4.644 ;
+    END
+    PORT
+      LAYER M6 ;
+        RECT 0.5 7.356 8.5 7.644 ;
+    END
+  END VSS
+  OBS
+    LAYER M1 ;
+      RECT 0 0 9 9 ;
+    LAYER M2 ;
+      RECT 0 0 9 9 ;
+    LAYER M3 ;
+      RECT 0 0 9 9 ;
+    LAYER M4 ;
+      RECT 0 0 9 9 ;
+    LAYER M5 ;
+      RECT 0 0 9 9 ;
+    LAYER M6 ;
+      RECT 0 0 9 1.283 ;
+      RECT 0 1.717 9 4.283 ;
+      RECT 0 4.717 9 7.283 ;
+      RECT 0 7.717 9 9 ;
+  END
+END PIN3D_TSV_3X3_VSS_M6_bottom
+END LIBRARY
