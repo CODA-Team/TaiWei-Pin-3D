@@ -174,8 +174,17 @@ proc pin3d_pdn::mesh {layer row_height level} {
   # DPL also reserves the next layer for signal access.
   lassign [lindex {{64 9} {60 16}} $level] tracks rows
   set limit [ord::microns_to_dbu [expr {$rows*$row_height}]]
-  set pitch [expr {min($tracks, 2*($limit/(2*$track)))*$track}]
-  set target [expr {0.14*$pitch}]
+  # Independent scaling of the main mesh on both dies, before snapping.
+  set width_scale [_get PDN_MESH_WIDTH_SCALE 1.0]
+  set pitch_scale [_get PDN_MESH_PITCH_SCALE 1.0]
+  foreach key {PDN_MESH_WIDTH_SCALE PDN_MESH_PITCH_SCALE} scale [list $width_scale $pitch_scale] {
+    if {![string is double -strict $scale] || !($scale > 0 && $scale < Inf)} {
+      error "$key must be a finite positive number"
+    }
+  }
+  set pairs [expr {min($tracks/2, $limit/(2*$track))}]
+  set pitch [expr {2*$track*round($pairs*$pitch_scale)}]
+  set target [expr {0.14*(2*$track*$pairs)*$width_scale}]
   set width [expr {max(1,round($target/$track))*$track}]
   set table [odb::dbStringProperty_find $metal LEF58_WIDTHTABLE]
   if {$table ne "NULL"} {
@@ -186,6 +195,7 @@ proc pin3d_pdn::mesh {layer row_height level} {
       if {$delta < $best} { set best $delta; set width $candidate }
     }
   }
+  if {2*$width >= $pitch} { error "$layer mesh pitch cannot fit a VDD/VSS stripe pair" }
   return [list [ord::dbu_to_microns $width] [ord::dbu_to_microns $pitch]]
 }
 

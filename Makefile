@@ -193,11 +193,17 @@ ifneq (,$(strip $(PLATFORM_GCELL_SIZE_UM)))
   endif
 endif
 
-# Keep the TSV abstract available when later stages reload the DEF.
-export PDN_SEARCH ?= 0
-export PDN_3D_ENABLE ?= $(PDN_SEARCH)
 unexport PDN_STEP
 ifeq ($(USE_FLOW),openroad)
+# Default to optimized 3D supply on platforms with a PDN profile.
+# PDN_SEARCH=0 keeps the initial grid. PDN_3D_ENABLE=0 uses separate grids.
+ifneq (,$(strip $(PDN_3D_CONFIG)))
+export PDN_3D_ENABLE ?= 1
+export PDN_SEARCH ?= $(PDN_3D_ENABLE)
+export PDN_MESH_WIDTH_SCALE PDN_MESH_PITCH_SCALE
+export PDN_TSV_TARGET PDN_IR_TARGET PDN_TSV_ITERS PDN_HBT_ITERS
+endif
+# Keep the TSV abstract available when later stages reload the DEF.
 LEF_FILES += $(TSV_LEF)
 # Initialize only the active site when the two row heights are incompatible.
 # All subsequent stages read the original full cell views.
@@ -695,8 +701,10 @@ ord-place-macro-bottom:
 	$(call _run_with_tmp_log,$(LOG_DIR)/2_5_place_macro_bottom.log,LEF_FILES="$(LEF_FILES)" $(TIME_CMD) $(OPENROAD_CMD) $(OPENROAD_SCRIPTS_DIR)/place_macro_bottom.tcl)
 	@rm -f -- "$(RESULTS_DIR)/2_5_place_macro_bottom.incomplete"
 
-# Default PDN is one process; single-die targets are explicit debug entries.
+# Single-die debug entries cannot build a cross-tier supply.
 .PHONY: ord-3d-pdn-only ord-3d-pdn-only-bottom ord-3d-pdn-only-upper
+ord-3d-pdn-only-bottom ord-3d-pdn-only-upper: private export PDN_3D_ENABLE := 0
+ord-3d-pdn-only-bottom ord-3d-pdn-only-upper: private export PDN_SEARCH := 0
 ifneq (,$(filter 1 true yes on,$(PDN_SEARCH)))
 ord-3d-pdn-only: private export GP_SEED_INPUTS = $(if $(wildcard $(gp_seed).odb),,\
   $(if $(wildcard $(gp_seed).def),$(call mapping_inputs,config2d.mk)))
