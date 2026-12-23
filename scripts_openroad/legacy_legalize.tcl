@@ -4,6 +4,7 @@
 source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/placement_opt_utils.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/tier_view.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/report_metrics.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/handoff_manager.tcl
@@ -28,7 +29,9 @@ handoff_log_paths $stage_paths
 load_design $DEF_IN $SDC_IN "Legacy $stage_name"
 
 pin3d_with_tier_view $active_tier {
+  set input_locks [pin3d_capture_placement_locks]
   log_cmd apply_tier_policy $active_tier -fixlib 1 -allow_net [pin3d_resolve_allow_net $active_tier]
+  pin3d_restore_placement_locks $input_locks
   if {[_pin3d_boolean_env PIN3D_LOCAL_TREE_ENABLE 1]} {
     source $::env(OPENROAD_SCRIPTS_DIR)/tier_local_tree.tcl
     set trees [log_cmd pin3d_build_local_trees_for_tier $active_tier \

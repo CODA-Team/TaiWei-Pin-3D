@@ -5,6 +5,7 @@
 source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/placement_opt_utils.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/tier_view.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/report_metrics.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/handoff_manager.tcl
@@ -28,7 +29,9 @@ pin3d_with_tier_view $active_tier {
   if {$routability} {
     log_cmd write_verilog [file join $RESULTS_DIR "$phase.before.v"]
     set density [calculate_placement_density]
+    set input_locks [pin3d_capture_placement_locks]
     log_cmd apply_tier_policy $active_tier -fixlib 1 -allow_net [pin3d_resolve_allow_net $active_tier]
+    pin3d_restore_placement_locks $input_locks
     log_cmd fastroute_setup
     set gp_args {-routability_driven}
   } else {

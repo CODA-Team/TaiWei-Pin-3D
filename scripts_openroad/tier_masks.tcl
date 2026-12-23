@@ -40,54 +40,22 @@ proc _net_class_is_unlocked {allow_net klass} {
   }
 }
 
-proc _set_net_dont_touch_flag {net_name flag quiet} {
-  set net_obj [get_nets -quiet $net_name]
-  if {$net_obj eq ""} {
-    if {!$quiet} {
-      puts "WARN(OR): cannot resolve net object for $net_name"
-    }
-    return 0
+# ODB and STA can spell the same hierarchical bus net differently.
+# Resizer reads this dbNet flag directly. Never round-trip through get_nets.
+proc _set_net_dont_touch_flag {net flag} {
+  if {[catch {
+    $net setDoNotTouch $flag
+    set actual [$net isDoNotTouch]
+  } err]} {
+    error "Cannot set dont_touch=$flag on [$net getName]: $err"
   }
-
-  if {[catch {rsz::set_dont_touch_net $net_obj $flag} err]} {
-    if {!$quiet} {
-      if {$flag} {
-        puts "WARN(OR): failed to lock net $net_name : $err"
-      } else {
-        puts "WARN(OR): failed to unlock net $net_name : $err"
-      }
-    }
-    return 0
+  if {$actual != $flag} {
+    error "Net [$net getName] dont_touch verification failed: expected=$flag actual=$actual"
   }
-  return 1
 }
 
 proc _pin3d_elapsed_ms {start_ms} {
   return [expr {[clock milliseconds] - $start_ms}]
-}
-
-proc _set_net_dont_touch_flag_batch {net_names flag quiet} {
-  set total [llength $net_names]
-  if {$total == 0} {
-    return 0
-  }
-
-  set failures 0
-  set chunk_size 256
-  for {set idx 0} {$idx < $total} {incr idx $chunk_size} {
-    set chunk [lrange $net_names $idx [expr {$idx + $chunk_size - 1}]]
-    if {[llength $chunk] == 0} {
-      continue
-    }
-
-    foreach net_name $chunk {
-      if {![_set_net_dont_touch_flag $net_name $flag 1]} {
-        incr failures
-      }
-    }
-  }
-
-  return $failures
 }
 
 proc _apply_net_class_optimization_mask {active_class quiet {skip_clock_nets 0}} {
@@ -102,10 +70,7 @@ proc _apply_net_class_optimization_mask {active_class quiet {skip_clock_nets 0}}
     unknown_unlocked 0
   }
   set ignore_cnt 0
-  set fail_cnt 0
   set clock_skip_cnt 0
-  set unlock_net_names {}
-  set lock_net_names {}
 
   array set clock_net_lookup {}
   if {$skip_clock_nets} {
@@ -121,9 +86,8 @@ proc _apply_net_class_optimization_mask {active_class quiet {skip_clock_nets 0}}
       continue
     }
 
-    set net_name [$net getName]
-    if {$skip_clock_nets && [info exists clock_net_lookup($net_name)]} {
-      lappend unlock_net_names $net_name
+    if {$skip_clock_nets && [info exists clock_net_lookup([$net getName])]} {
+      _set_net_dont_touch_flag $net 0
       incr clock_skip_cnt
       continue
     }
@@ -133,14 +97,8 @@ proc _apply_net_class_optimization_mask {active_class quiet {skip_clock_nets 0}}
       incr ignore_cnt
       continue
     }
-    set unlock_net [_net_class_is_unlocked $active_class $klass]
-    set lock_net [expr {!$unlock_net}]
-    if {$lock_net} {
-      lappend lock_net_names $net_name
-    } else {
-      lappend unlock_net_names $net_name
-    }
-
+    set lock_net [expr {![_net_class_is_unlocked $active_class $klass]}]
+    _set_net_dont_touch_flag $net $lock_net
     if {$lock_net} {
       incr stats(${klass}_locked)
     } else {
@@ -148,16 +106,13 @@ proc _apply_net_class_optimization_mask {active_class quiet {skip_clock_nets 0}}
     }
   }
 
-  incr fail_cnt [_set_net_dont_touch_flag_batch $unlock_net_names 0 $quiet]
-  incr fail_cnt [_set_net_dont_touch_flag_batch $lock_net_names 1 $quiet]
-
   if {!$quiet} {
     puts "INFO(OR): Applied staged net-class mask for active_class=$active_class"
     puts "INFO(OR):   upper_only unlocked=$stats(upper_only_unlocked) locked=$stats(upper_only_locked)"
     puts "INFO(OR):   bottom_only unlocked=$stats(bottom_only_unlocked) locked=$stats(bottom_only_locked)"
     puts "INFO(OR):   mixed unlocked=$stats(mixed_unlocked) locked=$stats(mixed_locked)"
     puts "INFO(OR):   unknown unlocked=$stats(unknown_unlocked) locked=$stats(unknown_locked)"
-    puts "INFO(OR):   ignored=$ignore_cnt clock_skipped=$clock_skip_cnt failures=$fail_cnt"
+    puts "INFO(OR):   ignored=$ignore_cnt clock_skipped=$clock_skip_cnt failures=0"
   }
 }
 

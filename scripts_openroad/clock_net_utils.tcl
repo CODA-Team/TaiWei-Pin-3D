@@ -218,6 +218,13 @@ proc _expand_clock_nets_via_propagation_graph {seed_clock_names} {
   return [array names known]
 }
 
+# Clock propagation and tier masks use ODB names, including escaped bus bits.
+proc _pin3d_clock_db_name {sta_net} {
+  set net [sta::sta_to_db_net $sta_net]
+  if {$net in {"" NULL}} { return "" }
+  return [$net getName]
+}
+
 proc _clock_net_name_set {{sdc_path ""}} {
   set cache_key [_pin3d_metric_snapshot_cache_key 2 $sdc_path]
   if {[info exists ::pin3d_clock_net_name_cache($cache_key)]} {
@@ -235,7 +242,7 @@ proc _clock_net_name_set {{sdc_path ""}} {
       if {$net ni {"" NULL}} { lappend seeds [$net getName] }
     } else {
       # Older configurations also supply net names or patterns.
-      foreach net [get_nets -quiet $name] { lappend seeds [get_name $net] }
+      foreach net [get_nets -quiet $name] { lappend seeds [_pin3d_clock_db_name $net] }
     }
   }
 
