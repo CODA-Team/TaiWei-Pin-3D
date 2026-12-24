@@ -21,6 +21,22 @@ if {[_get PDN_STEP] eq "measure"} {
   exit
 }
 
+# Reopen the validated pre-placement grid. Only the bond subset can change.
+if {[_get PDN_STEP] eq "finish"} {
+  set layout $::env(RESULTS_DIR)/2_floorplan
+  load_design $layout.def $layout.sdc "Selected 3D PDN"
+  set keep [gets stdin]
+  if {$keep ne ""} { pin3d_pdn::retain_bonds $keep }
+  pin3d_pdn::validate [pin3d_pdn::tsvs]
+  foreach tier {bottom upper} {
+    pin3d_with_tier_view $tier {
+      pin3d_save_stage_image $::env(REPORTS_DIR)/images/2_6_floorplan_pdn_${tier}.webp pdn $tier
+    }
+  }
+  if {$keep ne ""} { write_def $::env(OBJECTS_DIR)/2_floorplan.def }
+  exit
+}
+
 # Use the same option parser as pdngen, including unambiguous prefixes.
 proc validate_pdn_args {args} {
   sta::parse_key_args "PDN_ARGS" args keys {-failed_via_report} \
@@ -71,15 +87,13 @@ if {$full_pdn} {
   if {$pdn_tiers ne {bottom upper}} { error "3D supply requires both tiers" }
   file delete -force [file join $::env(REPORTS_DIR) pdn_3d.summary.rpt]
   set pdn_sites [pin3d_pdn::candidate_sites]
-  set pdn_keep {}
   if {[_get PDN_STEP] eq "trial"} {
-    set pdn_taps [lmap id [gets stdin] {lindex $pdn_sites $id}]
+    lassign [gets stdin] pdn_ids ::pin3d_pdn::trims
+    set pdn_taps [lmap id $pdn_ids {lindex $pdn_sites $id}]
   } else {
-    set pdn_taps [pin3d_pdn::seed_sites $pdn_sites]
-    if {[_get PDN_SEARCH 0]} {
-      set pdn_dir [file normalize $::env(OBJECTS_DIR)/pdn_search_[clock microseconds]]
-      lassign [pin3d_pdn::search $pdn_dir $pdn_sites $pdn_taps] pdn_taps pdn_keep
-    }
+    set pdn_dir [file normalize $::env(OBJECTS_DIR)/pdn_search_[clock microseconds]]
+    pin3d_pdn::search $pdn_dir $pdn_sites [pin3d_pdn::seed_sites $pdn_sites]
+    exit
   }
 }
 
@@ -114,7 +128,7 @@ foreach active_tier $pdn_tiers {
       if {$active_tier eq "bottom"} {
         pin3d_pdn::check_floating_stripes bottom
       } else {
-        pin3d_pdn::validate $pdn_tsvs 1 $pdn_keep
+        pin3d_pdn::validate $pdn_tsvs 1
       }
     }
     pin3d_save_stage_image \

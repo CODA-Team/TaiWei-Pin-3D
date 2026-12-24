@@ -1,6 +1,7 @@
 # 3D supply procedures. Loading this file never starts a design or a PDN stage.
 namespace eval ::pin3d_pdn {
   variable common_dir [file normalize [file dirname [info script]]]
+  variable trims {}
 }
 
 # Load lazily, including when a later stage reopens an existing TSV design.
@@ -65,6 +66,51 @@ proc pin3d_pdn::rebuild_rows {site tier} {
   if {![llength $taps]} { return }
   foreach inst $taps { lock_tsv $inst }
   cut_tsv_rows $tier $taps
+  limit_rows_to_rails $tier
+}
+
+# PDNGEN may trim a followpin farther than cut_rows trimmed its placement
+# row. On every tier rebuild, allow sites only between two real PG rails.
+proc pin3d_pdn::limit_rows_to_rails {tier} {
+  set block [ord::get_db_block]
+  set layer [expr {$tier eq "bottom" ? "M1" : "M1_m"}]
+  set rails {}
+  foreach name {BOT_VDD BOT_VSS} {
+    foreach swire [[$block findNet $name] getSWires] {
+      foreach wire [$swire getWires] {
+        if {[$wire isVia] || [$wire getWireShapeType] ne "FOLLOWPIN"
+            || [[$wire getTechLayer] getName] ne $layer} { continue }
+        lassign [rectangle $wire] x y r t
+        dict lappend rails [expr {($y+$t)/2}] [list $x $r $name]
+      }
+    }
+  }
+  if {![dict size $rails]} { return }
+  foreach row [$block getRows] {
+    lassign [rectangle [$row getBBox]] x y r t
+    set step [$row getSpacing]
+    set spans {}
+    if {[dict exists $rails $y] && [dict exists $rails $t]} {
+      foreach bottom [dict get $rails $y] {
+        lassign $bottom a b net
+        foreach top [dict get $rails $t] {
+          lassign $top c d other
+          if {$net eq $other} { continue }
+          set start [expr {(max($x,$a,$c)-$x+$step-1)/$step}]
+          set end [expr {(min($r,$b,$d)-$x)/$step}]
+          if {$end > $start} { lappend spans [list $start [expr {$end-$start}]] }
+        }
+      }
+    }
+    if {$spans eq [list [list 0 [$row getSiteCount]]]} { continue }
+    foreach span $spans {
+      lassign $span start count
+      odb::dbRow_create $block [$row getName]_pg$start [$row getSite] \
+        [expr {$x+$start*$step}] $y [$row getOrient] HORIZONTAL $count $step
+    }
+    odb::dbRow_destroy $row
+  }
+  if {![llength [$block getRows]]} { error "No powered $tier rows after rail clipping" }
 }
 
 # Preserve the macro halo and the TSV corner clearance on every row rebuild.
@@ -202,6 +248,7 @@ proc pin3d_pdn::mesh {layer row_height level} {
 # Center coordinates are integer DBU. Each trial re-enumerates the same
 # legal sites from the macro checkpoint and receives only selection indices.
 proc pin3d_pdn::candidate_sites {} {
+  variable macro_boxes
   set p [profile]
   set block [ord::get_db_block]
   lassign [rectangle [$block getCoreArea]] lx ly ux uy
@@ -221,6 +268,7 @@ proc pin3d_pdn::candidate_sites {} {
     }
   }
   set margin [ord::microns_to_dbu 1.5]
+  set macro_boxes $blocked
   set sites {}
   foreach net {BOT_VDD BOT_VSS} shift {0 0.5} {
     set begin [expr {$lx+[ord::microns_to_dbu [expr {2+$shift*$pitch}]]}]
@@ -556,23 +604,211 @@ proc pin3d_pdn::add_upper_macro_access {p} {
   }
 }
 
-# PDNGEN can discard an obstructed candidate even on a valid grid.
-# Retain its detailed report on unexpected failures only.
+# Parse every Build marker. Never treat a partial or unfamiliar report as clean.
+proc pin3d_pdn::failed_intersections {path} {
+  set report [join [lines $path] "\n"]
+  if {$report eq ""} { return {} }
+  set types [regexp -all -inline -line {^violation type: (\S+)} $report]
+  if {![llength $types]} { error "Unrecognized PDN via report: $path" }
+  set count 0
+  foreach {match reason} $types {
+    if {$reason eq "Build"} {
+      incr count
+    } elseif {$reason ni {Obstructed Overlapping Ripup}} {
+      error "3D PDN via $reason failure; see $path"
+    }
+  }
+  set failures {}
+  foreach {match lo hi net x y r t} [regexp -all -inline -line -expanded {
+        ^violation\s+type:\s+Build\s+-.*-\s+(\S+)\s+->\s+(\S+)\s*\n
+        \s*srcs:\s+net:(\S+)\s*\n
+        \s*bbox\s*=\s*\(([-.0-9]+),\s*([-.0-9]+)\)\s*-\s*\(([-.0-9]+),\s*([-.0-9]+)\)
+      } $report] {
+    set box [lmap v [list $x $y $r $t] {ord::microns_to_dbu $v}]
+    lappend failures [list $net $box $lo $hi]
+  }
+  if {[llength $failures] != $count} { error "Incomplete Build markers: $path" }
+  return [lsort -unique $failures]
+}
+
+# A narrow X overlap clips a horizontal stripe end, a narrow Y overlap a
+# vertical end. Limit the temporary OBS to the actual reported intersection.
+proc pin3d_pdn::short_end {failure} {
+  lassign $failure net box lo hi
+  lassign $box x y r t
+  set dx [expr {$r-$x}]
+  set dy [expr {$t-$y}]
+  if {$net ni {BOT_VDD BOT_VSS} || min($dx,$dy) <= 0 || $dx == $dy} { return {} }
+  set tech [ord::get_db_tech]
+  set a [$tech findLayer $lo]
+  set b [$tech findLayer $hi]
+  if {$a eq "NULL" || $b eq "NULL" || [$a getDirection] eq [$b getDirection]} { return {} }
+  set dir [expr {$dx < $dy ? "HORIZONTAL" : "VERTICAL"}]
+  set layer [expr {[$a getDirection] eq $dir ? $a : $b}]
+  if {[$layer getDirection] ne $dir || min($dx,$dy) >= [$layer getPitch]} { return {} }
+  return $layer
+}
+
+# An extension must fit in free space. Conservatively exclude whole macros
+# (including TSVs), block OBS, terminals, nearby wires and existing via pads.
+proc pin3d_pdn::free_end {block delta layer wires} {
+  lassign $delta x y r t
+  if {![contains [rectangle [$block getCoreArea]] $delta]} { return 0 }
+  set width [expr {max($r-$x,$t-$y)}]
+  set gap [expr {max([$layer getPitch]+[$layer getWidth],[$layer getSpacing $width $width])}]
+  set area [list [expr {$x-$gap}] [expr {$y-$gap}] [expr {$r+$gap}] [expr {$t+$gap}]]
+  foreach inst [$block getInsts] {
+    if {[[$inst getMaster] isBlock] && [$inst isPlaced] &&
+        [rectangles_overlap $area [rectangle [$inst getBBox]]]} { return 0 }
+  }
+  foreach obs [$block getObstructions] {
+    if {[rectangles_overlap $area [rectangle [$obs getBBox]]]} { return 0 }
+  }
+  foreach term [$block getBTerms] {
+    foreach pin [$term getBPins] {
+      foreach box [$pin getBoxes] {
+        if {[$box getTechLayer] eq $layer && [rectangles_overlap $area [rectangle $box]]} { return 0 }
+      }
+    }
+  }
+  foreach name {BOT_VDD BOT_VSS} {
+    foreach swire [[$block findNet $name] getSWires] {
+      foreach shape [$swire getWires] {
+        if {$shape in $wires || ![rectangles_overlap $area [rectangle $shape]]} { continue }
+        if {![$shape isVia]} {
+          if {[$shape getTechLayer] eq $layer} { return 0 }
+        } else {
+          foreach pad [$shape getViaBoxes 0] {
+            if {[[$pad getTechLayer] getName] eq [$layer getName] && [rectangles_overlap $area [rectangle $pad]]} { return 0 }
+          }
+        }
+      }
+    }
+  }
+  return 1
+}
+
+# Nearest in-range track, accounting for both edges of the via enclosure.
+proc pin3d_pdn::pad_track {tracks center left right} {
+  set start [expr {1+[lsearch -integer -bisect $tracks [expr {$left-1}]]}]
+  set end [lsearch -integer -bisect $tracks $right]
+  if {$start > $end} { return {} }
+  return [nearest_track [lrange $tracks $start $end] $center]
+}
+
+# Repair a physical STRIPE/STRIPE crossing only. Use an existing technology
+# via and both real pad enclosures. Do not change rail widths, TSVs or pins.
+proc pin3d_pdn::extend_end {failure} {
+  lassign $failure name box lo hi
+  set layer [short_end $failure]
+  if {$layer eq ""} { return 0 }
+  set block [ord::get_db_block]
+  set tech [ord::get_db_tech]
+  set via {}
+  foreach v [$tech getVias] {
+    if {[$v isDefault] && [[$v getBottomLayer] getName] eq $lo &&
+        [[$v getTopLayer] getName] eq $hi} { set via $v; break }
+  }
+  if {$via eq ""} { return 0 }
+  foreach pad [$via getBoxes] {
+    set metal [$pad getTechLayer]
+    if {[$metal getType] eq "ROUTING"} { set pads([$metal getName]) [rectangle $pad] }
+  }
+  foreach swire [[$block findNet $name] getSWires] {
+    foreach wire [$swire getWires] {
+      if {[$wire isVia] || [$wire getWireShapeType] ne "STRIPE"} { continue }
+      set tag [[$wire getTechLayer] getName]
+      if {$tag ni [list $lo $hi] || ![contains [rectangle $wire] $box]} { continue }
+      if {[info exists stripe($tag)]} { return 0 }
+      set stripe($tag) $wire
+      set owner($tag) $swire
+    }
+  }
+  lassign $box l b r t
+  foreach tag [list $lo $hi] {
+    if {![info exists stripe($tag)] || ![info exists pads($tag)]} { return 0 }
+    set metal [$stripe($tag) getTechLayer]
+    set grid [$block findTrackGrid $metal]
+    if {$grid eq "NULL"} { return 0 }
+    lassign [rectangle $stripe($tag)] x0 y0 x1 y1
+    lassign $pads($tag) a c d e
+    if {[$metal getDirection] eq "VERTICAL"} {
+      set x [pad_track [$grid getGridX] [expr {($l+$r)/2}] [expr {$x0-$a}] [expr {$x1-$d}]]
+      if {$x eq ""} { return 0 }
+    } else {
+      set y [pad_track [$grid getGridY] [expr {($b+$t)/2}] [expr {$y0-$c}] [expr {$y1-$e}]]
+      if {$y eq ""} { return 0 }
+    }
+  }
+  set tag [$layer getName]
+  set old [rectangle $stripe($tag)]
+  set new $old
+  set delta $old
+  set step [$tech getManufacturingGrid]
+  if {$step <= 0 || $x%$step || $y%$step} { return 0 }
+  set changed 0
+  foreach n [list $lo $hi] {
+    set rect [rectangle $stripe($n)]
+    set pad [lmap v $pads($n) offset [list $x $y $x $y] {expr {$v+$offset}}]
+    if {$n ne $tag} {
+      if {![contains $rect $pad]} { return 0 }
+      continue
+    }
+    foreach i {0 1 2 3} sign {-1 -1 1 1} {
+      set amount [expr {$sign*([lindex $pad $i]-[lindex $rect $i])}]
+      if {$amount <= 0} { continue }
+      incr changed
+      set growth [expr {(($amount+$step-1)/$step)*$step}]
+      if {$growth > 2*[$layer getPitch] || [lindex $box $i] != [lindex $rect $i]} { return 0 }
+      lset new $i [expr {[lindex $rect $i]+$sign*$growth}]
+      lset delta $i [lindex $new $i]
+      lset delta [expr {($i+2)%4}] [lindex $rect $i]
+    }
+    if {![contains $new $pad]} { return 0 }
+  }
+  if {$changed != 1 || ![free_end $block $delta $layer [list $stripe($lo) $stripe($hi)]]} { return 0 }
+  set w $owner($tag)
+  if {[odb::dbSBox_create $w $layer {*}$new STRIPE] eq "NULL" ||
+      [odb::dbSBox_create $w $via $x $y STRIPE] eq "NULL"} { return 0 }
+  odb::dbSBox_destroy $stripe($tag)
+  puts "PDN extended $name $tag $old -> $new, [$via getName] at $x $y DBU"
+  return 1
+}
+
 proc pin3d_pdn::generate {tier taps args} {
+  variable trims
   cut_tsv_rows $tier $taps
   set path [file join $::env(REPORTS_DIR) pdn_3d.${tier}.failed_vias.rpt]
   file delete -force $path
-  pdngen {*}$args -failed_via_report $path
-  if {[file exists $path] && [file size $path]} {
-    set found 0
-    foreach line [lines $path] {
-      if {![regexp {^violation type: ([^ ]+)} $line -> reason]} { continue }
-      if {$reason ni {Obstructed Overlapping Ripup}} { error "3D PDN via $reason failure; see $path" }
-      set found 1
+  set mode {}
+  if {[dict exists $trims $tier]} { lassign [dict get $trims $tier] mode targets }
+  set obs {}
+  try {
+    if {$mode eq "clip"} {
+      foreach failure $targets {
+        set layer [short_end $failure]
+        if {$layer eq ""} { continue }
+        set rect [lindex $failure 1]
+        lappend obs [odb::dbObstruction_create [ord::get_db_block] $layer {*}$rect]
+        puts "PDN clipping $tier [$layer getName] at $rect DBU"
+      }
     }
-    if {!$found} { error "Unrecognized PDN via report: $path" }
+    pdngen {*}$args -failed_via_report $path
+  } finally {
+    foreach ob $obs { odb::dbObstruction_destroy $ob }
   }
-  file delete -force $path
+  if {![file isfile $path]} { return }
+  set failures [failed_intersections $path]
+  if {[llength $failures]} {
+    foreach failure $failures {
+      if {$mode ne "extend" || $failure ni $targets || ![extend_end $failure]} {
+        error "3D PDN via Build failure; see $path"
+      }
+    }
+    file rename $path [file rootname $path].repaired.rpt
+  } else {
+    file delete $path
+  }
 }
 
 # One pass over each finished special net supplies the landing check,
@@ -670,10 +906,8 @@ proc pin3d_pdn::check_access {taps index p} {
   }
 }
 
-# Occupancy is updated before filtering, so a subset cannot invent new sites.
-# Every HBT pad must be contained in the same-net polygons already checked.
-proc pin3d_pdn::insert_hbts {index keep} {
-  set filtered [expr {[dict size $keep] > 0}]
+# Build all legal HBTs once. Every pad must fit in the same-net polygons.
+proc pin3d_pdn::insert_hbts {index} {
   set p [profile]
   lassign [dict get $p faces] bottom top
   set tech [ord::get_db_tech]
@@ -718,11 +952,6 @@ proc pin3d_pdn::insert_hbts {index keep} {
         }
         if {!$clear} { continue }
         dict lappend occupied [list $ix $iy] [list $x $y]
-        if {$filtered} {
-          set site [list $net_name $x $y]
-          if {![dict exists $keep $site]} { continue }
-          dict unset keep $site
-        }
         if {[odb::dbSBox_create $swire $via $x $y STRIPE] eq "NULL"} { error "Failed to create HBT" }
         incr count
       }
@@ -730,7 +959,6 @@ proc pin3d_pdn::insert_hbts {index keep} {
     dict set counts $net_name $count
     if {$count == 0} { error "No legal $net_name HBT intersections" }
   }
-  if {[dict size $keep]} { error "Selected HBT missing from legal intersections" }
   return $counts
 }
 
@@ -756,7 +984,7 @@ proc pin3d_pdn::check_floating_stripes {stage} {
   }
 }
 
-proc pin3d_pdn::validate {taps {create 0} {keep {}}} {
+proc pin3d_pdn::validate {taps {create 0}} {
   set p [profile]
   lassign [pg_pins verify] pins macros
   set index {}
@@ -771,20 +999,16 @@ proc pin3d_pdn::validate {taps {create 0} {keep {}}} {
     set overlap [odb::getRectangles [odb::andSet $power $ground]]
     if {[llength $overlap]} { error "3D PG short on $layer at [rectangle [lindex $overlap 0]] DBU" }
   }
-  if {$create} { set counts [insert_hbts $index $keep] }
+  if {$create} { set counts [insert_hbts $index] }
   check_floating_stripes complete
   foreach name {BOT_VDD BOT_VSS} {
     if {![dict get $counts $name]} { error "Missing $name HBTs" }
   }
-  if {$create && [_get PDN_STEP] ne "trial"} {
+  if {$create || ([info exists ::env(PDN_STEP)] && $::env(PDN_STEP) eq "finish")} {
     set f [open [file join $::env(REPORTS_DIR) pdn_3d.summary.rpt] w]
     puts $f "platform $::env(PLATFORM)\nconnectivity PASS\npg_overlap PASS\nfloating_stripes 0"
     puts $f "tsvs [llength $taps]\nmacros $macros\npg_pin_binding PASS\npg_pins $pins"
     dict for {name count} $counts { puts $f "net $name hbts $count" }
-    if {[_get PDN_SEARCH 0]} {
-      variable work
-      foreach entry [lines $work/selected.rpt] { puts $f "ir_$entry" }
-    }
     close $f
   }
 }
@@ -796,6 +1020,29 @@ proc pin3d_pdn::lines {path} {
   try { return [split [string trim [read $f]] "\n"] } finally { close $f }
 }
 
+# Apply exactly the same HBT selection to the GRT trial and the floorplan.
+proc pin3d_pdn::retain_bonds {path} {
+  set keep {}
+  foreach key [lines $path] { dict set keep $key 1 }
+  if {![dict size $keep]} { error "Empty power HBT selection" }
+  foreach net {BOT_VDD BOT_VSS} {
+    foreach sw [[[ord::get_db_block] findNet $net] getSWires] {
+      foreach wire [$sw getWires] {
+        if {![$wire isVia]} { continue }
+        set via [$wire getTechVia]
+        if {$via eq "NULL" || [$via getName] ne "hb_layer_0"} { continue }
+        set key [list $net {*}[$wire getViaXY]]
+        if {[dict exists $keep $key]} {
+          dict unset keep $key
+        } else {
+          odb::dbSBox_destroy $wire
+        }
+      }
+    }
+  }
+  if {[dict size $keep]} { error "Unmatched power HBT in $path" }
+}
+
 # Local FastRoute snapshot. Use the same SDC, activity and first reporting
 # corner as TaiWei. Primary-input drivers are external to the two dies.
 proc pin3d_pdn::measure {dir sites} {
@@ -803,26 +1050,7 @@ proc pin3d_pdn::measure {dir sites} {
   set base $::env(RESULTS_DIR)/3_legalize
   load_design $base.odb $base.sdc "PDN trial"
   pg_pins verify
-  if {[file exists $dir/keep.sites]} {
-    # Only HBTs changed since legalization. Apply the exact subset before GRT.
-    foreach key [lines $dir/keep.sites] { dict set keep $key 1 }
-    foreach net {BOT_VDD BOT_VSS} {
-      foreach sw [[[ord::get_db_block] findNet $net] getSWires] {
-        foreach wire [$sw getWires] {
-          if {![$wire isVia]} { continue }
-          set via [$wire getTechVia]
-          if {$via eq "NULL" || [$via getName] ne "hb_layer_0"} { continue }
-          set key [list $net {*}[$wire getViaXY]]
-          if {[dict exists $keep $key]} {
-            dict unset keep $key
-          } else {
-            odb::dbSBox_destroy $wire
-          }
-        }
-      }
-    }
-    if {[dict size $keep]} { error "Unmatched power HBT during GRT" }
-  }
+  if {[file exists $dir/keep.sites]} { retain_bonds $dir/keep.sites }
   if {![llength [all_clocks]]} { error "PDN trial requires a clock" }
   source $::env(FASTROUTE_TCL)
   # Routing demand is a FastRoute estimate. Mirrored M1 pins must be visible
@@ -885,8 +1113,7 @@ proc pin3d_pdn::measure {dir sites} {
   if {[_get PDN_RANK 1]} { write_global_route_segments $dir/routes.seg }
 }
 
-# Trial processes cannot move any cell or create a supply terminal in the
-# parent. Only the selected TSV coordinates and HBT subset cross back.
+# A failed trial leaves the original macro placement untouched.
 proc pin3d_pdn::child {dir layout script {input {}} args} {
   set tcl $::env(OPENROAD_SCRIPTS_DIR)
   # Private measurement settings are identical on all three stacks. Do not
@@ -904,35 +1131,57 @@ proc pin3d_pdn::child {dir layout script {input {}} args} {
   }
   set log $dir/[file rootname $script].log
   if {"PDN_STEP=measure" in $args} { set log $dir/grt.log }
-  if {[catch {exec {*}$cmd $tcl/$script << $input >$log 2>@1} why]} {
+  if {[catch {exec {*}$cmd $tcl/$script << $input >$log 2>@1} why opts]} {
+    if {[lindex [dict get $opts -errorcode] 0] ne "CHILDSTATUS"} {
+      error "$script failed ($why), see $log"
+    }
     set f [open $log]
     seek $f [expr {max(0,[file size $log]-2400)}]
     set tail [read $f]
     close $f
-    if {[regexp {DPL-0036|GPL-0301|PDN-0233|Floating stripe or disconnected|3D PG short|no physical .*connection for port|3D PDN via Build failure|PSM-0069} $tail]} {
+    if {"PDN_STEP=trial" in $args && [string first "3D PDN via Build failure" $tail] >= 0} {
+      # Read the actual PDNGEN marker, even if the log ends in a long trace.
+      foreach tier {bottom upper} {
+        set path $dir/pdn_3d.$tier.failed_vias.rpt
+        if {![file isfile $path]} { continue }
+        set failures [failed_intersections $path]
+        if {[llength $failures]} {
+          lassign [lindex $failures 0] net box lo hi
+          return -code error -errorcode [list PDN BUILD $tier $failures] \
+            "$tier $net $lo->$hi via Build at $box DBU"
+        }
+      }
+    }
+    if {[regexp {DPL-0036|GPL-0301|PDN-0179|PDN-0233|No legal .* HBT intersections|Missing BOT_.* HBTs|Floating stripe or disconnected|3D PG short|no physical .*connection for port|PSM-0069} $tail]} {
       return -code error -errorcode {PDN ILLEGAL} "Rejected physical trial, see $log"
     }
     error "$script failed ($why), see $log\n$tail"
   }
 }
 
-proc pin3d_pdn::place {dir taps} {
+proc pin3d_pdn::build_grid {dir taps} {
   file mkdir $dir
   variable site_ids
+  variable trims
   set ids [lmap tap $taps {dict get $site_ids $tap}]
   set src $::env(RESULTS_DIR)
   set stem [_get ORD_PARTITION_INPUT 2_3_physical_synth]
-  if {[file exists $src/$stem.incomplete]} { error "Incomplete placement seed $stem" }
   set inputs {2_5_place_macro_bottom.def 2_5_place_macro_bottom.sdc 1_synth.sdc}
   # Mixed-technology remapping can add inverters without a 2D counterpart.
   # Use TaiWei's standalone GPL initialization on the private 3D checkpoint.
-  if {[dict get [profile] use_2d_seed]} { lappend inputs $stem.odb $stem.def }
+  if {[_get PDN_SEARCH 0] && [dict get [profile] use_2d_seed]} {
+    if {[file exists $src/$stem.incomplete]} { error "Incomplete placement seed $stem" }
+    lappend inputs $stem.odb $stem.def
+  }
   foreach file $inputs {
     if {[file isfile $src/$file] && ![file exists $src/$file.stale]} {
       file link -symbolic $dir/$file [file normalize $src/$file]
     }
   }
-  child $dir $dir pdn_3d.tcl $ids PDN_STEP=trial
+  child $dir $dir pdn_3d.tcl [list $ids $trims] PDN_STEP=trial
+}
+
+proc pin3d_pdn::place {dir} {
   child $dir $dir global_place_3d.tcl
   child $dir $dir legalize_3d.tcl
 }
@@ -1000,6 +1249,144 @@ proc pin3d_pdn::pair {dir taps action seen} {
   return $chosen
 }
 
+# Rebuild the same candidate on its clean checkpoint for each geometry
+# attempt. A failed clip must not affect the extension or the next candidate.
+proc pin3d_pdn::try_stripes {dir taps action counter retries} {
+  upvar 1 $counter attempt
+  variable trims
+  set trims {}
+  set marker {}
+  set tier {}
+  while {$attempt <= $retries} {
+    set next {}
+    try {
+      build_grid $dir $taps
+      if {$attempt} { puts "PDN [file tail $dir] recovered after $attempt rejected grids" }
+      return [list 1 {}]
+    } trap {PDN BUILD} {msg opts} {
+      lassign [dict get $opts -errorcode] _ _ tier failures
+      if {![dict exists $trims $tier]} {
+        set marker [lindex $failures 0]
+        set next clip
+      }
+    } trap {PDN ILLEGAL} msg {
+      if {$action eq "seed" && !$attempt} { error $msg }
+    }
+    file rename $dir $dir.rejected$attempt
+    puts "PDN $action rejected: $msg (see $dir.rejected$attempt)"
+    incr attempt
+    if {$next eq ""} {
+      if {$tier eq "" || [lindex [dict get $trims $tier] 0] ne "clip"} { break }
+      set failures [lindex [dict get $trims $tier] 1]
+      set next extend
+    }
+    dict set trims $tier [list $next $failures]
+    if {$attempt <= $retries} { puts "PDN retry $next on $tier with unchanged TSVs" }
+  }
+  return [list 0 $marker]
+}
+
+# Estimate the channel needed by a repair strap from the actual layer spacing
+# and via pads. PDNGEN may resize a strap, so this is a preference, not a veto.
+proc pin3d_pdn::repair_moves {taps movable marker} {
+  variable site_ids
+  variable macro_boxes
+  lassign $marker net box lo hi
+  lassign $box l b r t
+  set tech [ord::get_db_tech]
+  set gap [expr {2*max([[$tech findLayer $lo] getSpacing],[[$tech findLayer $hi] getSpacing])}]
+  foreach via [$tech getVias] {
+    if {[[$via getBottomLayer] getName] ne $lo || [[$via getTopLayer] getName] ne $hi} { continue }
+    set pad [$via getBBox]
+    incr gap [expr {max([$pad xMax]-[$pad xMin],[$pad yMax]-[$pad yMin])}]
+    break
+  }
+  set step [ord::microns_to_dbu [dict get [profile] step]]
+  set half [ord::microns_to_dbu 1.5]
+  set obstacles $macro_boxes
+  foreach tap $taps {
+    lassign $tap rail x y
+    lappend obstacles [list [expr {$x-$half}] [expr {$y-$half}] [expr {$x+$half}] [expr {$y+$half}]]
+  }
+  set moves {}
+  foreach old $movable {
+    lassign $old rail x y
+    set dx [expr {abs($x-($l+$r)/2)}]
+    set dy [expr {$y-($b+$t)/2}]
+    # Try the nearest rail of the reported polarity first, moving away
+    # from the marker along the feed. A neighbouring rail can also clip it.
+    foreach offset {-1 1 -2 2} {
+      set ny [expr {$y+$offset*$step}]
+      set new [list $rail $x $ny]
+      if {![dict exists $site_ids $new] || $new in $taps} { continue }
+      set cost [expr {$dx+abs($dy)+abs($offset)*$step
+                      +($rail ne $net)*$step/2+($offset*$dy<0)*$step/4}]
+      foreach rect $obstacles {
+        lassign $rect x0 y0 x1 y1
+        set space [expr {max($x0-$x,$x-$x1,$y0-$ny,$ny-$y1)-$half}]
+        if {$space < $gap} { incr cost $step }
+      }
+      lappend moves [list $cost $old $new]
+    }
+  }
+  return [lsort -integer -index 0 $moves]
+}
+
+# A geometry rejection costs no placement, FastRoute or IR iteration. Always
+# restart at the unchanged macro DEF. Remember combinations, never ban a site.
+proc pin3d_pdn::legal_grid {dir taps action seen_var {layout {}}} {
+  upvar 1 $seen_var seen
+  set retries 8
+  set attempt 0
+  set queue {}
+  if {$action eq "seed"} { lappend queue [list $taps {} 0] }
+  set markers {}
+  while {$attempt <= $retries} {
+    while {[llength $queue] && [dict exists $seen [lindex $queue 0 0]]} {
+      set queue [lrange $queue 1 end]
+    }
+    if {![llength $queue]} {
+      if {$action eq "seed"} { break }
+      set move [pair $layout $taps $action $seen]
+      if {![llength $move]} { break }
+      lappend queue $move
+      set markers {}
+    }
+    lassign [lindex $queue 0] next edits gain
+    set queue [lrange $queue 1 end]
+    dict set seen $next 1
+    lassign [try_stripes $dir $next $action attempt $retries] valid marker
+    if {$valid} { return [list $next $edits $gain] }
+    # A failed deletion may only select another pair. Never move a retained TSV.
+    if {$action eq "remove" || $marker eq "" || [dict exists $markers $marker]} { continue }
+    dict set markers $marker 1
+    set movable [expr {$action eq "seed" ? $next : $edits}]
+    if {$action eq "add" && ![info exists score]} {
+      foreach row [order $layout add] { dict set score [lindex $row 1] [lindex $row 0] }
+    }
+    set alternatives {}
+    foreach move [repair_moves $next $movable $marker] {
+      lassign $move cost old new
+      set alt $next
+      lset alt [lsearch -exact $next $old] $new
+      set alt [lsort $alt]
+      if {[dict exists $seen $alt]} { continue }
+      set pair $edits
+      set value $gain
+      if {$action eq "add"} {
+        if {![dict exists $score $new]} { continue }
+        lset pair [lsearch -exact $edits $old] $new
+        set value [expr {$gain-[dict get $score $old]+[dict get $score $new]}]
+      }
+      lappend alternatives [list $alt $pair $value]
+      if {[llength $alternatives] >= ($action eq "seed" ? $retries : 2)} { break }
+    }
+    set queue [concat $alternatives $queue]
+  }
+  if {$action eq "seed"} { error "No legal initial PDN after $attempt attempts (see $dir.rejected*)" }
+  return {}
+}
+
 proc pin3d_pdn::record {dir action status {gain 0} {change {}}} {
   variable work
   variable metrics
@@ -1008,6 +1395,27 @@ proc pin3d_pdn::record {dir action status {gain 0} {change {}}} {
   close $f
   lassign $metrics($dir) peak norm tsv hbt
   puts [format "PDN %s %s %s TSV=%d HBT=%d IR=%.4f%%" [file tail $dir] $action $status $tsv $hbt [expr {100*$peak}]]
+}
+
+# Publish the validated pre-GPL files, never the analytical 3_legalize DB.
+# The DEF only needs editing when the verified HBT subset differs.
+proc pin3d_pdn::publish {layout {keep {}}} {
+  variable work
+  set grid $layout
+  set report $layout
+  if {$keep ne "" || [pin3d_stage_images_enabled]} {
+    set report $work/finish
+    file mkdir $report/images
+    child $report $layout pdn_3d.tcl $keep PDN_STEP=finish SKIP_STAGE_IMAGES=[_get SKIP_STAGE_IMAGES 0]
+    if {$keep ne ""} { set grid $report }
+    foreach path [glob -nocomplain $report/images/*.webp] {
+      file mkdir $::env(REPORTS_DIR)/images
+      file copy -force $path $::env(REPORTS_DIR)/images
+    }
+  }
+  foreach ext {v sdc} { file copy -force $layout/2_floorplan.$ext $::env(RESULTS_DIR) }
+  file copy -force $grid/2_floorplan.def $::env(RESULTS_DIR)
+  file copy -force $report/pdn_3d.summary.rpt $::env(REPORTS_DIR)
 }
 
 proc pin3d_pdn::search {root sites taps} {
@@ -1020,6 +1428,13 @@ proc pin3d_pdn::search {root sites taps} {
   foreach site $sites { dict set site_ids $site [dict size $site_ids] }
   set work $root
   file mkdir $work
+  set seen {}
+  set layout $work/initial
+  if {![_get PDN_SEARCH 0]} {
+    legal_grid $layout $taps seed seen
+    publish $layout
+    return
+  }
   set target [_get PDN_IR_TARGET 0.055]
   set guard [_get PDN_TSV_TARGET 0.05]
   set limit [_get PDN_TSV_ITERS 3]
@@ -1030,24 +1445,21 @@ proc pin3d_pdn::search {root sites taps} {
   set f [open $work/history.tsv w]
   puts $f "trial\taction\tstatus\tpeak\tL12\ttsv\thbt\tpower_W\tmacro_W\tbottom\tupper\tgain\tedits"
   close $f
-  set snapshot_taps $taps
-  set layout $work/initial
-  place $layout $taps
+  lassign [legal_grid $layout $taps seed seen] taps
+  place $layout
   set peak [evaluate $layout $layout $layout [expr {$limit > 0 || $hlimit > 0}]]
   record $layout seed measured
-  set seen [dict create $taps 1]
   set nt [llength $taps]
   set counts [dict create add $nt remove $nt hbt [lindex $metrics($layout) 3]]
   set snapshot $layout
   for {set i 1} {$i <= $limit} {incr i} {
     set action [expr {$peak > $guard ? "add" : "remove"}]
-    set move [pair $layout $taps $action $seen]
-    if {![llength $move]} { puts "PDN no unseen TSV pair"; break }
-    lassign $move next edits gain
-    dict set seen $next 1
     set dir $work/tsv$i
+    set move [legal_grid $dir $taps $action seen $layout]
+    if {![llength $move]} { puts "PDN no legal TSV edit within retry budget"; break }
+    lassign $move next edits gain
     try {
-      place $dir $next
+      place $dir
       set route [expr {$i == $limit ? $dir : $snapshot}]
       set trial [evaluate $dir $dir $route 1]
     } trap {PDN ILLEGAL} msg { puts $msg; continue }
@@ -1061,7 +1473,6 @@ proc pin3d_pdn::search {root sites taps} {
     set layout $dir
     if {$route eq $dir} {
       set snapshot $dir
-      set snapshot_taps $taps
     }
   }
   if {$layout ne $snapshot} {
@@ -1076,16 +1487,22 @@ proc pin3d_pdn::search {root sites taps} {
     } else {
       record $check refresh rejected
       set layout $snapshot
-      set taps $snapshot_taps
       set peak $seed_peak
     }
   }
-  set keep {}
   set chosen $snapshot
   if {$peak <= $target && $hlimit} {
     set chosen [trim_bonds $snapshot $layout $peak $target $hlimit]
-    if {$chosen ne $snapshot} {
-      foreach key [lines $chosen/keep.sites] { dict set keep $key 1 }
+  }
+  if {$chosen eq $snapshot} {
+    publish $layout
+  } else {
+    try {
+      publish $layout $chosen/keep.sites
+    } trap {PDN ILLEGAL} msg {
+      puts "PDN $msg. Restoring the verified full-HBT grid."
+      set chosen $snapshot
+      publish $layout
     }
   }
   set peak [lindex $metrics($chosen) 0]
@@ -1097,7 +1514,9 @@ proc pin3d_pdn::search {root sites taps} {
   set f [open $work/selected.rpt w]
   puts $f "layout [file tail $layout]\nevaluation [file tail $chosen]\npeak $peak\ntarget $target\nstatus $status"
   close $f
-  return [list $taps $keep]
+  set f [open $::env(REPORTS_DIR)/pdn_3d.summary.rpt a]
+  foreach entry [lines $work/selected.rpt] { puts $f "ir_$entry" }
+  close $f
 }
 
 # Remove low-contribution HBTs until the available IR margin runs out.
