@@ -12,6 +12,20 @@ Keep the platform, design, variant, commits and the first failing command togeth
 | DRC is zero but timing fails | Read setup and hold counts in `6_finish.rpt` separately from `5_route_drc_count.txt` and electrical checks. | Confirm clocks and [extraction settings](RC-evaluation-policy.md) before changing placement or repair. |
 | Two macros overlap in a combined view | Inspect the upper and bottom images separately and check fixed status, rows, halos and blockages on each die. | Overlap across dies can be legal. Investigate same-die overlaps and blockages that survive an inactive-tier switch. |
 
+## OpenROAD 2D legalization
+
+On `asap7_nangate45_3D/swerv_wrapper`, the first `detailed_placement` can leave
+cells unplaced and report `DPL-0036`. Running `improve_placement` on that state
+can then trigger `bad optional access`.
+
+Both 2D drivers keep the first displacement settings. On `DPL-0036`, they restore
+the entry coordinates, orientations and placement statuses before retrying once.
+`ORD_2D_DPL_RETRY_MAX_DISPLACEMENT` defaults to `300 300` in microns (X and Y).
+Set it to an empty value to disable the retry. Check the log for `DPL_2D_RETRY`
+and `DPL_2D_RECOVERED`. A failed retry, a failed `check_placement` or any other
+placement error stops the stage. The final legalization after mirroring still
+must pass before the flow writes the physical synthesis outputs.
+
 ## Innovus tie cell names
 
 A SweRV wrapper DesignOpt run on Nangate45 reached the supply reconnection code and reported `IMPDB-1212`. The failing names contained bus indices such as `[1]`. The log showed an extra pair of braces around an instance name. A placement check alone cannot establish that power connections were accepted.

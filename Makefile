@@ -127,6 +127,9 @@ export CDS_RC_MODE ?= qrc
 export CDS_PROCESS_NODE ?= $(if $(filter lef,$(CDS_RC_MODE)),45,$(PROCESS))
 export CDS_DRC_NODE ?= $(if $(filter 7,$(PROCESS)),N7,unspecified)
 export CDS_GENERATE_VIAS ?= 1
+# Retry only DPL-0036 from the original 2D placement, once, before DPO.
+# Distances are microns. An empty value disables the recovery attempt.
+export ORD_2D_DPL_RETRY_MAX_DISPLACEMENT ?= 300 300
 export CORE_ASPECT_RATIO ?= $(or $(ASPECT_RATIO),1.0)
 export DETAILED_ROUTE_END_ITERATION ?= 20
 ifneq (,$(filter %_3D,$(PLATFORM)))

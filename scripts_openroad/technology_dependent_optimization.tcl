@@ -13,6 +13,7 @@
 source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/physical_synth_utils.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/placement_recovery.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/report_metrics.tcl
 
 # 1. Use a private directory for intermediate snapshots and reports.
@@ -118,16 +119,9 @@ if {[find_macros] ne ""} {
 log_cmd set_placement_padding -global \
     -left $::env(CELL_PAD_IN_SITES_DETAIL_PLACEMENT) \
     -right $::env(CELL_PAD_IN_SITES_DETAIL_PLACEMENT)
-# As in the 2D flow's legalization recovery, only DPL-0036 permits one
-# improvement/retry pass. Every other error and the final placement must fail
-# normally; never publish an illegal placement.
-set initial_dpl_code [catch {log_cmd detailed_placement} initial_dpl_message initial_dpl_options]
-if {$initial_dpl_code} {
-  if {![string match "*DPL-0036*" $initial_dpl_message]} {
-    return -options $initial_dpl_options $initial_dpl_message
-  }
-  puts "TECH_OPT_DP_RETRY initial_dpl_failed=$initial_dpl_message"
-}
+# Improvement requires a legal input. A bounded DPL retry restores the
+# original positions and must pass check_placement before reaching DPO.
+pin3d_legalize_2d 2d_opt
 log_cmd improve_placement
 log_cmd optimize_mirroring
 log_cmd detailed_placement

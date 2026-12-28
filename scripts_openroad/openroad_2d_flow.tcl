@@ -4,6 +4,7 @@
 source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/util.tcl
 source $::env(OPENROAD_SCRIPTS_DIR)/opt_lg_design.tcl
+source $::env(OPENROAD_SCRIPTS_DIR)/placement_recovery.tcl
 
 proc save_2d_stage {stage_name} {
   set result_base [file join $::env(RESULTS_DIR) $stage_name]
@@ -31,31 +32,11 @@ proc save_2d_stage {stage_name} {
 
 proc legalize_inserted_cells {stage_name} {
   puts "INFO(OR): Legalizing cells inserted during $stage_name"
-  set dpl_args {}
+  set limits {}
   if {[info exists ::env(PLATFORM)] && $::env(PLATFORM) eq "asap7"} {
-    set dpl_args [list -max_displacement {100 100}]
+    set limits {100 100}
   }
-
-  set failed [catch {log_cmd detailed_placement {*}$dpl_args} message options]
-  if {$failed} {
-    if {![string match "*DPL-0036*" $message]} {
-      return -options $options $message
-    }
-    # Keep the original DPL diagnostic even if the retry fails inside a
-    # different command. Utilization is measured after the repair.
-    set utilization [format "%.2f%%" [expr {100 * [rsz::utilization]}]]
-    set failure "$message during $stage_name (utilization=$utilization)"
-    puts "WARN(OR): $failure"
-    puts "INFO(OR): Running improve_placement before strict legalization retry"
-    try {
-      log_cmd improve_placement
-      log_cmd optimize_mirroring
-      log_cmd detailed_placement {*}$dpl_args
-    } on error {retry_error retry_options} {
-      return -options $retry_options "$failure. Legalization retry failed: $retry_error"
-    }
-  }
-  check_placement -verbose
+  pin3d_legalize_2d $stage_name $limits
 }
 
 set DEF_IN 2_2_floorplan_io.def
