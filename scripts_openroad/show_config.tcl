@@ -110,14 +110,14 @@ show_options {Run and floorplan (CORE_UTILIZATION in percent)} {
 if {[file tail $::env(CONFIG_FILE)] eq "config2d.mk"} {
   show_options {2D physical synthesis and partition} {
     SYNTH_HDL_FRONTEND SYNTH_HIERARCHICAL ABC_AREA SYNTH_ARGS SDC_FILE
-    RESYNTH_AREA_RECOVER RESYNTH_TIMING_RECOVER TNS_END_PERCENT
+    RESYNTH_AREA_RECOVER RESYNTH_TIMING_RECOVER TNS_END_PERCENT MAX_FANOUT_2D
     ORD_PARTITION_INPUT PIN3D_PARTITION_IO_POLICY PIN3D_PARTITION_ESTIMATE_RC
     PAR_SEED PAR_BAL_ITERATION TIER_PARTITION_ARGS
   }
   show_partition_sweep
   puts "\nRepair switches (1 skips, 0 follows stage policy)"
   show_repair FLOORPLAN {DESIGN TIMING}
-  show_repair 2D_OPT {DESIGN TIMING TIE_FANOUT}
+  show_repair 2D_OPT {DESIGN TIMING TIE_FANOUT POST_DP}
 } else {
   show_options {Macro placement, PDN and placement} {
     PIN3D_MACRO_PLACER MACRO_PLACE_HALO MACRO_PLACE_HALO_UPPER MACRO_PLACE_HALO_BOTTOM

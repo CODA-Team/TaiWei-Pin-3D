@@ -56,9 +56,13 @@ Pre-CTS DesignOpt options (ord-check-design-opt validates without running OpenRO
   SETUP_SLACK_MARGIN overrides both setup percentages in the design time unit.
   TNS_END_PERCENT sets the percentage for -repair_tns (default 100).
 
+2D Opt fanout:
+  MAX_FANOUT_2D=32        Apply before GPL, retaining tighter SDC limits. Use 0 for SDC only.
+
 Stage repair switches (1 skips repair, 0 follows that stage's normal settings):
   SKIP_FLOORPLAN_REPAIR   Skip repair around optional 2D timing restructure
-  SKIP_2D_OPT_REPAIR      Omit timing-driven GPL, timing and tie repair
+  SKIP_2D_OPT_REPAIR      Keep SDC limits and omit timing-driven GPL and all 2D Opt repairs
+  SKIP_2D_OPT_REPAIR_POST_DP  Omit only the repair pass after placement improvement
   SKIP_DESIGN_OPT_REPAIR  Skip buffer removal, electrical, timing and tie repair on both dies
   SKIP_CTS_OWNER_REPAIR   Build the tree without inverter, clock-net or timing repair
   SKIP_CTS_POST_REPAIR    Skip receive-side clock-net and timing repair

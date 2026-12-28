@@ -22,7 +22,8 @@ repair_3d_cts=(SKIP_CTS_3D_REPAIR SKIP_CTS_3D_REPAIR_CLOCK_INVERTERS SKIP_CTS_3D
 
 check_repair_switches() {
   local name value
-  for name in "${repair_floorplan[@]}" "${repair_2d_opt[@]}" "${repair_design_opt[@]}" \
+  [[ "${MAX_FANOUT_2D:-32}" =~ ^(0|[1-9][0-9]*)$ ]] || flow_error "MAX_FANOUT_2D must be a non-negative integer"
+  for name in "${repair_floorplan[@]}" "${repair_2d_opt[@]}" SKIP_2D_OPT_REPAIR_POST_DP "${repair_design_opt[@]}" \
               "${repair_owner[@]}" "${repair_post[@]}" "${repair_grt[@]}" "${repair_drt[@]}" \
               "${repair_3d_dp[@]}" "${repair_3d_cts[@]}"; do
     [[ "${!name:-0}" =~ ^[01]$ ]] || flow_error "$name must be 0 or 1"
@@ -83,7 +84,8 @@ run_make() {
   options=("DESIGN_CONFIG=$config" "DESIGN_NICKNAME=$DESIGN_NICKNAME" "FLOW_VARIANT=$FLOW_VARIANT")
   # Aggregate Make targets inherit the same command-line overrides as their
   # individual steps. Unset options leave design/platform defaults in effect.
-  local -a frontend=("${repair_floorplan[@]}" "${repair_2d_opt[@]}")
+  local -a physical_synth=("${repair_2d_opt[@]}" MAX_FANOUT_2D SKIP_2D_OPT_REPAIR_POST_DP)
+  local -a frontend=("${repair_floorplan[@]}" "${physical_synth[@]}")
   local -a partition=(PIN3D_IO_FEEDBACK PIN3D_PARTITION_IO_POLICY PIN3D_PARTITION_ESTIMATE_RC
                       PAR_BAL_ITERATION PAR_SEED PAR_JOBS TIER_PARTITION_ARGS)
   local -a tier_policy=(PIN3D_ALLOW_NET_FLOW TIER_ALLOW_NET PIN3D_INACTIVE_TIER_DONT_TOUCH)
@@ -133,7 +135,7 @@ run_make() {
     cds-final) overrides=(CDS_SI_AWARE CDS_FINAL_RC_MODE CDS_FINAL_SPEF) ;;
     ord-floorplan|ord-3dsyn-handoff) overrides=("${repair_floorplan[@]}") ;;
     ord-io|ord-3d-io) overrides=(PIN3D_IO_FEEDBACK) ;;
-    ord-2d-opt) overrides=("${repair_2d_opt[@]}") ;;
+    ord-2d-opt) overrides=("${physical_synth[@]}") ;;
     ord-preplace) overrides=("${frontend[@]}" PIN3D_IO_FEEDBACK) ;;
     ord-tier-partition|cds-tier-partition) overrides=("${partition[@]}") ;;
     ord-test-partition) overrides=("${partition[@]}" PAR_FIXED_SEED PAR_SEEDS_PER_POINT PAR_LOG_ONLY) ;;

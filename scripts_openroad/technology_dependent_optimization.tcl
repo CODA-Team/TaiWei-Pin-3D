@@ -5,9 +5,9 @@
 # optimize: start from the unmodified 2D IO DEF on every invocation.
 # Input:  1_synth.sdc and either 1_synth.v or 2_2_floorplan_io.def.
 # Output: 2_3_physical_synth.odb/.def/.v after check_placement.
-# SKIP_2D_OPT_REPAIR=1 disables GPL's resizer and timing/tie repair.
-# DESIGN controls timing-driven GPL. TIMING controls the explicit repair
-# after GPL. TIE_FANOUT controls tie cell replication.
+# SKIP_2D_OPT_REPAIR=1 keeps the SDC and skips GPL resizing and repairs.
+# DESIGN controls timing-driven GPL and post-DP electrical repair.
+# TIMING controls both timing passes. TIE_FANOUT controls tie replication.
 # ============================================================
 
 source $::env(OPENROAD_SCRIPTS_DIR)/load.tcl
@@ -45,11 +45,14 @@ set skip_repair [stage_skip_repair SKIP_2D_OPT_REPAIR]
 set skip_design [repair_step_skipped SKIP_2D_OPT_REPAIR_DESIGN $skip_repair]
 set skip_timing [repair_step_skipped SKIP_2D_OPT_REPAIR_TIMING $skip_repair]
 set skip_ties   [repair_step_skipped SKIP_2D_OPT_REPAIR_TIE_FANOUT $skip_repair]
+set skip_post_dp [repair_step_skipped SKIP_2D_OPT_REPAIR_POST_DP $skip_repair]
 
 # 2. Refine IO using the coarse placement, then place any macros.
 # Keep tap, endcap, filler and PDN insertion out of the partition netlist.
 tech_opt_require_file $DEF_IN "ord-io DEF"
-load_design $DEF_IN $SDC_IN "2D physical synthesis"
+set fanout_limit [_get MAX_FANOUT_2D 32]
+if {$skip_repair} { set fanout_limit 0 }
+tech_opt_load_design $DEF_IN $SDC_IN $fanout_limit
 source $::env(OPENROAD_SCRIPTS_DIR)/placement_utils.tcl
 
 tech_opt_check_partition_content [file join $stage_reports input_content.rpt] input
@@ -122,8 +125,13 @@ log_cmd set_placement_padding -global \
 # Improvement requires a legal input. A bounded DPL retry restores the
 # original positions and must pass check_placement before reaching DPO.
 pin3d_legalize_2d 2d_opt
+puts "TECH_OPT_STAGE improve_placement"
 log_cmd improve_placement
 log_cmd optimize_mirroring
+if {!$skip_post_dp} {
+  tech_opt_post_dp_repair $skip_design $skip_timing
+}
+puts "TECH_OPT_STAGE final_detailed_placement"
 log_cmd detailed_placement
 log_cmd check_placement -verbose
 puts "TECH_OPT_DP_CHECK_PASSED"

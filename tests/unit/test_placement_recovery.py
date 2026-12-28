@@ -107,7 +107,7 @@ class PlacementRecoveryTests(unittest.TestCase):
         if stage == "physical_synth":
             source = (SCRIPTS / "technology_dependent_optimization.tcl").read_text()
             body = source.split("# 5. Legalize", 1)[1]
-            body = "# 5. Legalize" + body.split("log_cmd estimate_parasitics", 1)[0]
+            body = "set skip_post_dp 1\n# 5. Legalize" + body.split("log_cmd estimate_parasitics", 1)[0]
         elif stage == "standalone":
             source = (SCRIPTS / "openroad_2d_flow.tcl").read_text()
             body = "proc legalize_inserted_cells" + source.split(

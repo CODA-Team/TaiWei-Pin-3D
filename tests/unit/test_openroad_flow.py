@@ -214,9 +214,19 @@ class LauncherTests(unittest.TestCase):
             self.assertIn(f"DESIGN_CONFIG={self.config.with_name(config)}", line.split())
             self.record.unlink()
 
+    def test_2d_opt_fanout_and_late_repair_overrides(self):
+        for target in ("ord-2d-opt", "ord-preplace", "ord-3d-flow-2dpart",
+                       "ord-tier-partition", "ord-2d_flow", "ord-design-opt"):
+            line = self.launch(target=target, MAX_FANOUT_2D="0", SKIP_2D_OPT_REPAIR_POST_DP="1")[-1]
+            uses_opt = target in ("ord-2d-opt", "ord-preplace", "ord-3d-flow-2dpart")
+            self.assertEqual("MAX_FANOUT_2D=0" in line.split(), uses_opt, target)
+            self.assertEqual("SKIP_2D_OPT_REPAIR_POST_DP=1" in line.split(), uses_opt, target)
+
     def test_invalid_repair_switch_fails_before_clean(self):
+        for limit in ("-1", "1.5", "foo"):
+            self.launch(MAX_FANOUT_2D=limit, success=False)
         for name in ("SKIP_DRT_REPAIR", "SKIP_GRT_REPAIR_SETUP", "SKIP_CTS_3D_REPAIR_TIMING",
-                     "SKIP_INCREMENTAL_REPAIR"):
+                     "SKIP_INCREMENTAL_REPAIR", "SKIP_2D_OPT_REPAIR_POST_DP"):
             self.launch(**{name: "2"}, success=False)
         self.assertFalse(self.record.exists())
         self.assertTrue((self.dest / "keep").exists())

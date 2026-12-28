@@ -143,6 +143,25 @@ Use the [external stage interface](stage_exchange.md) to exchange DEF, structura
 
 Use a Tcl list for each `*_ARGS` variable. For example, `GLOBAL_ROUTE_ARGS='-congestion_iterations 30 -grid_origin {0 0}'` passes two options. [get_env_args and log_cmd](../scripts_openroad/util.tcl) handle list parsing and command logging. Leave an option unset to keep the design or platform default.
 
+### 2D Opt fanout and placement repair
+
+`ord-2d-opt` reads the original SDC for its synthesis baseline. In the separate
+optimization process, `MAX_FANOUT_2D` defaults to 32 before timing-driven global
+placement. A tighter design limit takes precedence, so a design constrained to
+16 keeps 16. The log records both values under `TECH_OPT_MAX_FANOUT`. The flow
+leaves the input SDC unchanged. Partition and subsequent stages continue to
+read the original constraints.
+
+Global placement handles the first electrical repair. Timing repair and tie
+replication run before legalization. After placement improvement and mirroring,
+the flow estimates placement parasitics, runs `repair_design`, refreshes the
+estimate for the changed netlist and runs `repair_timing`. Final legalization
+and `check_placement` precede the last RC estimate, timing report and outputs.
+
+Use `MAX_FANOUT_2D=0` for the SDC limit alone. Set
+`SKIP_2D_OPT_REPAIR_POST_DP=1` to omit just the second repair pass. Combining
+these two options retains the original repair sequence with guarded legalization.
+
 ### Stage repair switches
 
 Use `1` to skip a stage's repairs. To skip one operation, append its suffix to
@@ -155,7 +174,7 @@ writes still run.
 | Target | Stage switch | Operation suffixes | Scope |
 | --- | --- | --- | --- |
 | `ord-floorplan` | `SKIP_FLOORPLAN_REPAIR` | `_DESIGN`, `_TIMING` | Both sides of the optional timing restructure. |
-| `ord-2d-opt` | `SKIP_2D_OPT_REPAIR` | `_DESIGN`, `_TIMING`, `_TIE_FANOUT` | `_DESIGN` disables the resizer inside timing-driven GPL. Routability-driven GPL stays on. `_TIMING` controls the later `repair_timing` command. |
+| `ord-2d-opt` | `SKIP_2D_OPT_REPAIR` | `_DESIGN`, `_TIMING`, `_TIE_FANOUT`, `_POST_DP` | The stage switch also disables the fanout override. `_DESIGN` skips timing-driven GPL and post-DP electrical repair. `_TIMING` skips both timing passes. `_POST_DP` skips only the repairs after mirroring. |
 | `ord-design-opt` | `SKIP_DESIGN_OPT_REPAIR` | `_DESIGN`, `_TIMING`, `_TIE_FANOUT` | `_DESIGN` skips buffer removal and electrical repair. `_TIMING` skips setup and power recovery. `PIN3D_LOCAL_TREE_ENABLE` separately controls local trees. |
 | `ord-cts` | `SKIP_CTS_OWNER_REPAIR` | `_CLOCK_INVERTERS`, `_CLOCK_NETS`, `_TIMING` | `_CLOCK_NETS` covers both `-repair_clock_nets` in `CTS_ARGS` and optional extra repair after building the tree. |
 | `ord-cts-post` | `SKIP_CTS_POST_REPAIR` | `_CLOCK_NETS`, `_TIMING` | Receive-side repairs. The first legalization always runs. The second follows timing repair. |

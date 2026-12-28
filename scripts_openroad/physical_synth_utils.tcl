@@ -1,5 +1,57 @@
-# 2D physical synthesis diagnostics and intermediate snapshots.
-# Keep these helpers independent of the order of the optimization passes.
+# Helpers specific to the OpenROAD 2D physical synthesis process.
+
+# OpenSTA overwrites a cell limit on a second set_max_fanout. Observe the
+# resolved design value during read_sdc, including Tcl expressions and
+# sourced constraints. Port limits go through a separate setter.
+proc tech_opt_capture_fanout {cmd code result op} {
+  lassign $cmd setter cell minmax value
+  if {!$code && $minmax eq "max" && [get_name $cell] eq [current_design]} {
+    set ::tech_opt_sdc_fanout $value
+  }
+}
+
+proc tech_opt_load_design {def sdc limit} {
+  if {![regexp {^(0|[1-9][0-9]*)$} $limit] || ![string is integer -strict $limit]} {
+    error "MAX_FANOUT_2D must be a non-negative integer, got '$limit'"
+  }
+  if {$limit == 0} {
+    load_design $def $sdc "2D physical synthesis"
+    puts "TECH_OPT_MAX_FANOUT requested=0 effective=SDC"
+    return
+  }
+  set setter ::sta::set_cell_fanout_limit
+  if {![llength [info commands $setter]]} {
+    error "Cannot inspect the SDC fanout limit on this OpenSTA build. Use MAX_FANOUT_2D=0 to keep the SDC."
+  }
+  set ::tech_opt_sdc_fanout ""
+  trace add execution $setter leave tech_opt_capture_fanout
+  set code [catch {load_design $def $sdc "2D physical synthesis"} message options]
+  trace remove execution $setter leave tech_opt_capture_fanout
+  set effective $::tech_opt_sdc_fanout
+  unset ::tech_opt_sdc_fanout
+  if {$code} { return -options $options $message }
+  if {$effective eq "" || $limit < $effective} {
+    set_max_fanout $limit [current_design]
+    set effective $limit
+  }
+  puts "TECH_OPT_MAX_FANOUT requested=$limit effective=$effective"
+}
+
+proc tech_opt_post_dp_repair {skip_design skip_timing} {
+  if {$skip_design && $skip_timing} { return }
+  # Improvement changes pin locations. Electrical repair can then change
+  # topology again, so refresh placement RC before each enabled pass.
+  if {!$skip_design} {
+    log_cmd estimate_parasitics -placement
+    puts "TECH_OPT_STAGE incremental_design_repair"
+    repair_design_helper
+  }
+  if {!$skip_timing} {
+    log_cmd estimate_parasitics -placement
+    puts "TECH_OPT_STAGE incremental_timing_repair"
+    repair_timing_helper
+  }
+}
 
 proc tech_opt_require_file {path label} {
   if {![file isfile $path] || [file size $path] == 0} {
