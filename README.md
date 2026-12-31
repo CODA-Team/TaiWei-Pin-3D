@@ -105,6 +105,102 @@ REUSE_2DPART_FROM_VARIANT=gcd_demo SKIP_GRT_REPAIR=0 \
 
 The [GCD configuration](designs/nangate45_3D/gcd/config.mk) skips incremental repair by default. The partition reuse command rebuilds the whole 3D backend. See [repair controls](DOC/openroad_3d_cooptimization_strategy.md#stage-repair-switches) for stage-specific experiments. A `.incomplete` marker means a checkpoint has not been published successfully. Resolve the failed step before resuming.
 
+### Optional F3DGR routing
+
+TaiWei defaults to `ROUTE_BACKEND=native`. For F3DGR, use `Union` in TaiWei-Pin-3D
+and `pesudo-3d` in OpenROAD-Research.
+[Build OpenROAD with CMake and Python support](scripts_3droute/f3dgr_engine/README.md#build-on-linux)
+in `ORFS-Research/tools/OpenROAD`. Joint GR, stack TritonRoute and the
+OpenDB adapter use the same installed `openroad` in separate processes.
+Selecting `ROUTE_BACKEND=f3dgr` alone retains fixed-site GR and split DRT.
+
+For two full joint GR passes followed by one stack-wide DRT, run a fresh variant.
+
+```bash
+source ./env.sh
+export ROUTE_BACKEND=f3dgr F3DGR_MODE=joint F3DGR_DRT_MODE=stack NUM_CORES=4
+export F3DGR_REPAIR=1 SKIP_GRT_REPAIR=0 F3DGR_INCREMENTAL=0 F3DGR_METAL_SHARING=1
+bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D gcd_joint openroad gcd
+```
+
+To use an existing `4_cts` checkpoint instead, set `DESIGN_CONFIG` and
+`FLOW_VARIANT` for that variant and run `make ord-route && make ord-final`
+with the same settings. The [routing guide](scripts_3droute/f3dgr_engine/README.md#run-from-cts)
+describes the inputs and checks.
+
+1. The first joint solve supplies full-stack RC estimates. Repair can edit
+   cross-die nets while respecting input locks and TaiWei's tier masks.
+2. On the upper die and then the bottom die, OpenROAD updates RC after
+   each enabled design, setup and hold repair. Changed nets receive placement
+   estimates. Unchanged nets retain their previous RC. With all phases enabled
+   there are six RC updates and no intervening GR.
+3. The second full GR rebuilds the routes, HBT plan and guides. Joint GR
+   allows metal sharing by default. A same-die net may borrow a segment on
+   the other die through two extra HBTs.
+4. TritonRoute fixes the final HBTs and confines each subnet to its die.
+   It can move ordinary access vias. The flow restores and checks the parent
+   nets before publishing `5_route`.
+
+[Incremental routing](scripts_3droute/f3dgr_engine/README.md#incremental-joint-routing)
+is an explicit experiment with `F3DGR_INCREMENTAL=1`. The optional
+[DRC window check](scripts_3droute/f3dgr_engine/README.md#independent-merged-drc-check)
+is also off by default. Enable it explicitly with `PIN3D_DRC_TILES=1`.
+
+### Direct mixed interface and experimental directional spacing
+
+The mixed profile uses the original M10 and M6_m terminals. Both joint solves
+can route on M9 and M10. TritonRoute selects the ordinary vias. The assembly
+step restores only the HBT at the selected coordinate. The stock technology
+keeps its 1.6 um cut rule and is the direct-access control.
+
+Use a fresh CTS variant for the [directional experiment](scripts_3droute/direct_hbt.py).
+The following command runs through both joint solves, repair and stack input
+generation. Omit the last flag for detailed routing and final evaluation.
+
+```bash
+bash scripts_3droute/direct_route.sh gcd /absolute/path/to/original-cts direct_xy --guides-only
+```
+
+The derived LEF retains 32 nm cuts and a 1.6 um horizontal minimum. Its
+LEF58 table permits 1.0 um for exactly aligned vertical pairs. Actual
+M6_m tracks give a 1.024 um row step. The fixed 800 nm M10 pads still need
+800 nm clearance. Before each solve a conservative static mask excludes
+neighboring rows in a column and keeps the original obstacle exclusions.
+This yields a minimum of two row steps per column on this grid. Check
+`export_summary.json` for the pitch and mask count. The direction and
+landing guards apply to mandatory and borrowed HBTs. This is an experimental
+technology assumption, and its reports must be kept separate from the control.
+
+### Experimental two-RDL view (heterogeneous only)
+
+The joint stack flow works with the original Nangate45 and ASAP7 technology
+views. Neither homogeneous platform needs the following experiment. To test
+separate HBT landing metals in an existing heterogeneous design, use the same
+OpenROAD installation as above and a fresh output variant. Keep the source CTS read-only.
+
+```bash
+bash scripts_3droute/rdl_route.sh gcd /absolute/path/to/cts gcd_rdl
+RDL_ALIGN_M9=1 bash scripts_3droute/rdl_route.sh gcd /absolute/path/to/cts gcd_rdl_m9
+RDL_ALIGN_M9=1 RDL_TOP_PITCH_NM=1000 RDL_BOTTOM_PITCH_NM=1600 \
+  bash scripts_3droute/rdl_route.sh gcd /absolute/path/to/cts gcd_rdl_asym
+```
+
+The [view generator](scripts_3droute/rdl.py) copies the two bonding metals from
+ASAP7, adds a local contact to each die and preserves the heterogeneous HBT
+cut rule. It inserts just the extra track grids and matching clock rule entries
+into the copied DEF. Only zero-origin rectangular 1000 DBU/um designs with
+the standard CTS NDR or no NDR are supported. The routing grid is 1.89 um.
+Both RDL pitches default to 800 nm. The top vertical tracks provide candidate
+X coordinates and the bottom horizontal tracks provide candidate Y coordinates.
+The existing heterogeneous cut rule requires 1600 nm for a same-axis pair.
+For example, 1000 nm top and 1600 nm bottom tracks give 2000 x 1600 nm
+candidate steps. Track pitches leave the 32 nm wire widths unchanged.
+The optional M9 alignment intersects candidate rows with physical M9 tracks
+and can leave too few rows for some pitches. It never fixes signal vias.
+The [experimental extraction tables](scripts_3droute/rdl_rcx.py) use proxy
+environments. Validate the uncalibrated RC data and routing convergence before
+drawing timing conclusions. The launcher leaves both original platforms intact.
+
 ## Enablements
 
 | Platform | Upper die | Bottom die | Routing layers in the shared LEF |

@@ -19,6 +19,7 @@ export CADENCE_SCRIPTS_DIR  ?= $(FLOW_HOME)/scripts_cadence
 export SCRIPTS_3DSYN_DIR    ?= $(FLOW_HOME)/scripts_3dsyn
 export SCRIPTS_3DCTS_DIR    ?= $(FLOW_HOME)/scripts_3dcts
 export SCRIPTS_3DDP_DIR     ?= $(FLOW_HOME)/scripts_3ddp
+export SCRIPTS_3DROUTE_DIR  ?= $(FLOW_HOME)/scripts_3droute
 export UTILS_DIR            ?= $(FLOW_HOME)/util
 
 # ---------------- Configuration precedence ----------------
@@ -224,6 +225,22 @@ export OBJECTS_DIR ?= $(WORK_HOME)/objects/$(WORK_PLATFORM)/$(DESIGN_NICKNAME)/$
 export REPORTS_DIR ?= $(WORK_HOME)/reports/$(WORK_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT)
 export RESULTS_DIR ?= $(WORK_HOME)/results/$(WORK_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT)
 export CTS3D_WORK_DIR ?= $(OBJECTS_DIR)/3dcts
+export ROUTE_BACKEND ?= native
+export F3DGR_MODE ?= fixed
+export F3DGR_METAL_SHARING ?= $(if $(filter joint,$(F3DGR_MODE)),1,0)
+export F3DGR_DRT_MODE ?= split
+export F3DGR_STACK_OPENROAD ?= $(OPENROAD_EXE)
+export F3DGR_JOINT_OPENROAD ?= $(OPENROAD_EXE)
+export F3DGR_REPAIR ?= 0
+export F3DGR_INCREMENTAL ?= 0
+export ORFS_DIR ?= ../ORFS-Research
+# Keep spaces in tool paths intact. The runner resolves overrides and '..'.
+f3dgr_orfs_root = $(if $(filter /%,$(firstword $(ORFS_DIR))),,$(CURDIR)/)$(ORFS_DIR)
+export F3DGR_EXE ?= $(f3dgr_orfs_root)/tools/install/OpenROAD/bin/pin3d_f3dgr
+export F3DGR_FLUTE_DIR ?= $(f3dgr_orfs_root)/tools/OpenROAD/src/3dgr/etc
+export F3DGR_WORK_ROOT ?= $(OBJECTS_DIR)/f3dgr
+export OPENROAD_PYTHON_EXE ?= $(OPENROAD_EXE)
+export F3DGR_PROFILE ?= $(PLATFORM_DIR)/f3dgr.json
 
 # ---------------- Shell / time ----------------
 SHELL       := /usr/bin/env bash
@@ -295,7 +312,7 @@ endef
 # Only these Make targets own the Tcl capture and its completion barrier.
 record_stems := 3_global_place 3_legalize 3_place 4_0_cts 4_cts 5_1_grt 5_route 6_final
 record_targets := ord-global-place ord-legalize ord-design-opt ord-cts ord-cts-post \
-                  ord-route-global ord-route-detail ord-final
+                  ord-route-global ord-route-detail ord-route-f3dgr ord-final
 $(record_targets): private export PIN3D_RECORD_TARGET = $@
 $(record_targets): private export PIN3D_DESIGN_CONFIG = $(abspath $(DESIGN_CONFIG))
 stage_metrics_enabled = $(if $(filter 1,$(SKIP_REPORT_METRICS)),0,$(WRITE_STAGE_METRICS))
@@ -829,15 +846,55 @@ ord-route-detail:
 	$(call _finish_ord_checkpoint,5_route)
 
 .PHONY: ord-route
+ifeq ($(ROUTE_BACKEND),native)
 ord-route:
 	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) SKIP_INCREMENTAL_REPAIR="$(SKIP_INCREMENTAL_REPAIR)" ord-route-global
 	@$(MAKE) --no-print-directory DESIGN_CONFIG=$(DESIGN_CONFIG) ord-route-detail
+else ifeq ($(ROUTE_BACKEND),f3dgr)
+ord-route: ord-route-f3dgr
+else
+ord-route:
+	@echo "[ERROR] ROUTE_BACKEND must be native or f3dgr, got '$(ROUTE_BACKEND)'" >&2; exit 1
+endif
+
+# Diagnostic only. Keep CTS and any existing 5_route intact.
+.PHONY: ord-f3dgr-guides
+ord-f3dgr-guides:
+	@mkdir -p "$(F3DGR_WORK_ROOT)"
+	@set -e; diag=$$(mktemp -d "$(F3DGR_WORK_ROOT)/guides-XXXXXXXX"); \
+	  test ! -e "$(RESULTS_DIR)/4_cts.incomplete"; \
+	  mkdir "$$diag/input"; \
+	  cp "$(RESULTS_DIR)"/4_cts.{def,v,sdc} "$$diag/input/"; \
+	  $(PYTHON_EXE) "$(SCRIPTS_3DROUTE_DIR)/run_f3dgr.py" --guides-only --physical \
+	    --input "$$diag/input" --output "$$diag/output" --work-dir "$$diag/run" \
+	    --platform "$(PLATFORM)" --design "$(DESIGN_NICKNAME)"
+
+# The launcher uses the same resolved dependencies before cleaning a variant.
+.PHONY: ord-check-f3dgr
+ord-check-f3dgr:
+	@$(PYTHON_EXE) "$(SCRIPTS_3DROUTE_DIR)/run_f3dgr.py" --check-tools --platform "$(PLATFORM)"
+
+# GR policy and the number of detailed-routing passes are independent.
+.PHONY: ord-route-f3dgr
+ord-route-f3dgr: ord-check-f3dgr
+	@echo "[ORD] F3DGR mode=$(F3DGR_MODE) metal_sharing=$(F3DGR_METAL_SHARING) repair=$(F3DGR_REPAIR) incremental=$(F3DGR_INCREMENTAL) TritonRoute=$(F3DGR_DRT_MODE)"
+	@$(call _mkstdirs)
+	$(call _start_checkpoint,4_cts,5_route,5_1_grt $(call _ord_after,$(ord_checkpoints),5_route))
+	$(call _run_with_tmp_log,$(LOG_DIR)/5_route_f3dgr.log,$(TIME_CMD) $(PYTHON_EXE) "$(SCRIPTS_3DROUTE_DIR)/run_f3dgr.py" --input "$(RESULTS_DIR)" --output "$(RESULTS_DIR)" --platform "$(PLATFORM)" --design "$(DESIGN_NICKNAME)" --work-root "$(F3DGR_WORK_ROOT)" --drc-report "$(REPORTS_DIR)/5_route_drc.rpt" --in-place --physical)
+	$(call _finish_ord_checkpoint,5_route)
 
 .PHONY: ord-route-3d-cts
 ord-route-3d-cts: export SKIP_INCREMENTAL_REPAIR := $(CTS3D_SKIP_INCREMENTAL_REPAIR)
 ord-route-3d-cts: ord-route
 
 .PHONY: ord-final
+# The DEF-only final stage repeats the assembled DRC. Use the same explicit
+# checker for both passes, leaving the two detailed routers unchanged.
+ifeq ($(ROUTE_BACKEND),f3dgr)
+ifneq ($(strip $(F3DGR_CHECK_OPENROAD)),)
+ord-final: override OPENROAD_EXE := $(F3DGR_CHECK_OPENROAD)
+endif
+endif
 ord-final:
 	@echo "[ORD] final_report ..."
 	@$(call _mkstdirs)

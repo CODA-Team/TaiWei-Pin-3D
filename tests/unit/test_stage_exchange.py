@@ -63,6 +63,8 @@ class StageExchangeTests(unittest.TestCase):
         checkpoints = makefile.split("ord_checkpoints :=", 1)[1].splitlines()[0].split()
         launcher = (ROOT / "test/openroad/ORD_3D_NEW_FLOW.sh").read_text()
         backend = launcher.split("backend=(", 1)[1].split("\n)", 1)[0]
+        native = launcher.split("native) route_stages=(", 1)[1].split(")", 1)[0]
+        backend = backend.replace('"${route_stages[@]}"', "\n".join(native.split()))
         targets = [s.strip() for s in backend.splitlines() if s.strip().startswith("ord-")]
         self.assertEqual(len(checkpoints), len(targets))
         for name, stage in STAGES.items():

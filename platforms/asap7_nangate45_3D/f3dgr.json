@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "platform": "asap7_nangate45_3D",
+  "bottom_layers": [
+    "M1",
+    "M2",
+    "M3",
+    "M4",
+    "M5",
+    "M6",
+    "M7",
+    "M8",
+    "M9",
+    "M10"
+  ],
+  "top_layers": [
+    "M6_m",
+    "M5_m",
+    "M4_m",
+    "M3_m",
+    "M2_m",
+    "M1_m"
+  ],
+  "hbt_cut_layer": "hb_layer",
+  "hbt_via": "hb_layer_0",
+  "hbt_access_vias": [
+    "VIA56_m"
+  ],
+  "drt_gcell_track_count": 15,
+  "bottom_master_suffix": "_bottom",
+  "top_master_suffix": "_upper",
+  "top_drt_gcell_pitch_um": 1.89,
+  "width_spacing_layers": [
+    "M6_m"
+  ]
+}

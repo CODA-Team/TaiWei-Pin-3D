@@ -37,6 +37,25 @@ Optional environment variables:
   GLOBAL_ROUTE_ARGS       Replace GRT options, retaining the platform grid unless specified
   TIMING_DRIVEN_ROUTING   Resistance-aware initial and incremental GRT (default 1, set 0 to disable)
   DETAILED_ROUTE_ARGS     Replace the default DRT tuning options
+  ROUTE_BACKEND=native|f3dgr
+                          Native GRT and DRT (default) or the F3DGR route stage
+  START_FROM=ord-route    Resume the selected backend from the 4_cts checkpoint
+  F3DGR_MODE=fixed|joint  Fixed sites (default) or joint timing-driven planning
+  F3DGR_METAL_SHARING=0|1
+                          Allow GR to borrow metal on the other die (joint defaults to 1,
+                          fixed requires 0). TritonRoute keeps the planned HBTs fixed.
+  F3DGR_INCREMENTAL=0|1   Route changes after each enabled Repair phase (requires joint Repair)
+  F3DGR_REPAIR=0|1        Repair and replan in joint mode (set SKIP_GRT_REPAIR=0)
+  F3DGR_DRT_MODE=split|stack
+                          TritonRoute on each die (default) or once with layer isolation
+  F3DGR_EXE               Fixed-mode CLI (default $ORFS_DIR/tools/install/OpenROAD/bin/pin3d_f3dgr)
+  F3DGR_FLUTE_DIR         FLUTE tables (default $ORFS_DIR/tools/OpenROAD/src/3dgr/etc)
+  OPENROAD_EXE            OpenROAD-Research with src/3dgr, stack isolation and Python
+  F3DGR_JOINT_OPENROAD    Optional joint planning binary (default OPENROAD_EXE)
+  F3DGR_STACK_OPENROAD    Optional stack TritonRoute binary (default OPENROAD_EXE)
+  OPENROAD_PYTHON_EXE     Optional Python/OpenDB binary (default OPENROAD_EXE)
+  F3DGR_CHECK_OPENROAD    Optional checker for the assembled route and ord-final
+  F3DGR_TOP_GCELL_UM      Top grid pitch in microns (stack uses the finer grid)
   SKIP_STAGE_IMAGES=1     Disable OpenROAD stage/final images (default: enabled)
   DISPLAY=:N              Optional X display; default batch rendering uses Qt offscreen
   NUM_CORES=N             Exported before sourcing the flow environment
@@ -102,6 +121,11 @@ case "$3" in
 esac
 
 # The same ordered list drives a full run and every resume point.
+case "${ROUTE_BACKEND-native}" in
+  native) route_stages=(ord-route-global ord-route-detail) ;;
+  f3dgr) check_f3dgr_switches; route_stages=(ord-route-f3dgr) ;;
+  *) flow_error "ROUTE_BACKEND must be native or f3dgr" ;;
+esac
 frontend=(
   # 2D physical synthesis and partitioning (config2d.mk)
   ord-synth
@@ -124,8 +148,7 @@ backend=(
   ord-design-opt
   ord-cts
   ord-cts-post
-  ord-route-global
-  ord-route-detail
+  "${route_stages[@]}"
   ord-final
 )
 
@@ -154,7 +177,7 @@ case "$start" in
   ord-preplace) start=ord-floorplan ;;
   ord-3d-flow) start=ord-3d-floorplan ;;
   ord-placement) start=ord-global-place ;;
-  ord-route) start=ord-route-global ;;
+  ord-route) start=${route_stages[0]} ;;
 esac
 # Only a partition reuse or an explicit mapping restart needs ord-pre.
 if [[ "$start" == ord-pre ]]; then

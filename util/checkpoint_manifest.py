@@ -60,10 +60,14 @@ def read_sample(path):
     return sample, lists
 
 
-def artifacts(stem, rc):
+def artifacts(stem, rc, target=None):
     if stem == "5_1_grt":
         return {"odb": stem + ".odb", "sdc": stem + ".sdc", "guide": "route.guide"}
     files = {ext: f"{stem}.{ext}" for ext in ("def", "v", "sdc", "odb")}
+    # F3DGR publishes a portable parent-net triple. A DRT database would
+    # still contain partitioned nets or temporary HBT instances.
+    if stem == "5_route" and target == "ord-route-f3dgr":
+        del files["odb"]
     if stem == "6_final" and rc == "extracted_spef":
         files["spef"] = stem + ".spef"
     return files
@@ -94,7 +98,7 @@ def publish(stem):
     sample, lists = read_sample(record)
     if sample["stage"] != stem or sample["target"] != os.environ["PIN3D_RECORD_TARGET"]:
         raise ValueError(f"Mismatched stage record for {stem}")
-    files = artifacts(stem, sample["rc"])
+    files = artifacts(stem, sample["rc"], sample["target"])
     for name in files.values():
         path = results / name
         if path.is_symlink() or not path.is_file() or not path.stat().st_size:

@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "platform": "asap7_3D",
+  "bottom_layers": ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "HBM_B"],
+  "top_layers": ["HBM_T", "M6_m", "M5_m", "M4_m", "M3_m", "M2_m", "M1_m"],
+  "hbt_cut_layer": "hb_layer",
+  "hbt_via": "hb_layer_0",
+  "hbt_access_vias": ["VIA7_HBM_B", "VIAHBM_T_6_m"],
+  "drt_gcell_pitch_um": 1.1,
+  "bottom_master_suffix": "_bottom",
+  "top_master_suffix": "_upper"
+}

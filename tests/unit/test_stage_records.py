@@ -105,6 +105,28 @@ class StageRecordTests(unittest.TestCase):
         self.assertFalse(self.manifest.exists())
         self.assertTrue(self.marker.exists())
 
+    def test_f3dgr_records_portable_route_without_weakening_native_route(self):
+        self.record = self.objects / ".5_route.record"
+        (self.results / "5_route.incomplete").touch()
+        for ext in ("def", "v", "sdc"):
+            (self.results / f"5_route.{ext}").write_text(ext)
+        self.fields.update(stage="5_route", input="4_cts.def", input_sdc="4_cts.sdc", drc="0")
+        self.fields.update(target="ord-route-detail", rc="global_route_estimate")
+        self.capture()
+        with patch.dict(os.environ, {**self.env, "PIN3D_RECORD_TARGET": "ord-route-detail"}):
+            with self.assertRaisesRegex(ValueError, "5_route.odb"):
+                publish("5_route")
+        self.fields.update(target="ord-route-f3dgr", rc="extracted_spef")
+        self.capture()
+        with patch.dict(os.environ, {**self.env, "PIN3D_RECORD_TARGET": "ord-route-f3dgr"}):
+            publish("5_route")
+        doc = json.loads((self.results / "5_route.manifest.json").read_text())
+        self.assertEqual(set(doc["artifacts"]), {"def", "v", "sdc"})
+        self.assertEqual(doc["inputs"]["design"], "4_cts.def")
+        metrics = json.loads((self.reports / "5_route.metrics.json").read_text())
+        self.assertEqual(metrics["parasitics_source"], "extracted_spef")
+        self.assertEqual(metrics["drc_errors"], 0)
+
     def test_switches_are_independent(self):
         for manifest, metrics, skip in ((0, 1, 0), (1, 0, 0), (1, 1, 1)):
             self.capture()

@@ -20,6 +20,34 @@ repair_3d_dp=(SKIP_3D_DP_REPAIR SKIP_3D_DP_REPAIR_TIMING SKIP_3D_DP_REPAIR_TIE_F
 repair_3d_cts=(SKIP_CTS_3D_REPAIR SKIP_CTS_3D_REPAIR_CLOCK_INVERTERS SKIP_CTS_3D_REPAIR_CLOCK_NETS
                SKIP_CTS_3D_REPAIR_TIMING SKIP_CTS_3D_REPAIR_HOLD)
 
+# Check explicit route settings before the full launcher can clean a variant.
+# The router also validates the settings resolved from design/platform files.
+check_f3dgr_switches() {
+  case "${F3DGR_MODE-fixed}" in
+    fixed|joint) ;;
+    *) flow_error "F3DGR_MODE must be fixed or joint" ;;
+  esac
+  case "${F3DGR_DRT_MODE-split}" in
+    split|stack) ;;
+    *) flow_error "F3DGR_DRT_MODE must be split or stack" ;;
+  esac
+  [[ "${F3DGR_METAL_SHARING-0}" =~ ^[01]$ ]] || flow_error "F3DGR_METAL_SHARING must be 0 or 1"
+  if [[ "${F3DGR_METAL_SHARING-0}" == 1 && "${F3DGR_MODE-fixed}" != joint ]]; then
+    flow_error "F3DGR_METAL_SHARING=1 requires F3DGR_MODE=joint"
+  fi
+  [[ "${F3DGR_REPAIR-0}" =~ ^[01]$ ]] || flow_error "F3DGR_REPAIR must be 0 or 1"
+  [[ "${F3DGR_INCREMENTAL-0}" =~ ^[01]$ ]] || flow_error "F3DGR_INCREMENTAL must be 0 or 1"
+  if [[ "${F3DGR_INCREMENTAL-0}" == 1 ]]; then
+    [[ "${F3DGR_REPAIR-0}" == 1 ]] || flow_error "F3DGR_INCREMENTAL requires F3DGR_REPAIR=1"
+  fi
+  if [[ "${F3DGR_REPAIR-0}" == 1 ]]; then
+    [[ "${F3DGR_MODE-fixed}" == joint ]] || flow_error "F3DGR_REPAIR requires F3DGR_MODE=joint"
+    [[ "${SKIP_GRT_REPAIR:-0}" != 1 ]] || flow_error "F3DGR_REPAIR conflicts with SKIP_GRT_REPAIR=1"
+  fi
+  [[ "${F3DGR_MAX_DRC-0}" == 0 ]] || flow_error "F3DGR requires F3DGR_MAX_DRC=0"
+  [[ "${NUM_CORES-1}" =~ ^([1-9]|[12][0-9]|3[0-2])$ ]] || flow_error "F3DGR needs 1 to 32 threads"
+}
+
 check_repair_switches() {
   local name value
   [[ "${MAX_FANOUT_2D:-32}" =~ ^(0|[1-9][0-9]*)$ ]] || flow_error "MAX_FANOUT_2D must be a non-negative integer"
@@ -103,6 +131,12 @@ run_make() {
   local -a receive=(CTS_POST_DPL_ARGS "${repair_post[@]}" SKIP_CTS_REPAIR_TIMING)
   local -a grt=(TIMING_DRIVEN_ROUTING GLOBAL_ROUTE_ARGS "${repair_grt[@]}" SKIP_INCREMENTAL_REPAIR)
   local -a drt=(DETAILED_ROUTE_ARGS "${repair_drt[@]}" SKIP_ANTENNA_REPAIR_POST_DRT MAX_REPAIR_ANTENNAS_ITER_DRT)
+  local -a f3dgr=(ROUTE_BACKEND F3DGR_MODE F3DGR_METAL_SHARING F3DGR_REPAIR F3DGR_INCREMENTAL F3DGR_DRT_MODE
+                   F3DGR_EXE F3DGR_JOINT_OPENROAD F3DGR_STACK_OPENROAD F3DGR_CHECK_OPENROAD
+                   ORFS_DIR F3DGR_FLUTE_DIR F3DGR_WORK_ROOT F3DGR_TOP_GCELL_UM
+                   OPENROAD_EXE OPENROAD_PYTHON_EXE PYTHON_EXE NUM_CORES RCX_RULES
+                   F3DGR_PROFILE F3DGR_MAX_DRC F3DGR_DRT_ITERATIONS
+                   DETAILED_ROUTE_END_ITERATION DB_PROCESS_NODE OR_K PRE_GLOBAL_ROUTE_TCL POST_DETAIL_ROUTE_TCL)
   case "$target" in
     cds-floorplan|cds-io|cds-2d-opt|cds-preplace|cds-3d-flow-2dpart)
       overrides=(CDS_PREPLACE_FLOORPLAN_ARGS CDS_2D_OPT_ARGS CDS_2D_OPT_PLACE_ARGS CDS_PREPLACE_ARGS
@@ -152,10 +186,14 @@ run_make() {
     ord-cts-post) overrides=("${tier_policy[@]}" "${receive[@]}") ;;
     ord-route-global) overrides=("${tier_policy[@]}" "${grt[@]}" REPAIR_DESIGN_ARGS) ;;
     ord-route-detail) overrides=("${drt[@]}") ;;
-    ord-route|ord-route-3d-cts)
-      overrides=("${tier_policy[@]}" "${grt[@]}" REPAIR_DESIGN_ARGS "${drt[@]}")
+    ord-route|ord-route-3d-cts|ord-route-f3dgr|ord-f3dgr-guides|ord-check-f3dgr)
+      overrides=("${tier_policy[@]}" "${grt[@]}" REPAIR_DESIGN_ARGS "${drt[@]}" "${f3dgr[@]}")
       if [[ "$target" == ord-route-3d-cts ]]; then overrides+=(CTS3D_SKIP_INCREMENTAL_REPAIR); fi ;;
-    ord-final) overrides=(RCX_ARGS) ;;
+    ord-final)
+      overrides=(RCX_ARGS)
+      if [[ "${ROUTE_BACKEND:-native}" == f3dgr ]]; then
+        overrides+=(ROUTE_BACKEND OPENROAD_EXE F3DGR_CHECK_OPENROAD RCX_RULES)
+      fi ;;
     ord-detail-place-3d) overrides=("${tier_policy[@]}" "${repair_3d_dp[@]}" "${legacy_opt[@]}") ;;
     ord-cts-3d) overrides=("${repair_3d_cts[@]}" SKIP_CTS_REPAIR_TIMING ENABLE_HOLD_REPAIR CTS_REUSE_TIMING_GRAPH) ;;
     ord-legalize-upper|ord-legalize-bottom)
@@ -168,7 +206,7 @@ run_make() {
     ord-3d-flow)
       overrides=(PIN3D_IO_FEEDBACK RTLMP_ARGS PIN3D_MACRO_PLACER PDN_ARGS
                  "${gp[@]}" LEGALIZE_ARGS "${opt[@]}"
-                 "${owner[@]}" "${receive[@]}" "${grt[@]}" "${drt[@]}" RCX_ARGS) ;;
+                 "${owner[@]}" "${receive[@]}" "${grt[@]}" "${drt[@]}" "${f3dgr[@]}" RCX_ARGS) ;;
   esac
   if [[ "$target" == cds-3d-flow-2dpart ]]; then overrides+=("${partition[@]}"); fi
   for name in "${overrides[@]-}"; do
@@ -184,6 +222,9 @@ run_make() {
 # a fresh OpenROAD run or a partition import can remove an existing variant.
 clean_openroad_variant() {
   run_make ord-check-placement || return $?
+  if [[ "${ROUTE_BACKEND:-native}" == f3dgr ]]; then
+    run_make ord-check-f3dgr || return $?
+  fi
   run_make clean_all
 }
 
