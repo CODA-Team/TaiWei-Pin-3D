@@ -38,16 +38,16 @@ Optional environment variables:
   TIMING_DRIVEN_ROUTING   Resistance-aware initial and incremental GRT (default 1, set 0 to disable)
   DETAILED_ROUTE_ARGS     Replace the default DRT tuning options
   ROUTE_BACKEND=native|f3dgr
-                          Native GRT and DRT (default) or the F3DGR route stage
+                          Native (default) or two joint GR passes with repair and one stack DRT
   START_FROM=ord-route    Resume the selected backend from the 4_cts checkpoint
-  F3DGR_MODE=fixed|joint  Fixed sites (default) or joint timing-driven planning
+  F3DGR_MODE=fixed|joint  Joint timing-driven planning (default) or fixed sites
   F3DGR_METAL_SHARING=0|1
                           Allow GR to borrow metal on the other die (joint defaults to 1,
                           fixed requires 0). TritonRoute keeps the planned HBTs fixed.
   F3DGR_INCREMENTAL=0|1   Route changes after each enabled Repair phase (requires joint Repair)
-  F3DGR_REPAIR=0|1        Repair and replan in joint mode (set SKIP_GRT_REPAIR=0)
+  F3DGR_REPAIR=0|1        Repair and replan (joint default, unless SKIP_GRT_REPAIR=1)
   F3DGR_DRT_MODE=split|stack
-                          TritonRoute on each die (default) or once with layer isolation
+                          Once with isolation (joint default) or per die (fixed default)
   F3DGR_EXE               Fixed-mode CLI (default $ORFS_DIR/tools/install/OpenROAD/bin/pin3d_f3dgr)
   F3DGR_FLUTE_DIR         FLUTE tables (default $ORFS_DIR/tools/OpenROAD/src/3dgr/etc)
   OPENROAD_EXE            OpenROAD-Research with src/3dgr, stack isolation and Python

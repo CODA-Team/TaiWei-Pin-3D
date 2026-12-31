@@ -182,7 +182,7 @@ class JointContract(unittest.TestCase):
     def test_no_implicit_fallback_for_invalid_mode_or_repair(self):
         flags = ["--input", "a", "--output", "b", "--platform", "p",
                  "--flute-dir", "f"]
-        for values in ({"F3DGR_MODE": "joint", "F3DGR_INCREMENTAL": "1"},
+        for values in ({"F3DGR_MODE": "joint", "F3DGR_INCREMENTAL": "1", "F3DGR_REPAIR": "0"},
                        {"F3DGR_MODE": "typo"}, {"F3DGR_MODE": "fixed", "F3DGR_REPAIR": "1"},
                        {"F3DGR_MODE": "joint", "F3DGR_REPAIR": "-1"}):
             with mock.patch.dict(os.environ, values, clear=True), \

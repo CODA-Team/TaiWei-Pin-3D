@@ -23,7 +23,7 @@ class F3DGRRunnerTests(unittest.TestCase):
         env = mock.patch.dict(os.environ)
         env.start()
         self.addCleanup(env.stop)
-        for name in ("F3DGR_METAL_SHARING", "F3DGR_INCREMENTAL", "F3DGR_REPAIR",
+        for name in ("SKIP_GRT_REPAIR", "SKIP_INCREMENTAL_REPAIR", "F3DGR_METAL_SHARING", "F3DGR_INCREMENTAL", "F3DGR_REPAIR",
                      "F3DGR_MODE", "F3DGR_DRT_MODE", "ORFS_DIR", "OPENROAD_EXE", "OPENROAD_PYTHON_EXE",
                      "F3DGR_STACK_OPENROAD", "F3DGR_JOINT_OPENROAD", "F3DGR_FLUTE_DIR", "F3DGR_EXE",
                      "F3DGR_CHECK_OPENROAD", "F3DGR_TOP_GCELL_UM", "F3DGR_MAX_DRC"):
@@ -41,7 +41,7 @@ class F3DGRRunnerTests(unittest.TestCase):
         self.profile = self.root / "profile.json"
         self.profile.write_text("{}")
         self.args = runner.arguments([
-            "--input", str(self.source), "--output", str(self.output),
+            "--f3dgr-mode", "fixed", "--input", str(self.source), "--output", str(self.output),
             "--work-dir", str(self.work), "--platform", "nangate45_3D", "--design", "tiny",
             "--lef", str(self.lef), "--profile", str(self.profile),
             "--rcx-rules", str(self.lef),
@@ -163,7 +163,15 @@ class F3DGRRunnerTests(unittest.TestCase):
 
     def test_f3dgr_defaults_to_native_installation_and_resolved_openroad(self):
         base = ["--check-tools", "--platform", "nangate45_3D"]
-        fixed = runner.arguments(base)
+        for flags in ([], ["--f3dgr-mode", "joint"]):
+            joint = runner.arguments(base + flags)
+            self.assertEqual((joint.f3dgr_mode, joint.f3dgr_drt_mode, joint.f3dgr_repair,
+                              joint.f3dgr_incremental), ("joint", "stack", 1, 0))
+            self.assertTrue(runner.metal_sharing_enabled(joint.f3dgr_mode))
+        with mock.patch.dict(os.environ, SKIP_GRT_REPAIR="1"):
+            self.assertEqual(runner.arguments(base).f3dgr_repair, 0)
+        fixed = runner.arguments(base + ["--f3dgr-mode", "fixed"])
+        self.assertEqual(fixed.f3dgr_repair, 0)
         self.assertEqual((fixed.f3dgr_mode, fixed.f3dgr_drt_mode), ("fixed", "split"))
         self.assertEqual(Path(fixed.f3dgr_exe),
                          (ROOT.parent / "ORFS-Research/tools/install/OpenROAD/bin/pin3d_f3dgr").resolve())

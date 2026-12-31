@@ -116,13 +116,13 @@ def arguments(argv=None):
                    help="Repeat in read order, technology first; otherwise use LEF_FILES")
     p.add_argument("--f3dgr-exe", default=os.getenv("F3DGR_EXE"),
                    help="Fixed-mode CLI (defaults to $ORFS_DIR/tools/install/OpenROAD/bin/pin3d_f3dgr)")
-    p.add_argument("--f3dgr-mode", choices=("fixed", "joint"), default=os.getenv("F3DGR_MODE", "fixed"))
+    p.add_argument("--f3dgr-mode", choices=("fixed", "joint"), default=os.getenv("F3DGR_MODE", "joint"))
     p.add_argument("--f3dgr-joint-openroad", default=os.getenv("F3DGR_JOINT_OPENROAD"),
                    help="Joint F3DGR binary (defaults to --openroad)")
-    p.add_argument("--f3dgr-drt-mode", choices=("split", "stack"), default=os.getenv("F3DGR_DRT_MODE", "split"))
+    p.add_argument("--f3dgr-drt-mode", choices=("split", "stack"), default=os.getenv("F3DGR_DRT_MODE"))
     p.add_argument("--f3dgr-stack-openroad", default=os.getenv("F3DGR_STACK_OPENROAD"),
                    help="Barrier-enabled TritonRoute binary for one fixed-HBT stack pass (defaults to --openroad)")
-    p.add_argument("--f3dgr-repair", type=int, choices=(0, 1), default=os.getenv("F3DGR_REPAIR", "0"))
+    p.add_argument("--f3dgr-repair", type=int, choices=(0, 1), default=os.getenv("F3DGR_REPAIR"))
     p.add_argument("--f3dgr-incremental", type=int, choices=(0, 1), default=os.getenv("F3DGR_INCREMENTAL", "0"),
                    help="Use a full joint GR followed by per-phase incremental routing and RC refresh")
     p.add_argument("--flute-dir", type=Path, default=os.getenv("F3DGR_FLUTE_DIR") or None,
@@ -139,6 +139,14 @@ def arguments(argv=None):
     p.add_argument("--in-place", action="store_true",
                    help="Make only: publish into the existing input checkpoint directory")
     args = p.parse_args(argv)
+    joint = args.f3dgr_mode == "joint"
+    if args.f3dgr_drt_mode is None:
+        args.f3dgr_drt_mode = "stack" if joint else "split"
+    skip = os.getenv("SKIP_GRT_REPAIR") == "1"
+    if args.f3dgr_repair is None:
+        args.f3dgr_repair = int(joint and not skip)
+    elif args.f3dgr_repair == 1 and skip:
+        p.error("F3DGR_REPAIR conflicts with SKIP_GRT_REPAIR=1")
     args.openroad_python = args.openroad_python or args.openroad
     args.f3dgr_joint_openroad = args.f3dgr_joint_openroad or args.openroad
     args.f3dgr_stack_openroad = args.f3dgr_stack_openroad or args.openroad

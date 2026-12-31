@@ -50,6 +50,15 @@ ifneq (,$(filter ord-show-config cds-show-config,$(MAKECMDGOALS)))
   config_before_design := $(.VARIABLES)
 endif
 
+# Joint GR has its own repair pass. Set the default before designs such as
+# GCD opt out of native incremental repair. Explicit caller settings win.
+f3dgr_selected = $(filter f3dgr ord-check-f3dgr ord-f3dgr-guides ord-route-f3dgr,$(ROUTE_BACKEND) $(MAKECMDGOALS))
+ifneq (,$(f3dgr_selected))
+  ifeq ($(strip $(SKIP_INCREMENTAL_REPAIR)),)
+    export SKIP_GRT_REPAIR ?= 0
+  endif
+endif
+
 include $(DESIGN_CONFIG)
 
 ifneq (,$(filter ord-show-config cds-show-config,$(MAKECMDGOALS)))
@@ -226,12 +235,12 @@ export REPORTS_DIR ?= $(WORK_HOME)/reports/$(WORK_PLATFORM)/$(DESIGN_NICKNAME)/$
 export RESULTS_DIR ?= $(WORK_HOME)/results/$(WORK_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT)
 export CTS3D_WORK_DIR ?= $(OBJECTS_DIR)/3dcts
 export ROUTE_BACKEND ?= native
-export F3DGR_MODE ?= fixed
+export F3DGR_MODE ?= $(if $(f3dgr_selected),joint,fixed)
 export F3DGR_METAL_SHARING ?= $(if $(filter joint,$(F3DGR_MODE)),1,0)
-export F3DGR_DRT_MODE ?= split
+export F3DGR_DRT_MODE ?= $(if $(filter joint,$(F3DGR_MODE)),stack,split)
 export F3DGR_STACK_OPENROAD ?= $(OPENROAD_EXE)
 export F3DGR_JOINT_OPENROAD ?= $(OPENROAD_EXE)
-export F3DGR_REPAIR ?= 0
+export F3DGR_REPAIR ?= $(if $(filter joint,$(F3DGR_MODE)),$(if $(filter 1,$(SKIP_GRT_REPAIR)),0,1),0)
 export F3DGR_INCREMENTAL ?= 0
 export ORFS_DIR ?= ../ORFS-Research
 # Keep spaces in tool paths intact. The runner resolves overrides and '..'.

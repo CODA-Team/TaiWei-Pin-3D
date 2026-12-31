@@ -6,9 +6,12 @@ OpenROAD-Research implements joint routing and the timing bridge in `src/3dgr`
 and layer isolation in `src/drt`. One CMake build supplies the tools.
 
 TaiWei defaults to `ROUTE_BACKEND=native`. When selecting `ROUTE_BACKEND=f3dgr`,
-the defaults are `F3DGR_MODE=fixed`, `F3DGR_DRT_MODE=split`, `F3DGR_REPAIR=0`
-and `F3DGR_INCREMENTAL=0`. The [CTS example](#run-from-cts) opts into two
-full joint solves and one stack-wide TritonRoute pass. Use a **new variant**
+the defaults are `F3DGR_MODE=joint`, `F3DGR_METAL_SHARING=1`, `F3DGR_REPAIR=1`,
+`F3DGR_INCREMENTAL=0` and `F3DGR_DRT_MODE=stack`. This runs two full joint
+solves and one stack-wide TritonRoute pass. An explicit `SKIP_GRT_REPAIR=1`
+disables repair and the second solve. Combining it with an explicit
+`F3DGR_REPAIR=1` is an error. Selecting `F3DGR_MODE=fixed` defaults to split
+DRT with repair and metal sharing disabled. Use a **new variant**
 for each experiment.
 
 ## Joint timing-driven routing
@@ -123,8 +126,7 @@ From the TaiWei-Pin-3D root, use a private variant containing the trusted
 ```bash
 source ./env.sh
 export DESIGN_CONFIG=designs/nangate45_3D/gcd/config.mk FLOW_VARIANT=joint_gcd
-export ROUTE_BACKEND=f3dgr F3DGR_MODE=joint F3DGR_DRT_MODE=stack NUM_CORES=16
-export F3DGR_METAL_SHARING=1 F3DGR_REPAIR=1 SKIP_GRT_REPAIR=0 F3DGR_INCREMENTAL=0
+export ROUTE_BACKEND=f3dgr
 make ord-route && make ord-final
 ```
 
@@ -235,8 +237,8 @@ Use the same backend and checker settings for both stages.
 
 ## Single-pass stack DRT
 
-`F3DGR_DRT_MODE=split` is the default. Set `F3DGR_DRT_MODE=stack` independently
-of the global router mode for a single local, multithreaded TritonRoute run.
+Joint GR defaults to `F3DGR_DRT_MODE=stack` for a single multithreaded
+TritonRoute run. Set `F3DGR_DRT_MODE=split` to route each die separately.
 The same installed OpenROAD binary runs the earlier joint solve and this
 separate DRT invocation. The [CTS example](#run-from-cts) selects stack
 mode. The launcher checks the routing barrier before GR and verifies its

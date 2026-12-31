@@ -23,25 +23,31 @@ repair_3d_cts=(SKIP_CTS_3D_REPAIR SKIP_CTS_3D_REPAIR_CLOCK_INVERTERS SKIP_CTS_3D
 # Check explicit route settings before the full launcher can clean a variant.
 # The router also validates the settings resolved from design/platform files.
 check_f3dgr_switches() {
-  case "${F3DGR_MODE-fixed}" in
+  local mode=${F3DGR_MODE-joint} drt=split repair=0
+  if [[ "$mode" == joint ]]; then
+    drt=stack
+    if [[ "${SKIP_GRT_REPAIR:-0}" != 1 ]]; then repair=1; fi
+  fi
+  repair=${F3DGR_REPAIR-$repair}
+  case "$mode" in
     fixed|joint) ;;
     *) flow_error "F3DGR_MODE must be fixed or joint" ;;
   esac
-  case "${F3DGR_DRT_MODE-split}" in
+  case "${F3DGR_DRT_MODE-$drt}" in
     split|stack) ;;
     *) flow_error "F3DGR_DRT_MODE must be split or stack" ;;
   esac
   [[ "${F3DGR_METAL_SHARING-0}" =~ ^[01]$ ]] || flow_error "F3DGR_METAL_SHARING must be 0 or 1"
-  if [[ "${F3DGR_METAL_SHARING-0}" == 1 && "${F3DGR_MODE-fixed}" != joint ]]; then
+  if [[ "${F3DGR_METAL_SHARING-0}" == 1 && "$mode" != joint ]]; then
     flow_error "F3DGR_METAL_SHARING=1 requires F3DGR_MODE=joint"
   fi
-  [[ "${F3DGR_REPAIR-0}" =~ ^[01]$ ]] || flow_error "F3DGR_REPAIR must be 0 or 1"
+  [[ "$repair" =~ ^[01]$ ]] || flow_error "F3DGR_REPAIR must be 0 or 1"
   [[ "${F3DGR_INCREMENTAL-0}" =~ ^[01]$ ]] || flow_error "F3DGR_INCREMENTAL must be 0 or 1"
   if [[ "${F3DGR_INCREMENTAL-0}" == 1 ]]; then
-    [[ "${F3DGR_REPAIR-0}" == 1 ]] || flow_error "F3DGR_INCREMENTAL requires F3DGR_REPAIR=1"
+    [[ "$repair" == 1 ]] || flow_error "F3DGR_INCREMENTAL requires F3DGR_REPAIR=1"
   fi
-  if [[ "${F3DGR_REPAIR-0}" == 1 ]]; then
-    [[ "${F3DGR_MODE-fixed}" == joint ]] || flow_error "F3DGR_REPAIR requires F3DGR_MODE=joint"
+  if [[ "$repair" == 1 ]]; then
+    [[ "$mode" == joint ]] || flow_error "F3DGR_REPAIR requires F3DGR_MODE=joint"
     [[ "${SKIP_GRT_REPAIR:-0}" != 1 ]] || flow_error "F3DGR_REPAIR conflicts with SKIP_GRT_REPAIR=1"
   fi
   [[ "${F3DGR_MAX_DRC-0}" == 0 ]] || flow_error "F3DGR requires F3DGR_MAX_DRC=0"

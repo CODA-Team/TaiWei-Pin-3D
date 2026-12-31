@@ -112,16 +112,17 @@ and `pesudo-3d` in OpenROAD-Research.
 [Build OpenROAD with CMake and Python support](scripts_3droute/f3dgr_engine/README.md#build-on-linux)
 in `ORFS-Research/tools/OpenROAD`. Joint GR, stack TritonRoute and the
 OpenDB adapter use the same installed `openroad` in separate processes.
-Selecting `ROUTE_BACKEND=f3dgr` alone retains fixed-site GR and split DRT.
-
-For two full joint GR passes followed by one stack-wide DRT, run a fresh variant.
+Select F3DGR with one setting. Use a fresh variant for each full run.
 
 ```bash
-source ./env.sh
-export ROUTE_BACKEND=f3dgr F3DGR_MODE=joint F3DGR_DRT_MODE=stack NUM_CORES=4
-export F3DGR_REPAIR=1 SKIP_GRT_REPAIR=0 F3DGR_INCREMENTAL=0 F3DGR_METAL_SHARING=1
-bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D gcd_joint openroad gcd
+ROUTE_BACKEND=f3dgr \
+  bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D gcd_joint openroad gcd
 ```
+
+This selects two full joint GR passes with metal sharing, repair between
+passes and one stack DRT. GCD's native repair skip does not apply. Its DRT
+iteration limit still defaults to 5. Add `DETAILED_ROUTE_END_ITERATION=20`
+to raise it. For fixed-site GR with split DRT, add `F3DGR_MODE=fixed`.
 
 To use an existing `4_cts` checkpoint instead, set `DESIGN_CONFIG` and
 `FLOW_VARIANT` for that variant and run `make ord-route && make ord-final`
