@@ -1,4 +1,4 @@
-"""Experimental directional HBT rule for the 16-metal mixed stack, without RDL."""
+"""Direct mixed HBT landings and the optional directional technology view."""
 import argparse
 import json
 from pathlib import Path
@@ -13,11 +13,11 @@ else:
 
 
 def directional_lef(src):
-    # Independent 32 nm cuts retain the original clearance except for a
-    # vertically aligned pair. VIARULE alone would affect generated arrays only.
+    # Recreate the historical directional experiment from the symmetric LEF.
+    # VIARULE alone would affect generated arrays only.
     cut = block(src, "LAYER", "hb_layer")
     require("WIDTH 0.032 ;" in cut, "Unexpected bond width")
-    new = replace_once(cut, "SPACING 1.568 ;", """SPACING 0.968 ;
+    new = replace_once(cut, "SPACING 0.968 ;", """SPACING 0.968 ;
   PROPERTY LEF58_CUTCLASS "CUTCLASS HB WIDTH 0.032 ;" ;
   PROPERTY LEF58_SPACINGTABLE "
     SPACINGTABLE DEFAULT 1.568 PRL 0
@@ -25,7 +25,8 @@ def directional_lef(src):
       CUTCLASS HB HB 1.568 1.568 ;
   " ;""")
     rule = block(src, "VIARULE", "hb_layerArray-0")
-    array = replace_once(rule, "SPACING 1.6 BY 1.6 ;", "SPACING 1.6 BY 1.0 ;")
+    array = replace_once(rule, "SPACING 1.0 BY 1.0 ;", "SPACING 1.6 BY 1.0 ;")
+    src = replace_once(src, "SAMENET hb_layer hb_layer 0.968 ;", "SAMENET hb_layer hb_layer 1.6 ;")
     return replace_once(replace_once(src, cut, new), rule, array)
 
 
@@ -52,7 +53,7 @@ def prepare(out):
 
 
 def read_rules(tech, profile, dbu, via_boxes, spacings):
-    """Fail closed if OpenDB lost the LEF58 direction or the M10 landing."""
+    """Validate the loaded cut rule and the independent M10 landing rule."""
     require(dbu == 1000 and profile["platform"] == P
             and profile["bottom_layers"][-1] == "M10" and profile["top_layers"][0] == "M6_m"
             and not profile.get("bottom_access_stack") and profile["hbt_access_vias"] == ["VIA56_m"]
@@ -60,15 +61,20 @@ def read_rules(tech, profile, dbu, via_boxes, spacings):
             "Direct HBT mode needs the mixed M10/M6_m interface with movable via8/via9")
     layer = tech.findLayer("hb_layer")
     tables = list(layer.getTechLayerCutSpacingTableDefRules())
-    require(len(tables) == 1 and layer.getWidth() == 32 and layer.getSpacing() == 968,
-            "Missing or invalid directional HBT technology")
+    require(layer.getWidth() == 32 and layer.getSpacing() == 968,
+            "Expected 32 nm HBT cuts with 968 nm base spacing")
+    require(("M10", [-400, 400, -400, 400]) in via_boxes and spacings["M10"] == 800
+            and ("hb_layer", [-16, 16, -16, 16]) in via_boxes,
+            "Unexpected direct HBT shape or M10 landing clearance")
+    if not profile.get("direct_hbt_xy"):
+        require(not tables, "Unexpected directional spacing table for symmetric HBTs")
+        pitch = layer.getWidth() + layer.getSpacing()
+        return pitch, pitch
+    require(len(tables) == 1, "Missing or invalid directional HBT technology")
     t = tables[0]
     require(t.isVertical() and not t.isHorizontal() and t.getExactAlignedSpacing("HB") == 968
             and t.getDefault() == t.getSpacing("HB", False, "HB", False) == 1568,
             "OpenDB did not load the directional HBT spacing table")
-    require(("M10", [-400, 400, -400, 400]) in via_boxes and spacings["M10"] == 800
-            and ("hb_layer", [-16, 16, -16, 16]) in via_boxes,
-            "Unexpected direct HBT shape or M10 landing clearance")
     return layer.getWidth() + t.getDefault(), layer.getWidth() + t.getExactAlignedSpacing("HB")
 
 

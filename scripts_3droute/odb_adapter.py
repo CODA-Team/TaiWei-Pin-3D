@@ -16,7 +16,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from contract import (ContractError, RectIndex, bounds, grid_for_sites,
                       intersects, require, required_site_pitch, tcl_word,
-                      thin_tracks, track_model, transform_box, validate_grt_source, validate_plan)
+                      thin_tracks, track_model, transform_box, uses_direct_m10, validate_grt_source, validate_plan)
 
 
 def read_json(path):
@@ -155,23 +155,23 @@ def make_sites(block, tech, profile, obstacle_boxes, stack_pads=None):
             keepout_boxes.extend(shapes)
             if name == stack[0]:
                 via_boxes.extend((n,b) for n,b in shapes if n == layers[i])
-    if stack_pads is not None:
-        from stack_input import stack_landing_pads
-        stack_pads.update(stack_landing_pads(tech, profile, via_boxes, block.getDbUnitsPerMicron()))
-        keepout_boxes.extend(stack_pads.items())
+    from stack_input import stack_landing_pads
+    if stack_pads is None:
+        stack_pads = {}
+    stack_pads.update(stack_landing_pads(tech, profile, via_boxes, block.getDbUnitsPerMicron()))
+    keepout_boxes.extend(stack_pads.items())
     spacings = {name: int(tech.findLayer(name).getSpacing()) for name,_ in keepout_boxes}
     pitch_x, pitch_y = required_site_pitch(keepout_boxes, spacings)
-    direct = profile.get("direct_hbt_xy", False)
+    direct = uses_direct_m10(profile)
     if direct:
         from direct_hbt import mask_column, read_rules
-        require(stack_pads is not None, "Direct HBT mode requires fixed terminals in stack DRT")
         cut_x, cut_y = read_rules(tech, profile, block.getDbUnitsPerMicron(), via_boxes, spacings)
         # Grid resolution and simultaneous occupancy have different limits.
         # X comes from M10, Y from M6_m. Keep the M10 pad rule for occupancy.
         pad_y = pitch_y
         pitch_x = max(pitch_x, cut_x)
         pitch_y = max([cut_y] + [b[3]-b[2]+spacings[n] for n,b in keepout_boxes if n != "M10"])
-        # Non-aligned cuts retain the larger LEF58 clearance to obstacles.
+        # The directional experiment uses its larger clearance to obstacles.
         spacings["hb_layer"] = cut_x - tech.findLayer("hb_layer").getWidth()
     bottom, top = (tech.findLayer(profile[key][idx]) for key, idx in (("bottom_layers", -1), ("top_layers", 0)))
     require(str(bottom.getDirection()) != str(top.getDirection()),
@@ -237,8 +237,13 @@ def export(request):
     db, block = read_database(lefs, original_def)
     tech = db.getTech()
     dbu = block.getDbUnitsPerMicron()
-    if "top_drt_gcell_pitch_um" in request:
-        profile["top_drt_gcell_pitch_um"] = request["top_drt_gcell_pitch_um"]
+    # GR consumes the original platform profile in every pass. Keep DRT
+    # overrides separate until the guides are snapped for each private DEF.
+    overrides = {k: request[k] for k in ("bottom_drt_gcell_pitch_um", "top_drt_gcell_pitch_um")
+                 if k in request}
+    split = request.get("drt_mode") == "split"
+    if split and "split_top_drt_gcell_pitch_um" in profile:
+        overrides.setdefault("top_drt_gcell_pitch_um", profile["split_top_drt_gcell_pitch_um"])
     names = profile["bottom_layers"] + ["__F3DGR_INTERFACE__"] + profile["top_layers"]
     boundary = len(profile["bottom_layers"])
     layer_indices = {name: i for i, name in enumerate(names) if i != boundary}
@@ -251,8 +256,16 @@ def export(request):
         record = layer_record(block, layer, i, dbu)
         record["name"] = name
         layers.append(record)
+    if split and "split_m10_x_pitch_um" in profile:
+        pitch = profile["split_m10_x_pitch_um"]
+        m10 = layers[layer_indices["M10"]]
+        require(m10["direction"] == 1 and "track_coordinates" not in m10
+                and m10["pitch"] == Decimal(str(pitch)) * dbu,
+                f"Split DRT requires uniform M10 X tracks at {pitch} um. "
+                "Regenerate the CTS input with the current platform make_tracks.tcl")
     physical = physical_obstacles(block)
-    stack_pads = {} if request.get("drt_mode") == "stack" else None
+    # Protect the same metal whether DRT sees a macro pin or a fixed port.
+    stack_pads = {}
     sites, via_boxes, gridlines = make_sites(block, tech, profile, physical, stack_pads)
     merged = {"dbu": dbu, "die_region": bounds(block.getDieArea()), "layers": layers,
               "macros": [], "instances": [], "nets": [],
@@ -260,11 +273,10 @@ def export(request):
               "boundary": boundary, "gridlines": gridlines,
               "terminal_shape_template": next(b for n, b in via_boxes if n == profile["hbt_cut_layer"])}
     metadata = {"schema_version": 1, "input_def": original_def, "lefs": lefs,
-                "profile": profile, "dbu": dbu, "layer_names": names,
+                "profile": profile, "drt_grid_overrides": overrides, "dbu": dbu, "layer_names": names,
                 "pins": {}, "instances": {}, "net_properties": {}, "sites": sites,
                 "via_boxes": [[name, box] for name, box in via_boxes]}
-    if stack_pads is not None:
-        metadata["stack_landing_pads"] = stack_pads
+    metadata["stack_landing_pads"] = stack_pads
     iterm_refs, bterm_refs = {}, {}
     for inst in block.getInsts():
         index = len(merged["instances"])
@@ -337,8 +349,8 @@ def export(request):
                "signal_nets": len(merged["nets"]), "cross_die_nets": sum(n["terminal_removed"] for n in merged["nets"]),
                "hbt_sites": len(sites), "legal_hbt_sites": sum(not s["blocked"] for s in sites), "dbu": dbu,
                "nonuniform_track_layers": [layer["name"] for layer in layers if layer.get("track_coordinates")],
-               "drt_grid_pitch_dbu": drt_grid_pitch(merged,profile),
-               "top_drt_grid_pitch_dbu": drt_grid_pitch(merged, die_grid_profile(profile, 1)),
+               "drt_grid_pitch_dbu": drt_grid_pitch(merged, die_grid_profile(profile, 0, overrides)),
+               "top_drt_grid_pitch_dbu": drt_grid_pitch(merged, die_grid_profile(profile, 1, overrides)),
                "macro_instances": sum(inst.isBlock() for inst in block.getInsts())})
 
 
@@ -348,7 +360,10 @@ def physical_pin_shapes(merged, pin):
     return merged["macros"][merged["instances"][instance]["macro"]]["pins"][index]
 
 
-def die_grid_profile(profile, die):
+def die_grid_profile(profile, die, overrides=None):
+    key = ("bottom_drt_gcell_pitch_um", "top_drt_gcell_pitch_um")[die]
+    if overrides and key in overrides:
+        return dict(profile, drt_gcell_pitch_um=overrides[key])
     if die == 1 and "top_drt_gcell_pitch_um" in profile:
         return dict(profile, drt_gcell_pitch_um=profile["top_drt_gcell_pitch_um"])
     return profile
@@ -365,7 +380,16 @@ def drt_grid_pitch(merged, profile):
     return pitch
 
 
-def drt_grid_bounds(merged, profile, box):
+def drt_view_profile(merged, metadata, view):
+    """Select each die's DRT grid independently, then resolve a shared stack grid."""
+    profile, overrides = metadata["profile"], metadata.get("drt_grid_overrides")
+    if view is not None:
+        return die_grid_profile(profile, view, overrides)
+    return min((die_grid_profile(profile, i, overrides) for i in (0, 1)),
+               key=lambda p: drt_grid_pitch(merged, p))
+
+
+def drt_grid_bounds(merged, profile, box, *, split=False):
     """Snap to a separate uniform DRT grid, never infer it from guide widths."""
     pitch = drt_grid_pitch(merged,profile)
     die = merged["die_region"]
@@ -373,6 +397,13 @@ def drt_grid_bounds(merged, profile, box):
     for lo,hi,origin,limit in ((box[0],box[1],die[0],die[1]),(box[2],box[3],die[2],die[3])):
         start = origin + max(0,(lo-origin)//pitch)*pitch
         end = origin + max((start-origin)//pitch+1,math.ceil((hi-origin)/pitch))*pitch
+        if split:
+            # TritonRoute counts full tiles and extends the last one to the die edge.
+            last = origin + ((limit-origin)//pitch - 1)*pitch
+            require(last >= origin and lo < limit and hi > origin, "Guide outside the physical die")
+            start = min(start, last)
+            if end > last:
+                end = limit
         result.extend([start,min(end,limit)])
     require(result[0]<result[1] and result[2]<result[3], "Guide outside the physical die")
     return result
@@ -380,6 +411,8 @@ def drt_grid_bounds(merged, profile, box):
 
 def materialize(request):
     import odb
+    from stack_input import (MASTER, PIN_NAMES, PORT_PREFIX, check_split_hbts, check_stack_hbts,
+                             place_stack_hbts, stack_instances, stack_layers, stack_net_name, write_hbt_lef)
     work = Path(request["work_dir"])
     metadata, merged = read_json(work/"adapter.json"), read_json(work/"merged_design.json")
     grt_engine = request.get("grt_engine", "f3dgr")
@@ -391,28 +424,30 @@ def materialize(request):
     validate_grt_source(plan, grt_engine)
     owners = validate_plan(metadata, merged, plan, routed)
     write_json(work/"validated_plan.json", plan)
-    terminals = {t["id"]:t for t in plan.get("terminals",[])}
     original_net_names = {n["name"] for n in merged["nets"]}
     profile = metadata["profile"]
     lefs = list(metadata["lefs"])
-    manifest = {"terminal_owners": owners, "dies": ["bottom", "top"], "grt_engine": grt_engine,
+    manifest = {"drt_mode": mode, "terminal_owners": owners, "dies": ["bottom", "top"], "grt_engine": grt_engine,
                 "guides_materialized": True}
+    bottom, top = stack_layers(profile)
     if stack:
-        from stack_input import (MASTER, PIN_NAMES, check_stack_hbts, place_stack_hbts,
-                                 stack_instances, stack_layers, stack_net_name, write_hbt_lef)
-        bottom, top = stack_layers(profile)
-        manifest.update(drt_mode=mode, hbt_master=MASTER, hbt_instances=stack_instances(metadata, plan))
+        manifest.update(hbt_master=MASTER, hbt_instances=stack_instances(metadata, plan))
         (work/"stack").mkdir(parents=True, exist_ok=True)
         lef = (work/"stack"/"hbt.lef").resolve()
         write_hbt_lef(lef, metadata)
         lefs.append(str(lef))
+    else:
+        manifest["hbt_ports"] = stack_instances(metadata, plan, split=True)
     views = [(None, work/"stack")] if stack else [(0, work/"dies"/"bottom"), (1, work/"dies"/"top")]
+    manifest["drt_grid_pitch_dbu"] = {}
     for view, die_dir in views:
-        grid_profile = min((die_grid_profile(profile, i) for i in (0, 1) if stack or i == view),
-                           key=lambda p: drt_grid_pitch(merged, p))
+        grid_profile = drt_view_profile(merged, metadata, view)
         die_dir.mkdir(parents=True, exist_ok=True)
         db, block = read_database(lefs, metadata["input_def"])
         tech = db.getTech()
+        if not stack:
+            require(not any(t.getName().startswith(PORT_PREFIX) for t in block.getBTerms()),
+                    "HBT port name collision with original IO")
         for net in list(block.getNets()):
             if net.getName() in original_net_names:
                 if net.getWire():
@@ -456,7 +491,7 @@ def materialize(request):
                     require((layer_index < merged["boundary"]) == (die == 0), "Guide crosses die boundary")
                     if depth:
                         layer_index = min(layer_index, merged["boundary"]-1-depth)
-                    b = drt_grid_bounds(merged,grid_profile,box)
+                    b = drt_grid_bounds(merged,grid_profile,box,split=not stack)
                     guide_boxes.add((layer_index,*b))
                 for guide in subnet["guides"]:
                     add_guide(guide["layer"], guide["bounds"])
@@ -483,21 +518,19 @@ def materialize(request):
                         for box in landing["boxes"]:
                             add_guide(layer_index, box)
                     else:
-                        terminal = terminals[instance]
-                        name = f"__F3DGR_HBT_{instance}"
+                        entry = manifest["hbt_ports"][str(instance)]
+                        name = entry["name"]
                         require(block.findBTerm(name) is None, "HBT port name collision")
                         bterm = odb.dbBTerm.create(net,name)
                         bterm.setIoType("INOUT")
                         bpin = odb.dbBPin.create(bterm)
                         bpin.setPlacementStatus("FIRM")
-                        layer_index = merged["boundary"] + (-1-depth if die == 0 else 1)
-                        layer_name = metadata["layer_names"][layer_index]
-                        x,y = terminal["position"]
-                        for name,box in metadata["via_boxes"]:
-                            if name == layer_name:
-                                b = [box[0]+x,box[1]+x,box[2]+y,box[3]+y]
-                                odb.dbBox.create(bpin,tech.findLayer(name),b[0],b[2],b[1],b[3])
-                                add_guide(layer_index,b)
+                        landing = entry["pins"][PIN_NAMES[die]]
+                        layer_index = metadata["layer_names"].index(landing["layer"])
+                        layer = tech.findLayer(landing["layer"])
+                        for b in landing["boxes"]:
+                            odb.dbBox.create(bpin, layer, b[0], b[2], b[1], b[3])
+                            add_guide(layer_index, b)
                 guides.append(net_name+"\n(\n"+"".join(
                     f"{xl} {yl} {xh} {yh} {metadata['layer_names'][layer]}\n"
                     for layer,xl,xh,yl,yh in sorted(guide_boxes))+ ")\n")
@@ -510,9 +543,11 @@ def materialize(request):
         grid = block.getGCellGrid() or odb.dbGCellGrid.create(block)
         grid.resetGrid()
         pitch = drt_grid_pitch(merged,grid_profile)
+        manifest["drt_grid_pitch_dbu"][die_dir.name] = pitch
         for axis,lo,hi in (("X",merged["die_region"][0],merged["die_region"][1]),
                            ("Y",merged["die_region"][2],merged["die_region"][3])):
-            count = math.ceil((hi-lo)/pitch)+1
+            count = math.ceil((hi-lo)/pitch)+1 if stack else (hi-lo)//pitch
+            require(count > 0, f"DRT GCell pitch exceeds the {axis} die span")
             getattr(grid,"addGridPattern"+axis)(lo,count,pitch)
         odb.write_def(block,str(die_dir/"input.def"))
         (die_dir/"route.guide").write_text("".join(guides))
@@ -520,9 +555,8 @@ def materialize(request):
             layer_names = bottom + top
             check_stack_hbts(block, metadata, plan, manifest)
         else:
-            layer_names = profile["bottom_layers" if view == 0 else "top_layers"]
-            if view == 0 and profile.get("bottom_access_stack"):
-                layer_names = layer_names[:-len(profile["bottom_access_stack"])]
+            check_split_hbts(block, metadata, plan, manifest, view)
+            layer_names = (bottom, top)[view]
         configuration = ["set f3dgr_lefs [list "+" ".join(tcl_word(p) for p in lefs)+"]",
                          "set f3dgr_grt_engine "+tcl_word(grt_engine),
                          "set f3dgr_allowed_layers [list "+" ".join(tcl_word(p) for p in layer_names)+"]",
@@ -530,7 +564,9 @@ def materialize(request):
                          "set f3dgr_max_layer "+tcl_word(layer_names[-1] if view == 0 else layer_names[-2]),
                          "set f3dgr_pin_min_layer "+tcl_word(layer_names[0]),
                          "set f3dgr_pin_max_layer "+tcl_word(layer_names[-1])]
-        if stack:
+        if not stack:
+            configuration.append("set f3dgr_split 1")
+        if stack or request.get("isolate"):
             configuration.append("set f3dgr_stack_barrier "+tcl_word(bottom[-1]+","+top[0]))
         (die_dir/"config.tcl").write_text("\n".join(configuration)+"\n")
     write_json(work/"materialization.json", manifest)

@@ -30,6 +30,8 @@
   "bottom_master_suffix": "_bottom",
   "top_master_suffix": "_upper",
   "top_drt_gcell_pitch_um": 1.89,
+  "split_top_drt_gcell_pitch_um": 1.08,
+  "split_m10_x_pitch_um": 2.0,
   "width_spacing_layers": [
     "M6_m"
   ]

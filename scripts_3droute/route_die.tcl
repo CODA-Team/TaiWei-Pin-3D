@@ -97,6 +97,28 @@ proc f3dgr_drt_options {parsed allowed_layers} {
                      access_args [dict get $access args]]
 }
 
+proc f3dgr_grid_patterns {} {
+  set grid [[ord::get_db_block] getGCellGrid]
+  if {$grid eq "NULL" || [$grid getNumGridPatternsX] != 1 || [$grid getNumGridPatternsY] != 1} {
+    error "Expected one GCell pattern per axis for split DRT"
+  }
+  return [list [$grid getGridPatternX 0] [$grid getGridPatternY 0]]
+}
+
+proc f3dgr_restore_grid {expected} {
+  # read_guides guesses each pitch from the most frequent guide dimension.
+  # A guide spanning two tiles must not double the pitch used by TritonRoute.
+  set inferred [f3dgr_grid_patterns]
+  if {$inferred ne $expected} {
+    set grid [[ord::get_db_block] getGCellGrid]
+    $grid resetGrid
+    $grid addGridPatternX {*}[lindex $expected 0]
+    $grid addGridPatternY {*}[lindex $expected 1]
+    if {[f3dgr_grid_patterns] ne $expected} { error "Could not restore the per-die DRT grid" }
+  }
+  puts "INFO(F3DGR): split GCell grid in DBU, inferred=$inferred selected=$expected"
+}
+
 # Begin route execution.
 source [file join [file dirname [info script]] .. scripts_openroad route_options.tcl]
 if {![info exists ::env(F3DGR_DIE_DIR)]} {
@@ -107,7 +129,7 @@ source [file join $f3dgr_die_dir config.tcl]
 if {[info exists f3dgr_stack_barrier]} {
   if {$f3dgr_grt_engine ne "f3dgr" || ![info exists ::env(PIN3D_DRT_BARRIER)] ||
       $::env(PIN3D_DRT_BARRIER) ne $f3dgr_stack_barrier} {
-    error "Stack DRT requires matching Pin3D layer isolation"
+    error "DRT requires matching Pin3D layer isolation"
   }
 } elseif {[info exists ::env(PIN3D_DRT_BARRIER)]} {
   error "Unexpected stack barrier for a per-die input"
@@ -127,6 +149,7 @@ puts "INFO(F3DGR): fixed-endpoint routing; no placement, sizing, antenna or PDN-
 puts "INFO(F3DGR): DRT options: $f3dgr_route_args"
 foreach lef $f3dgr_lefs { read_lef $lef }
 read_def [file join $f3dgr_die_dir input.def]
+if {[info exists f3dgr_split]} { set f3dgr_input_grid [f3dgr_grid_patterns] }
 if {[info exists ::env(F3DGR_THREADS)]} { set_thread_count $::env(F3DGR_THREADS) }
 set f3dgr_original_geometry [f3dgr_geometry_snapshot]
 set_routing_layers -signal ${f3dgr_min_layer}-${f3dgr_max_layer} -clock ${f3dgr_min_layer}-${f3dgr_max_layer}
@@ -142,6 +165,7 @@ f3dgr_check_guide_layers [file join $f3dgr_die_dir route.guide] $f3dgr_allowed_l
 # Include the mirrored upper terminal plane when reconstructing guide access.
 set_routing_layers -signal ${f3dgr_min_layer}-${f3dgr_pin_max_layer} -clock ${f3dgr_min_layer}-${f3dgr_pin_max_layer}
 read_guides [file join $f3dgr_die_dir route.guide]
+if {[info exists f3dgr_input_grid]} { f3dgr_restore_grid $f3dgr_input_grid }
 set f3dgr_drt_start [clock milliseconds]
 detailed_route -output_drc [file join $f3dgr_die_dir drc.rpt] \
   -output_maze [file join $f3dgr_die_dir maze.log] {*}$f3dgr_route_args

@@ -26,7 +26,7 @@ class F3DGRRunnerTests(unittest.TestCase):
         for name in ("SKIP_GRT_REPAIR", "SKIP_INCREMENTAL_REPAIR", "F3DGR_METAL_SHARING", "F3DGR_INCREMENTAL", "F3DGR_REPAIR",
                      "F3DGR_MODE", "F3DGR_DRT_MODE", "ORFS_DIR", "OPENROAD_EXE", "OPENROAD_PYTHON_EXE",
                      "F3DGR_STACK_OPENROAD", "F3DGR_JOINT_OPENROAD", "F3DGR_FLUTE_DIR", "F3DGR_EXE",
-                     "F3DGR_CHECK_OPENROAD", "F3DGR_TOP_GCELL_UM", "F3DGR_MAX_DRC"):
+                     "F3DGR_CHECK_OPENROAD", "F3DGR_TOP_GCELL_UM", "F3DGR_BOTTOM_GCELL_UM", "F3DGR_MAX_DRC"):
             os.environ.pop(name, None)
         tmp = tempfile.TemporaryDirectory(prefix="f3dgr boundary ")
         self.addCleanup(tmp.cleanup)
@@ -55,6 +55,7 @@ class F3DGRRunnerTests(unittest.TestCase):
             (self.args.flute_dir / name).write_text("fixture")
         self.wrong_backend = False
         self.drc = 0
+        self.fixed_geometry = True
         self.routed = True
         self.fail_step = None
         self.mutate_input = False
@@ -107,7 +108,7 @@ class F3DGRRunnerTests(unittest.TestCase):
             (die / "routed.def").write_text("routed fixture")
             (die / "route_status.json").write_text(json.dumps(
                 dict(design_is_routed=self.routed, drc_count=self.drc,
-                     fixed_geometry_unchanged=True,
+                     fixed_geometry_unchanged=self.fixed_geometry,
                      grt_engine="unexpected" if self.wrong_backend else "f3dgr",
                      grt_executed=False)))
 
@@ -160,6 +161,15 @@ class F3DGRRunnerTests(unittest.TestCase):
         self.args.openroad_python = None
         with self.assertRaisesRegex(ValueError, "OPENROAD_PYTHON_EXE"):
             runner.route(self.args)
+
+    def test_mixed_platform_defaults_to_joint_gr_and_split_drt(self):
+        base = ["--check-tools", "--platform", "asap7_nangate45_3D"]
+        args = runner.arguments(base)
+        self.assertEqual((args.f3dgr_mode, args.f3dgr_drt_mode, args.f3dgr_repair,
+                          args.f3dgr_incremental), ("joint", "split", 1, 0))
+        self.assertTrue(runner.metal_sharing_enabled(args.f3dgr_mode))
+        self.assertEqual(runner.arguments(base + ["--f3dgr-drt-mode", "stack"]).f3dgr_drt_mode, "stack")
+        self.assertEqual(runner.arguments(["--check-tools", "--platform", "asap7_3D"]).f3dgr_drt_mode, "stack")
 
     def test_f3dgr_defaults_to_native_installation_and_resolved_openroad(self):
         base = ["--check-tools", "--platform", "nangate45_3D"]
@@ -495,6 +505,15 @@ class F3DGRRunnerTests(unittest.TestCase):
     def test_drc_and_incomplete_routing_block_publication(self):
         self.drc = 1
         self.assert_failed_closed("DRCs")
+        self.assertEqual(self.commands[-2:], ["route-bottom", "route-top"])
+        result = json.loads((self.work / "run.json").read_text())
+        self.assertEqual(result["drc_counts"], {"bottom": 1, "top": 1})
+        self.assertFalse((self.work / "assembled").exists())
+
+    def test_split_requires_unchanged_geometry_on_each_die(self):
+        self.fixed_geometry = False
+        self.assert_failed_closed("bottom DRT did not confirm fixed HBT")
+        self.assertNotIn("route-top", self.commands)
 
     def test_missing_route_completion_blocks_publication(self):
         self.routed = False

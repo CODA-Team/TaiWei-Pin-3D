@@ -38,7 +38,7 @@ Optional environment variables:
   TIMING_DRIVEN_ROUTING   Resistance-aware initial and incremental GRT (default 1, set 0 to disable)
   DETAILED_ROUTE_ARGS     Replace the default DRT tuning options
   ROUTE_BACKEND=native|f3dgr
-                          Native (default) or two joint GR passes with repair and one stack DRT
+                          Native (default) or two joint GR passes with repair, then DRT
   START_FROM=ord-route    Resume the selected backend from the 4_cts checkpoint
   F3DGR_MODE=fixed|joint  Joint timing-driven planning (default) or fixed sites
   F3DGR_METAL_SHARING=0|1
@@ -47,7 +47,7 @@ Optional environment variables:
   F3DGR_INCREMENTAL=0|1   Route changes after each enabled Repair phase (requires joint Repair)
   F3DGR_REPAIR=0|1        Repair and replan (joint default, unless SKIP_GRT_REPAIR=1)
   F3DGR_DRT_MODE=split|stack
-                          Once with isolation (joint default) or per die (fixed default)
+                          Per die for asap7_nangate45_3D and fixed mode, otherwise one stack pass
   F3DGR_EXE               Fixed-mode CLI (default $ORFS_DIR/tools/install/OpenROAD/bin/pin3d_f3dgr)
   F3DGR_FLUTE_DIR         FLUTE tables (default $ORFS_DIR/tools/OpenROAD/src/3dgr/etc)
   OPENROAD_EXE            OpenROAD-Research with src/3dgr, stack isolation and Python
@@ -55,7 +55,10 @@ Optional environment variables:
   F3DGR_STACK_OPENROAD    Optional stack TritonRoute binary (default OPENROAD_EXE)
   OPENROAD_PYTHON_EXE     Optional Python/OpenDB binary (default OPENROAD_EXE)
   F3DGR_CHECK_OPENROAD    Optional checker for the assembled route and ord-final
-  F3DGR_TOP_GCELL_UM      Top grid pitch in microns (stack uses the finer grid)
+  F3DGR_BOTTOM_GCELL_UM   Bottom DRT grid pitch in microns
+  F3DGR_TOP_GCELL_UM      Top DRT grid pitch in microns
+                          Split sets each die independently. Stack uses the finer grid.
+                          Both keep GR, HBT sites and physical tracks unchanged.
   SKIP_STAGE_IMAGES=1     Disable OpenROAD stage/final images (default: enabled)
   DISPLAY=:N              Optional X display; default batch rendering uses Qt offscreen
   NUM_CORES=N             Exported before sourcing the flow environment

@@ -406,15 +406,19 @@ def encode_patch_segments(path, tech, *, stack=False):
     return stats
 
 
-def check_stack_subnet(net, subnet, properties, pins, hbts):
+def check_stack_subnet(net, subnet, properties, pins, hbts, *, split=False):
     """Check both sides of every split, including original ports, against the GR plan."""
     expected_terms, expected_ports = set(), set()
     for instance, index in subnet["pins"]:
         if index == -1:
-            expected_terms.add((hbts[str(instance)]["name"], ("BOT", "TOP")[subnet["die"]]))
+            name = hbts[str(instance)]["name"]
+            if split:
+                expected_ports.add(name)
+            else:
+                expected_terms.add((name, ("BOT", "TOP")[subnet["die"]]))
         else:
             ref = pins[f"{instance}:{index}"]
-            require(ref["die"] == subnet["die"], "Foreign pin in stack subnet")
+            require(ref["die"] == subnet["die"], "Foreign pin in routed subnet")
             if ref["kind"] == "iterm":
                 expected_terms.add((ref["inst"], ref["pin"]))
             else:
@@ -422,15 +426,17 @@ def check_stack_subnet(net, subnet, properties, pins, hbts):
     terms = {(t.getInst().getName(), t.getMTerm().getName()) for t in net.getITerms()}
     ports = {t.getName() for t in net.getBTerms()}
     require(terms == expected_terms and ports == expected_ports,
-            f"Stack DRT changed subnet connectivity on {net.getName()}")
+            f"DRT changed subnet connectivity on {net.getName()}")
     ndr = net.getNonDefaultRule()
     require((ndr.getName() if ndr else None) == properties.get("ndr") and
             str(net.getSigType()) == properties["sig_type"] and not net.isSpecial(),
-            f"Stack DRT changed net type or NDR on {net.getName()}")
+            f"DRT changed net type or NDR on {net.getName()}")
 
 
 def assemble(request):
     import odb
+    from stack_input import (PIN_NAMES, check_split_hbts, check_stack_hbts, stack_landing_pads,
+                             stack_layers, stack_net_name)
     work = Path(request["work_dir"])
     metadata = read_json(work/"adapter.json")
     plan = read_json(work/"validated_plan.json")
@@ -442,30 +448,31 @@ def assemble(request):
     db, block = read_database(metadata["lefs"],metadata["input_def"])
     original_identity = identity(block)
     profile = metadata["profile"]
-    layers = [profile["bottom_layers"], profile["top_layers"]]
+    layers = stack_layers(profile)
+    pads = stack_landing_pads(db.getTech(), profile, metadata["via_boxes"], metadata["dbu"])
+    require(pads == metadata.get("stack_landing_pads", {}), "HBT landing metal differs from plan")
     private_instances = set()
     landing_count = 0
     landings = defaultdict(lambda: defaultdict(list))
     subnet_counts = [0, 0]
     if stacked:
-        from stack_input import check_stack_hbts, stack_landing_pads, stack_layers, stack_net_name
         require("bottom_def" not in request and "top_def" not in request, "Ambiguous stack route input")
-        layers = stack_layers(profile)
-        pads = stack_landing_pads(db.getTech(), profile, metadata["via_boxes"], metadata["dbu"])
-        require(pads == metadata.get("stack_landing_pads", {}), "HBT landing metal differs from plan")
         stack_db, stack_block = read_database(metadata["lefs"] + [str(work/"stack/hbt.lef")],
                                               request["stack_def"])
         check_stack_hbts(stack_block, metadata, plan, material)
         private_instances = {entry["name"] for entry in material["hbt_instances"].values()}
-        for instance in material["hbt_instances"].values():
-            for pin in instance["pins"].values():
-                for box in pin["boxes"]:
-                    landings[pin["net"]][pin["layer"]].append((instance["position"], box))
         parents = {p["name"] for p in plan["parents"]}
         expected_nets = {n.getName() for n in block.getNets()} - parents
         expected_nets.update(stack_net_name(s) for p in plan["parents"] for s in p["subnets"])
         require(expected_nets == {n.getName() for n in stack_block.getNets()},
                 "Stack DRT changed the net set")
+    hbts = material["hbt_instances" if stacked else "hbt_ports"]
+    # Split views may use the same net name on opposite dies.
+    for entry in hbts.values():
+        for die, side in enumerate(PIN_NAMES):
+            pin = entry["pins"][side]
+            for box in pin["boxes"]:
+                landings[die, pin["net"]][pin["layer"]].append((entry["position"], box))
     for parent in plan["parents"]:
         net = block.findNet(parent["name"])
         require(net is not None, "Original parent net disappeared")
@@ -476,6 +483,7 @@ def assemble(request):
             die_block = stack_block
         else:
             die_db, die_block = read_database(metadata["lefs"],request[name+"_def"])
+            check_split_hbts(die_block, metadata, plan, material, die)
         if die == 0:
             source_grid = die_block.getGCellGrid()
             require(source_grid is not None, "Detailed router did not provide a GCell grid")
@@ -503,16 +511,15 @@ def assemble(request):
                     continue
                 source_net = die_block.findNet(stack_net_name(subnet) if stacked else subnet["name"])
                 require(source_net is not None, "Detailed router dropped a F3DGR subnet")
-                if stacked:
-                    check_stack_subnet(source_net, subnet, metadata["net_properties"][parent["name"]],
-                                       metadata["pins"], material["hbt_instances"])
+                check_stack_subnet(source_net, subnet, metadata["net_properties"][parent["name"]],
+                                   metadata["pins"], hbts, split=not stacked)
                 subnet_counts[die] += 1
                 if len(subnet["pins"]) <= 1 and source_net.getWire() is None:
                     continue
-                check_net_layers(source_net, allowed, profile["hbt_cut_layer"] if stacked else None)
+                check_net_layers(source_net, allowed, profile["hbt_cut_layer"])
                 check_net_connectivity(source_net,metadata["dbu"]*2)
                 landing_count += append_wire(source_net.getWire(), target, f"__F3DGR_{name}_",
-                                             private_instances, landings.get(source_net.getName()))
+                                             private_instances, landings.get((die, source_net.getName())))
     terminal_owners = material["terminal_owners"]
     parent_names = {p["index"]:p["name"] for p in plan["parents"]}
     via = db.getTech().findVia(metadata["profile"]["hbt_via"])
@@ -531,9 +538,9 @@ def assemble(request):
         for access in stack:
             enc.addTechVia(access)
         enc.addTechVia(via)
-        # Restore the physical metal reserved in the temporary LEF. Use
+        # Restore the physical metal reserved by each temporary pin. Use
         # explicit zero extensions so that the span exactly matches the pin.
-        if stacked:
+        if pads:
             x, y = terminal["position"]
             for layer_name, (xl, xh, yl, yh) in pads.items():
                 layer = db.getTech().findLayer(layer_name)
@@ -565,6 +572,7 @@ def assemble(request):
     shutil.copyfile(request["input_sdc"],output_dir/"5_route.sdc")
     write_json(work/"assembly.json", {"patch_rectangles": patch_stats, "connectivity_unchanged": True, "masters_unchanged": True,
         "drt_mode": "stack" if stacked else "split", "fixed_hbt_instances_checked": len(private_instances),
+        "fixed_hbt_ports_checked": 0 if stacked else 2 * len(hbts),
         "flush_ends_extended_inside_landing": landing_count,
         "minimum_area_pads": pad_count,
         "subnets_checked": dict(zip(("bottom", "top"), subnet_counts)),

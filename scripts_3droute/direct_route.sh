@@ -25,8 +25,8 @@ view="$out/direct"
 python3 -B scripts_3droute/direct_hbt.py "$view"
 export TECH_LEF="$view/lef/$p.lef" F3DGR_PROFILE="$view/f3dgr.json"
 export NUM_CORES=${NUM_CORES:-16} OMP_NUM_THREADS=${NUM_CORES:-16}
-export ROUTE_BACKEND=f3dgr F3DGR_MODE=joint F3DGR_DRT_MODE=stack
-export F3DGR_REPAIR=1 F3DGR_INCREMENTAL=0 SKIP_GRT_REPAIR=0 F3DGR_METAL_SHARING=1 F3DGR_TOP_GCELL_UM=1.89
+export ROUTE_BACKEND=f3dgr F3DGR_MODE=joint
+export F3DGR_REPAIR=1 F3DGR_INCREMENTAL=0 SKIP_GRT_REPAIR=0 F3DGR_METAL_SHARING=1
 args=(NUM_CORES="$NUM_CORES" ROUTE_BACKEND=f3dgr SKIP_GRT_REPAIR=0 DETAILED_ROUTE_END_ITERATION=20)
 if [[ ${4:-} == --guides-only ]]; then
   make "${args[@]}" ord-f3dgr-guides

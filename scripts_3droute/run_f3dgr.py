@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import mmap
@@ -59,12 +60,12 @@ def executable(value, label):
     return str(Path(candidate).resolve())
 
 
-def require_stack_router(path):
+def require_stack_router(path, setting="F3DGR_STACK_OPENROAD"):
     # The supported build links the barrier statically. Reject a stock
     # binary before an expensive GR. Activation is checked again at runtime.
     with regular(path).open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as image:
         if image.find(b"PIN3D_DRT_BARRIER_ACTIVE") < 0:
-            raise ValueError("F3DGR_STACK_OPENROAD lacks the Pin3D routing barrier. "
+            raise ValueError(f"{setting} lacks the Pin3D routing barrier. "
                              "Rebuild OpenROAD-Research with src/3dgr and stack isolation")
 
 
@@ -93,6 +94,17 @@ def check_joint_planning(run):
           f"added_hbts={counts['added_hbts']} mandatory_hbts={counts['mandatory_hbts']} "
           f"hbt_count={counts['hbt_count']}", flush=True)
     return dict(metal_sharing=policy, **counts)
+
+
+def gcell_pitch(value):
+    """Keep decimal text intact until the adapter knows the design DBU."""
+    try:
+        pitch = Decimal(value)
+    except InvalidOperation as exc:
+        raise argparse.ArgumentTypeError("expected a positive GCell pitch in microns") from exc
+    if not pitch.is_finite() or pitch <= 0:
+        raise argparse.ArgumentTypeError("expected a positive GCell pitch in microns")
+    return value
 
 
 def arguments(argv=None):
@@ -127,8 +139,10 @@ def arguments(argv=None):
                    help="Use a full joint GR followed by per-phase incremental routing and RC refresh")
     p.add_argument("--flute-dir", type=Path, default=os.getenv("F3DGR_FLUTE_DIR") or None,
                    help="FLUTE lookup tables (defaults to $ORFS_DIR/tools/OpenROAD/src/3dgr/etc)")
-    p.add_argument("--f3dgr-top-gcell-um",
-                   help="Override only the F3DGR Top guide and TritonRoute grid pitch in microns")
+    for side in ("bottom", "top"):
+        p.add_argument(f"--f3dgr-{side}-gcell-um", type=gcell_pitch,
+                       default=os.getenv(f"F3DGR_{side.upper()}_GCELL_UM") or None,
+                       help=f"Override the {side} DRT guide and GCell pitch in microns (stack uses the finer grid)")
     p.add_argument("--f3dgr-check-openroad",
                    help="OpenROAD build for the assembled F3DGR DRC/RCX check only")
     p.add_argument("--openroad", default=os.getenv("OPENROAD_EXE", "openroad"))
@@ -141,7 +155,8 @@ def arguments(argv=None):
     args = p.parse_args(argv)
     joint = args.f3dgr_mode == "joint"
     if args.f3dgr_drt_mode is None:
-        args.f3dgr_drt_mode = "stack" if joint else "split"
+        # Match the platform default when invoked directly, without Make.
+        args.f3dgr_drt_mode = "stack" if joint and args.platform != "asap7_nangate45_3D" else "split"
     skip = os.getenv("SKIP_GRT_REPAIR") == "1"
     if args.f3dgr_repair is None:
         args.f3dgr_repair = int(joint and not skip)
@@ -176,7 +191,6 @@ def arguments(argv=None):
         metal_sharing_enabled(args.f3dgr_mode)
     except ValueError as exc:
         p.error(str(exc))
-    args.f3dgr_top_gcell_um = args.f3dgr_top_gcell_um or os.getenv("F3DGR_TOP_GCELL_UM") or None
     args.f3dgr_check_openroad = args.f3dgr_check_openroad or os.getenv("F3DGR_CHECK_OPENROAD") or None
     orfs = Path(os.getenv("ORFS_DIR") or ROOT.parent / "ORFS-Research")
     args.f3dgr_exe = args.f3dgr_exe or str((orfs / "tools/install/OpenROAD/bin/pin3d_f3dgr").resolve())
@@ -246,6 +260,9 @@ def route(args):
     backend = "f3dgr"
     joint = args.f3dgr_mode == "joint"
     repair = joint and bool(args.f3dgr_repair)
+    # Mixed private DEFs still load the complete technology. Exclude the
+    # opposite tier from via access as well as checking the final shapes.
+    isolate = stacked or (joint and args.platform == "asap7_nangate45_3D")
     sharing = metal_sharing_enabled(args.f3dgr_mode)
     if joint:
         router = executable(args.f3dgr_joint_openroad, "F3DGR_JOINT_OPENROAD")
@@ -265,8 +282,8 @@ def route(args):
     openroad = executable(args.openroad, "OPENROAD_EXE")
     drt = (executable(args.f3dgr_stack_openroad, "F3DGR_STACK_OPENROAD")
            if stacked and not args.guides_only else openroad)
-    if stacked and not args.guides_only:
-        require_stack_router(drt)
+    if isolate and not args.guides_only:
+        require_stack_router(drt, "F3DGR_STACK_OPENROAD" if stacked else "OPENROAD_EXE")
     checker = openroad
     if args.f3dgr_check_openroad and not args.guides_only:
         checker = executable(args.f3dgr_check_openroad, "F3DGR_CHECK_OPENROAD")
@@ -331,13 +348,13 @@ def route(args):
                          max_drc=0, steps=[]), started)
     print(f"[{backend.upper()}] work directory: {work}", flush=True)
     try:
-        overrides = {}
-        if args.f3dgr_top_gcell_um is not None:
-            overrides["top_drt_gcell_pitch_um"] = args.f3dgr_top_gcell_um
+        overrides = {side + "_drt_gcell_pitch_um": value for side, value in (
+            ("bottom", args.f3dgr_bottom_gcell_um), ("top", args.f3dgr_top_gcell_um))
+            if value is not None}
+        if overrides:
             run.metadata["grid_overrides"] = overrides
         export = dict(lefs=list(map(str, lefs)), profile=str(profile), **overrides)
-        if stacked:
-            export["drt_mode"] = "stack"
+        export["drt_mode"] = args.f3dgr_drt_mode
         routed_source, expected = source, before
         run.metadata["flute_sha256"] = lut_hashes
         run.metadata["routing_policy"]["metal_sharing"] = sharing
@@ -405,14 +422,15 @@ def route(args):
             route_f3dgr(run, router, flute, args.threads)
         run.adapter(python_exe, "materialize", route_plan=str(regular(engine / "route_plan.json")),
                     routed_design=str(regular(engine / "routed_design.json")),
-                    grt_engine=backend, drt_mode=args.f3dgr_drt_mode)
+                    grt_engine=backend, drt_mode=args.f3dgr_drt_mode, isolate=isolate)
         targets = ({"stack": work / "stack"} if stacked else
                    {die: work / "dies" / die for die in ("bottom", "top")})
-        if stacked:
+        if isolate:
             from stack_input import stack_layers
             bottom, top = stack_layers(json.loads(profile.read_text()))
             barrier = bottom[-1] + "," + top[0]
             run.metadata["routing_policy"]["drt_barrier"] = barrier
+        if stacked:
             regular(work / "stack/hbt.lef")
         if args.guides_only:
             for directory in targets.values():
@@ -427,18 +445,20 @@ def route(args):
         for die, die_dir in targets.items():
             env = dict(os.environ, F3DGR_DIE_DIR=str(die_dir), F3DGR_THREADS=str(args.threads))
             env.pop("PIN3D_DRT_BARRIER", None)
-            if stacked:
+            if isolate:
                 env["PIN3D_DRT_BARRIER"] = barrier
             run.command(f"route-{die}", [drt, "-no_init", "-threads", args.threads, "-exit",
                                        ROOT / "scripts_3droute/route_die.tcl"], env)
             regular(die_dir / "routed.def")
             status = json.loads(regular(die_dir / "route_status.json").read_text())
-            if stacked:
-                with regular(work / "logs/route-stack.log").open(errors="replace") as log:
+            if isolate:
+                with regular(work / f"logs/route-{die}.log").open(errors="replace") as log:
                     active = any(line.strip() == f"PIN3D_DRT_BARRIER_ACTIVE {barrier}" for line in log)
                 if not active or status.get("fixed_geometry_unchanged") is not True:
-                    raise ValueError("Stack DRT did not confirm the routing barrier and fixed geometry")
+                    raise ValueError(f"{die} DRT did not confirm the routing barrier and fixed geometry")
                 status["verified_barrier"] = barrier
+            elif status.get("fixed_geometry_unchanged") is not True:
+                raise ValueError(f"{die} DRT did not confirm fixed HBT and pin geometry")
             if status.get("grt_engine") != backend or status.get("grt_executed") is not False:
                 raise ValueError(f"{die} did not execute the requested GRT backend")
             if status.get("design_is_routed") is not True:
@@ -446,10 +466,15 @@ def route(args):
             count = status.get("drc_count")
             if type(count) is not int:
                 raise ValueError(f"{die} did not report an integer DRC count")
-            if count != 0:
-                raise ValueError(f"{die} has {count} DRCs (allowed 0); see {die_dir}")
             counts[die] = count
             die_routes[die] = status
+            run.save("running", drc_counts=counts, die_routes=die_routes)
+        # A completed bottom run with DRCs does not prevent us from diagnosing
+        # the top independently. Neither side may publish a partial checkpoint.
+        failures = [f"{die} has {n} DRCs (allowed 0); see {targets[die]}"
+                    for die, n in counts.items() if n != 0]
+        if failures:
+            raise ValueError("; ".join(failures))
         staged = work / "assembled"
         routed_defs = {name + "_def": str(directory / "routed.def") for name, directory in targets.items()}
         run.adapter(python_exe, "assemble", **routed_defs, input_v=str(routed_source / "4_cts.v"),

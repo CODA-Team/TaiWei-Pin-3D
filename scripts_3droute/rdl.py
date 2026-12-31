@@ -58,7 +58,7 @@ def block(text, kind, name):
 def build_lef(src, donor, align_m9=False, pitch=DEFAULT_PITCH):
     # Only the two bonding metals and their local contact views are imported.
     cut = block(src, "LAYER", "hb_layer")
-    if "SPACING 1.568 ;" not in cut or "WIDTH 0.032 ;" not in cut:
+    if "SPACING 0.968 ;" not in cut or "WIDTH 0.032 ;" not in cut:
         raise ValueError("Unexpected heterogeneous HBT geometry")
     def metal(name, old_z, z):
         obj = replace_once(block(donor, "LAYER", name), "PITCH 1.0 ;", f"PITCH {pitch.nm(name)/1000:.3f} ;")
@@ -76,7 +76,7 @@ def build_lef(src, donor, align_m9=False, pitch=DEFAULT_PITCH):
     br = block(donor, "VIARULE", "HBM_B_M7").replace("HBM_B_M7", "HBM_B_M10")
     br = replace_once(br, "M7 ; ENCLOSURE 0.0 0.011", "M10 ; ENCLOSURE 0.384 0.384")
     br = replace_once(br, "0.078 BY 0.078", "1.6 BY 1.6")
-    hr = replace_once(block(donor, "VIARULE", "hb_layerArray-0"), "1.0 BY 1.0", "1.6 BY 1.6")
+    hr = block(donor, "VIARULE", "hb_layerArray-0")
     rules = [br, hr, block(donor, "VIARULE", "M6_m_HBM_T")]
     src = replace_once(src, block(src, "VIARULE", "hb_layerArray-0"), "\n\n".join(rules))
     if re.findall(r"^VIA (hb_layer_\S+)", src, re.M) != ["hb_layer_0"]:

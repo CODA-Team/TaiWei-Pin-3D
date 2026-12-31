@@ -68,7 +68,8 @@ class RDLTest(unittest.TestCase):
             ]:
                 self.assertEqual(re.findall(r"  LAYER (\S+) ;", rdl.block(lef, "VIA", via)), layers)
             rule = rdl.block(lef, "VIARULE", "hb_layerArray-0")
-            self.assertIn("1.6 BY 1.6", rule)
+            self.assertIn("1.0 BY 1.0", rule)
+            self.assertIn("1.6 BY 1.6", rdl.block(lef, "VIARULE", "HBM_B_M10"))
             self.assertNotIn("M10", rule)
             for name in ["HBM_B", "HBM_T"]:
                 self.assertIn("make_tracks " + name + " ", (view / "make_tracks.tcl").read_text())

@@ -17,6 +17,19 @@ class DirectHbtTest(unittest.TestCase):
         self.assertGreaterEqual(p["top_drt_gcell_pitch_um"], 1.695)
         self.assertNotIn("direct_hbt_xy", p)
 
+    def test_symmetric_cut_pitch_and_independent_m10_guard(self):
+        lef = (hbt.BASE / "lef" / (hbt.P + ".lef")).read_text()
+        cut = hbt.block(lef, "LAYER", "hb_layer")
+        self.assertIn("WIDTH 0.032 ;", cut)
+        self.assertIn("SPACING 0.968 ;", cut)
+        self.assertIn("SPACING 1.0 BY 1.0 ;", hbt.block(lef, "VIARULE", "hb_layerArray-0"))
+        self.assertIn("SAMENET hb_layer hb_layer 0.968 ;", lef)
+        meta = {"profile": json.loads((hbt.BASE / "f3dgr.json").read_text()), "dbu": 1000}
+        for x, y in [(2000, 0), (2000, 1024), (0, 2048)]:
+            check_direct_hbts(meta, {"terminals": [{"position": [0, 0]}, {"position": [x, y]}]})
+        with self.assertRaisesRegex(ValueError, "M10 landing"):
+            check_direct_hbts(meta, {"terminals": [{"position": [0, 0]}, {"position": [0, 1024]}]})
+
     def test_experimental_lef_delta_is_local(self):
         with tempfile.TemporaryDirectory() as root:
             out = Path(root) / "direct"
@@ -27,6 +40,7 @@ class DirectHbtTest(unittest.TestCase):
             src, dst = [(base / rel).read_text() for base in (hbt.BASE, out)]
             self.assertIn("EXACTALIGNEDSPACING VERTICAL HB 0.968", dst)
             self.assertIn("SPACING 1.6 BY 1.0 ;", hbt.block(dst, "VIARULE", "hb_layerArray-0"))
+            dst = hbt.replace_once(dst, "SAMENET hb_layer hb_layer 1.6 ;", "SAMENET hb_layer hb_layer 0.968 ;")
             for kind, name in [("LAYER", "hb_layer"), ("VIARULE", "hb_layerArray-0")]:
                 dst = hbt.replace_once(dst, hbt.block(dst, kind, name), hbt.block(src, kind, name))
             self.assertEqual(dst, src)

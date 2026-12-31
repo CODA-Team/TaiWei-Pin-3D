@@ -110,7 +110,7 @@ The [GCD configuration](designs/nangate45_3D/gcd/config.mk) skips incremental re
 TaiWei defaults to `ROUTE_BACKEND=native`. For F3DGR, use `Union` in TaiWei-Pin-3D
 and `pesudo-3d` in OpenROAD-Research.
 [Build OpenROAD with CMake and Python support](scripts_3droute/f3dgr_engine/README.md#build-on-linux)
-in `ORFS-Research/tools/OpenROAD`. Joint GR, stack TritonRoute and the
+in `ORFS-Research/tools/OpenROAD`. Joint GR, TritonRoute and the
 OpenDB adapter use the same installed `openroad` in separate processes.
 Select F3DGR with one setting. Use a fresh variant for each full run.
 
@@ -119,8 +119,11 @@ ROUTE_BACKEND=f3dgr \
   bash test/openroad/ORD_3D_NEW_FLOW.sh nangate45_3D gcd_joint openroad gcd
 ```
 
-This selects two full joint GR passes with metal sharing, repair between
-passes and one stack DRT. GCD's native repair skip does not apply. Its DRT
+This selects two full joint GR passes with metal sharing and repair between
+passes. Homogeneous platforms run TritonRoute once on the stack.
+For `asap7_nangate45_3D`, the same command with the mixed platform name
+routes each die separately and reassembles the original nets and HBTs.
+GCD's native repair skip does not apply. Its DRT
 iteration limit still defaults to 5. Add `DETAILED_ROUTE_END_ITERATION=20`
 to raise it. For fixed-site GR with split DRT, add `F3DGR_MODE=fixed`.
 
@@ -149,20 +152,29 @@ is also off by default. Enable it explicitly with `PIN3D_DRC_TILES=1`.
 
 ### Direct mixed interface and experimental directional spacing
 
-The mixed profile uses the original M10 and M6_m terminals. Both joint solves
+The mixed profile uses fixed M10 and M6_m ports for each HBT in split DRT.
+Regenerate the floorplan and CTS for the 2.0 µm M10 X tracks. The stock
+M9 Y pitch remains 1.6 µm. The bottom and top DRT grids default to 2.85
+and 1.08 µm, respectively. Both joint solves
 can route on M9 and M10. TritonRoute selects the ordinary vias. The assembly
-step restores only the HBT at the selected coordinate. The stock technology
-keeps its 1.6 um cut rule and is the direct-access control.
+step restores only the HBT at the selected coordinate. The mixed platform
+uses a 1.0 µm minimum HBT cut pitch on both axes. Vertical M10 tracks and
+every sixteenth horizontal M6_m track give a 2.0 × 1.024 µm candidate grid.
+M10 pads require at least 1.6 µm between centers in a column, so adjacent
+candidate rows in one column cannot both be used. The partition estimate
+uses nominal cut pitch and does not account for these exclusions.
+The planner leaves M9 track selection and via9 placement to TritonRoute.
+See the [split DRT settings](scripts_3droute/f3dgr_engine/README.md#split-drt).
 
 Use a fresh CTS variant for the [directional experiment](scripts_3droute/direct_hbt.py).
-The following command runs through both joint solves, repair and stack input
+The following command runs through both joint solves, repair and per-die input
 generation. Omit the last flag for detailed routing and final evaluation.
 
 ```bash
 bash scripts_3droute/direct_route.sh gcd /absolute/path/to/original-cts direct_xy --guides-only
 ```
 
-The derived LEF retains 32 nm cuts and a 1.6 um horizontal minimum. Its
+The derived LEF uses the historical 32 nm cuts and a 1.6 um horizontal minimum. Its
 LEF58 table permits 1.0 um for exactly aligned vertical pairs. Actual
 M6_m tracks give a 1.024 um row step. The fixed 800 nm M10 pads still need
 800 nm clearance. Before each solve a conservative static mask excludes
@@ -193,9 +205,9 @@ into the copied DEF. Only zero-origin rectangular 1000 DBU/um designs with
 the standard CTS NDR or no NDR are supported. The routing grid is 1.89 um.
 Both RDL pitches default to 800 nm. The top vertical tracks provide candidate
 X coordinates and the bottom horizontal tracks provide candidate Y coordinates.
-The existing heterogeneous cut rule requires 1600 nm for a same-axis pair.
-For example, 1000 nm top and 1600 nm bottom tracks give 2000 x 1600 nm
-candidate steps. Track pitches leave the 32 nm wire widths unchanged.
+The HBT cut rule requires 1000 nm between aligned centers. The M10 access
+pad imposes a separate 1600 nm spacing between candidate centers in the
+RDL generator. Track pitches leave the 32 nm wire widths unchanged.
 The optional M9 alignment intersects candidate rows with physical M9 tracks
 and can leave too few rows for some pitches. It never fixes signal vias.
 The [experimental extraction tables](scripts_3droute/rdl_rcx.py) use proxy

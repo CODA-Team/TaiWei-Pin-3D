@@ -234,7 +234,7 @@ puts "last [dict get $opt post_repair_args]"
     def test_destination_geometry_is_shared_without_changing_the_2d_view(self):
         for stack, width, spacing, pitch in (("asap7_3D", "0.032", "0.968", "1.0"),
                                              ("nangate45_3D", "0.8", "0.2", "1.0"),
-                                             ("asap7_nangate45_3D", "0.032", "1.568", "1.6")):
+                                             ("asap7_nangate45_3D", "0.032", "0.968", "1.0")):
             case = f"{stack}/gcd"
             front = self.make(case, config="config2d.mk")
             back = self.make(case)
@@ -250,9 +250,9 @@ puts "last [dict get $opt post_repair_args]"
         self.assertEqual(self.value(front, "PAR_SCALE_FACTOR"), ("0.08 0.92", "platform"))
         self.assertEqual(self.value(front, "PAR_BB_DELTA_HI")[0], "0.06")
         self.assertTrue(self.value(front, "FASTROUTE_TCL")[0].endswith("/nangate45/fastroute.tcl"))
-        out = self.make(case, "HB_LAYER_SPACING_UM=0.968", config="config2d.mk",
+        out = self.make(case, "HB_LAYER_SPACING_UM=1.568", config="config2d.mk",
                         HB_LAYER_SPACING_UM="0.5", PAR_SCALE_FACTOR="", PAR_SEED="7")
-        self.assertEqual(self.value(out, "HB_PITCH_UM")[0], "1.0")
+        self.assertEqual(self.value(out, "HB_PITCH_UM")[0], "1.6")
         self.assertEqual(self.value(out, "HB_LAYER_SPACING_UM")[1], "command line")
         self.assertEqual(self.value(out, "PAR_SEED"), ("7", "environment"))
         self.assertIn("UB sweep", out)

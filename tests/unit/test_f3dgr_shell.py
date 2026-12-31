@@ -28,7 +28,8 @@ class F3DGRShellTests(unittest.TestCase):
             F3DGR_REPAIR="1", F3DGR_INCREMENTAL="1", SKIP_GRT_REPAIR="0",
             F3DGR_DRT_MODE="stack", F3DGR_STACK_OPENROAD="/tools/stack build/openroad",
             F3DGR_JOINT_OPENROAD="/tools/joint build/openroad", F3DGR_CHECK_OPENROAD="/checks/ord",
-            F3DGR_FLUTE_DIR="/lookup tables", F3DGR_TOP_GCELL_UM="1.08", F3DGR_WORK_ROOT="/runs",
+            F3DGR_FLUTE_DIR="/lookup tables", F3DGR_TOP_GCELL_UM="1.08", F3DGR_BOTTOM_GCELL_UM="2.85",
+            F3DGR_WORK_ROOT="/runs",
             ORFS_DIR="/tools/ORFS tree", OPENROAD_EXE="/tools/native openroad", F3DGR_EXE="/tools/fixed",
             OPENROAD_PYTHON_EXE="/tools/odb", F3DGR_DRT_ITERATIONS="20", F3DGR_MAX_DRC="0",
             F3DGR_PROFILE="/profiles/3D.json", NUM_CORES="16", RCX_RULES="/tech/stack.rules",
@@ -118,10 +119,10 @@ class F3DGRShellTests(unittest.TestCase):
         # Resolve the real GCD design configuration, including SKIP_GRT_REPAIR=1.
         probe = ("ord-probe:\n\t@echo $$ROUTE_BACKEND $$F3DGR_MODE $$F3DGR_DRT_MODE "
                  "$$F3DGR_METAL_SHARING $$F3DGR_REPAIR $$F3DGR_INCREMENTAL $$SKIP_GRT_REPAIR\n")
-        def resolved(*options, **env):
+        def resolved(*options, platform="nangate45_3D", **env):
             result = subprocess.run(
                 ["make", "-s", "-f", "Makefile", "-f", "-", "ord-probe",
-                 "DESIGN_CONFIG=designs/nangate45_3D/gcd/config.mk", *options],
+                 f"DESIGN_CONFIG=designs/{platform}/gcd/config.mk", *options],
                 cwd=ROOT, input=probe, env=dict(PATH=os.environ["PATH"], **env),
                 capture_output=True, text=True, check=True)
             return result.stdout.splitlines()[-1].split()
@@ -132,6 +133,10 @@ class F3DGRShellTests(unittest.TestCase):
         joint = ["f3dgr", "joint", "stack", "1", "1", "0", "0"]
         self.assertEqual(resolved(ROUTE_BACKEND="f3dgr"), joint)
         self.assertEqual(resolved(backend, "F3DGR_MODE=joint"), joint)
+        mixed = "asap7_nangate45_3D"
+        self.assertEqual(resolved(backend, platform=mixed), ["f3dgr", "joint", "split", "1", "1", "0", "0"])
+        self.assertEqual(resolved(backend, platform=mixed, F3DGR_DRT_MODE="stack"), joint)
+        self.assertEqual(resolved(backend, platform="asap7_3D"), joint)
         self.assertEqual(resolved(backend, "F3DGR_MODE=fixed")[1:6], ["fixed", "split", "0", "0", "0"])
         self.assertEqual(resolved(backend, "F3DGR_METAL_SHARING=0", "F3DGR_DRT_MODE=split",
                                   "F3DGR_REPAIR=0")[1:6], ["joint", "split", "0", "0", "0"])

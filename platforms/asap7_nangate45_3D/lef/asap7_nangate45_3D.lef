@@ -331,7 +331,7 @@ END M10
 
 LAYER hb_layer
   TYPE CUT ;
-  SPACING 1.568 ;
+  SPACING 0.968 ;
   WIDTH 0.032 ;
   RESISTANCE 3 ;
 END hb_layer
@@ -1005,7 +1005,7 @@ VIARULE hb_layerArray-0 GENERATE
     ENCLOSURE 0.011 0 ;
   LAYER hb_layer ;
     RECT -0.016 -0.016 0.016 0.016 ;
-    SPACING 1.6 BY 1.6 ;
+    SPACING 1.0 BY 1.0 ;
 END hb_layerArray-0
 
 VIARULE Via1Array-0 GENERATE
@@ -1218,7 +1218,7 @@ SPACING
   SAMENET via7 via7 0.44 ;
   SAMENET via8 via8 0.44 ;
   SAMENET via9 via9 0.88 ;
-  SAMENET hb_layer hb_layer 1.6 ;
+  SAMENET hb_layer hb_layer 0.968 ;
   SAMENET via1 via2 0.0 STACK ;
   SAMENET via2 via3 0.0 STACK ;
   SAMENET via3 via4 0.0 STACK ;

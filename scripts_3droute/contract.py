@@ -129,9 +129,17 @@ def _validate_subnet_tree(parent, ends, real_dies, mixed, sharing):
     require(len(subnets) == 2, f"Expected two subnets for mixed net {name}")
 
 
+def uses_direct_m10(profile):
+    """Identify both direct mixed interfaces, excluding RDL and fixed stacks."""
+    return profile.get("direct_hbt_xy", False) or (
+        profile.get("bottom_layers", [])[-1:] == ["M10"]
+        and profile.get("top_layers", [])[:1] == ["M6_m"]
+        and not profile.get("bottom_access_stack"))
+
+
 def check_direct_hbts(metadata, plan):
     """Check actual selected cuts and pads independently of the planner mask."""
-    if not metadata.get("profile", {}).get("direct_hbt_xy"):
+    if not uses_direct_m10(metadata.get("profile", {})):
         return
     require(metadata["dbu"] == 1000, "Expected nm coordinates for direct HBTs")
     columns = defaultdict(list)

@@ -1,7 +1,7 @@
-"""Fixed HBT terminals for one full-stack detailed routing invocation.
+"""Fixed HBT terminals for full-stack and split detailed routing.
 
-A physical instance has two *separate* routing pins. The real interface via
-and any reserved access stack are installed only when restoring parent nets.
+The stack view has one instance with two routing pins. Split views have a
+port on each die. The real via is installed only when restoring parent nets.
 """
 from decimal import Decimal
 import math
@@ -11,6 +11,7 @@ from contract import bounds, require
 
 MASTER = "__PIN3D_STACK_HBT"
 PIN_NAMES = ("BOT", "TOP")
+PORT_PREFIX = "__F3DGR_HBT_"
 
 
 def stack_net_name(subnet):
@@ -30,8 +31,8 @@ def stack_layers(profile):
 def stack_landing_pads(tech, profile, via_boxes, dbu):
     """Size real metal for a direct via-to-via access with no escaping wire.
 
-    An ITerm can satisfy the router even when the bare LEF via enclosure
-    would fail minimum area after removal of the temporary instance.
+    An ITerm or BTerm can satisfy the router even when the bare LEF via
+    enclosure would fail minimum area after removing the temporary pin.
     """
     bottom, top = stack_layers(profile)
     pads = {}
@@ -92,7 +93,7 @@ def write_hbt_lef(path, metadata):
     path.write_text("\n".join(lines) + "\n")
 
 
-def stack_instances(metadata, plan):
+def stack_instances(metadata, plan, *, split=False):
     """Derive the expected placed geometry and connectivity from the GR plan."""
     landings, (xl, _, yl, _) = _landings(metadata)
     result = {}
@@ -100,14 +101,18 @@ def stack_instances(metadata, plan):
         key = str(terminal["id"])
         x, y = terminal["position"]
         require(key not in result, "Duplicate HBT in stack plan")
-        result[key] = {"name": f"{MASTER}_{key}", "position": [x, y],
-                       "origin": [x+xl, y+yl], "pins": {}}
+        if split:
+            result[key] = {"name": PORT_PREFIX + key, "position": [x, y], "pins": {}}
+        else:
+            result[key] = {"name": f"{MASTER}_{key}", "position": [x, y],
+                           "origin": [x+xl, y+yl], "pins": {}}
     names = set()
     for parent in plan["parents"]:
         for subnet in parent["subnets"]:
-            net = stack_net_name(subnet)
-            require(net not in names, f"Duplicate physical stack subnet {net}")
-            names.add(net)
+            net = subnet["name"] if split else stack_net_name(subnet)
+            key = (subnet["die"], net)
+            require(key not in names, f"Duplicate physical stack subnet {net}")
+            names.add(key)
             pin = PIN_NAMES[subnet["die"]]
             layer, boxes = landings[pin]
             for tid, index in subnet["pins"]:
@@ -136,14 +141,39 @@ def place_stack_hbts(db, block, instances):
         inst.setPlacementStatus("FIRM")
 
 
-def check_stack_hbts(block, metadata, plan, materialization):
-    """Check against the independent plan both before and after detailed routing."""
-    instances = stack_instances(metadata, plan)
+def _check_owners(plan, materialization):
     owners = {str(tid): parent["index"] for parent in plan["parents"]
               for subnet in parent["subnets"] for tid, index in subnet["pins"] if index == -1}
     # JSON encodes integer keys as strings on the round trip.
     require({str(k): v for k, v in materialization["terminal_owners"].items()} == owners,
-            "Stack HBT parent net changed")
+            "HBT parent net changed")
+
+
+def check_split_hbts(block, metadata, plan, materialization, die):
+    """Match fixed BTerms to the selected physical landing on this die."""
+    _check_owners(plan, materialization)
+    ports = stack_instances(metadata, plan, split=True)
+    require(materialization.get("hbt_ports") == ports, "Split HBT manifest changed")
+    terms = {b.getName(): b for b in block.getBTerms() if b.getName().startswith(PORT_PREFIX)}
+    require(set(terms) == {h["name"] for h in ports.values()}, "Missing or unexpected split HBT")
+    for entry in ports.values():
+        name = entry["name"]
+        term = terms[name]
+        expected = entry["pins"][PIN_NAMES[die]]
+        require(str(term.getIoType()) == "INOUT" and term.getNet()
+                and term.getNet().getName() == expected["net"], f"HBT connectivity changed at {name}")
+        pins = list(term.getBPins())
+        require(len(pins) == 1 and str(pins[0].getPlacementStatus()) == "FIRM",
+                f"Missing or unfixed HBT pin {name}")
+        shapes = [(b.getTechLayer().getName(), bounds(b)) for b in pins[0].getBoxes()]
+        require(sorted(shapes) == sorted((expected["layer"], b) for b in expected["boxes"]),
+                f"HBT geometry changed at {name}")
+
+
+def check_stack_hbts(block, metadata, plan, materialization):
+    """Check against the independent plan both before and after detailed routing."""
+    instances = stack_instances(metadata, plan)
+    _check_owners(plan, materialization)
     require(materialization.get("hbt_master") == MASTER and
             materialization.get("hbt_instances") == instances, "Stack HBT manifest changed")
     actual = {inst.getName() for inst in block.getInsts() if inst.getMaster().getName() == MASTER}

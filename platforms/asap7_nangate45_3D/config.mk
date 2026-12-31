@@ -98,6 +98,8 @@ export CTS_LAYER ?= upper
 export CTS_BUF_CELL ?= $(if $(filter upper,$(CTS_LAYER)),BUFx4_ASAP7_75t_R_upper,BUF_X4_bottom)
 
 # Routing layers and congestion controls
+# Keep joint GR, then use a separate guide grid and TritonRoute run per die.
+export F3DGR_DRT_MODE ?= split
 export MIN_CLK_ROUTING_LAYER ?= M2
 export MIN_ROUTING_LAYER ?= M2
 export MAX_ROUTING_LAYER ?= M2_m
