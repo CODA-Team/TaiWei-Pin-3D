@@ -32,7 +32,7 @@ def checkpoint(stage):
     sealed = load(stage/"engine/incremental.sha256.json")
     required = {"adapter.json", "merged_design.json", "engine/joint.problem", "engine/joint.rc",
                 "engine/joint.routes", "engine/hbt_sharing.json", "engine/route_plan.json"}
-    for entry in ("engine/routed_design.json", "engine/joint.out.local"):
+    for entry in ("engine/routed_design.json", "engine/joint.out.local", "engine/joint.out.points"):
         if (stage/entry).exists():
             required.add(entry)
     check(sealed["version"] == 1 and required == sealed["sha256"].keys(), "incomplete checkpoint")

@@ -53,6 +53,7 @@ class IncrementalCheckpoint(unittest.TestCase):
         (self.engine/"route_plan.json").write_text(json.dumps(plan))
         (self.engine/"joint.problem").write_text("problem\n")
         (self.engine/"joint.out.local").write_text("")
+        (self.engine/"joint.out.points").write_text("")
         (self.engine/"joint.rc").write_bytes(b"opaque RC test data")
         seal(self.root)
 
@@ -105,6 +106,17 @@ class IncrementalCheckpoint(unittest.TestCase):
         self.assertFalse(d.active)
         self.assertEqual(d.pin_map[(2,0)],(3,0))
         self.assertEqual(d.pin_map[(3,0)],(2,0))
+
+    def test_same_layer_point_follows_parent_after_renumbering(self):
+        self.m["nets"].reverse()
+        for i, net in enumerate(self.m["nets"]):
+            net["index"] = i
+        delta = self.delta()
+        old = next(p for p in delta.previous["parents"] if p["name"] == "c")
+        old["subnets"][0]["local_point"] = [1,0,1]
+        delta.routes["n3"] = []
+        reuse = Reuse(delta, self.plan, 100, [0,0])
+        self.assertEqual(reuse.frozen_points, {"n0":(1,0,1)})
 
     def test_no_op_replay_restores_both_ends_and_retained_borrow_after_renumbering(self):
         self.m["nets"].reverse()
@@ -201,6 +213,13 @@ class IncrementalCheckpoint(unittest.TestCase):
         with self.assertRaises(ContractError):
             grid.resources(q,["a"],{"a":[(2,1,0,3,1,0)]})
 
+    def test_local_access_only_does_not_reserve_global_tracks(self):
+        self.m["layers"][1]["min_area"] = 400
+        grid = _Grid(self.m,self.meta)
+        parent = dict(cross_die=False, subnets=[dict(die=0)])
+        for edge in [(0,1,0,1,1,0), (1,1,0,0,1,0)]:
+            self.assertEqual(grid.resources(parent, ["a"], {"a":[edge]}), {})
+
     def test_a_blocked_track_does_not_incur_a_via_landing_charge(self):
         self.m["layers"][1]["min_area"] = 400
         self.m["obstacles"].append(dict(layer=1,bounds=[60,70,39,41]))
@@ -224,7 +243,7 @@ class IncrementalCheckpoint(unittest.TestCase):
         with self.assertRaisesRegex(ContractError,"profile"):
             self.delta()
         self.meta["profile"]["drt_gcell_pitch_um"] = 0.1
-        for name in ("joint.rc","joint.routes","joint.out.local","joint.problem","route_plan.json"):
+        for name in ("joint.rc","joint.routes","joint.out.local","joint.out.points","joint.problem","route_plan.json"):
             path = self.engine/name
             content = path.read_bytes()
             path.write_bytes(content+b"stale")

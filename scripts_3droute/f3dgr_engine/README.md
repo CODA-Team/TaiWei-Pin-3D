@@ -28,13 +28,22 @@ pattern pass can leave no maze work. The adapter checks the resulting HBT
 positions as a batch, then builds die-local guides from the routed trees.
 TritonRoute owns exact pin access and track assignment.
 
-For a bottom-die two-pin internal net, the GR projection can collapse an
-M1/M2 pair in one GCell onto a single node. The joint adapter resolves
-this tie only when both pins already have M1 access in that same cell.
-It keeps the original candidates and writes the selected input subnet and
-cell to `engine/joint.out.local`. Guide export checks the count and both
-pins, then covers that cell on M1 and M2. The choice does not change
-HBT assignments or declare a physical connection.
+Locality is determined from the selected pin access points in the joint
+engine. If all pins of an unsplit net share one GCell on one die, they need
+no inter-cell route. Pins on different physical layers retain their selected
+layers. Each required adjacent-layer connection appears in `engine/joint.out`
+and feeds the GR timing estimate. For example, `0 115 2 1 115 2` connects M1
+and M2 at GCell (115, 2). Guide export checks that every pin reaches the
+tree. TritonRoute chooses the actual tracks and via locations.
+
+For same-layer local nets the engine sends the selected GCell in
+`engine/joint.out.points`. The fields are the input subnet ID, zero-based
+joint layer, X and Y. Guide export checks the record count against
+`PIN3D_LOCAL_POINTS` and the point against every terminal. Choosing another
+common cell could put the guide in a different cell from the RC tree.
+The `joint.out.local` common-M1 file is only needed for older adapter outputs.
+Each full pass repeats locality classification after selecting pin access.
+A net that spans two cells following repair returns to global routing.
 
 The engine tracks individual rectangular sites in database units, with
 independent X and Y pitches, a blocked-site mask and unique ownership

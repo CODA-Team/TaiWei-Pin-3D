@@ -143,12 +143,14 @@ def check_tree(name, pins, neighbors):
             f"F3DGR tree does not reach every pin on {name}")
 
 
-def read_routes(path, layers, edges, nets, directions=None, *, local_anchors=None):
+def read_routes(path, layers, edges, nets, directions=None, *, local_anchors=None, local_points=None):
     """Reject partial / foreign routes. Local nets need only their via stack."""
     stats = dict(subnets=len(nets), segments=0, local_stacks=0)
     nx, ny = (len(e) - 1 for e in edges)
     seen = set()
     anchors = dict(local_anchors or {})
+    points = dict(local_points or {})
+    stats["same_layer_points"] = len(points)
     with path.open() as stream:
         require(stream.readline().split() == ["PIN3D_ROUTES_V1", str(len(nets))],
                 "Wrong F3DGR result header or subnet count")
@@ -184,6 +186,18 @@ def read_routes(path, layers, edges, nets, directions=None, *, local_anchors=Non
                     boxes.add((level, min(x,u), max(x,u), min(y,v), max(y,v)))
             if boxes:
                 check_tree(sub["name"], aps, neighbors)
+            elif name in points:
+                # A point consumes no global edge. Use the actual engine AP
+                # even if several GCells are common to all the terminals.
+                point = points.pop(name)
+                l, x, y = point
+                require(0 <= l < len(layers) and 0 <= x < nx and 0 <= y < ny
+                        and all(point in pin for pin in aps)
+                        and all(k != -1 for _, k in sub["pins"]),
+                        f"Invalid same-layer local point on {name}")
+                sub["local_point"] = list(point)
+                boxes.update((level, x, x, y, y) for level in range(l, max(1, l)+1))
+                stats["local_stacks"] += 1
             elif name in anchors:
                 # Both terminals already expose this M1 point. Preserve the
                 # selected GCell even when another common cell sorts first.
@@ -195,6 +209,8 @@ def read_routes(path, layers, edges, nets, directions=None, *, local_anchors=Non
                 boxes.update((level, x, x, y, y) for level in (0, 1))
                 stats["local_stacks"] += 1
             else:
+                require(local_points is None or any(k == -1 for _, k in sub["pins"]),
+                        f"Missing same-layer local point on {name}")
                 common = set.intersection(*({(x, y) for _, x, y in pin} for pin in aps))
                 require(common, f"Unrouted nonlocal subnet {sub['name']}")
                 x, y = min(common)
@@ -207,7 +223,7 @@ def read_routes(path, layers, edges, nets, directions=None, *, local_anchors=Non
                                                      edges[1][yl], edges[1][yh+1]]}
                 for level, xl, xh, yl, yh in sorted(boxes)]
         require(not stream.read().strip(), "Unexpected extra F3DGR output")
-        require(not anchors, "Unmatched local access points in F3DGR output")
+        require(not anchors and not points, "Unmatched local access points in F3DGR output")
     return stats
 
 

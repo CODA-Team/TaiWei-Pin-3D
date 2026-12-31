@@ -31,6 +31,59 @@ class LocalAccessContract(unittest.TestCase):
         return read_routes(self.routes, [0,1], [[0,100,200],[0,120]],
                            {"n0":(self.sub,self.pins)}, local_anchors=anchors)
 
+    def test_physical_local_via_preserves_selected_cell_and_layers(self):
+        # SweRV net7937 and net13796 reduced to two cells. Both have an
+        # M1/M2 edge in cell 1. Only the second could also use M1 in cell 0.
+        self.log.write_text("")
+        anchors = local_anchors(self.proof, self.log)
+        self.assertEqual(anchors, {})
+        self.routes.write_text("PIN3D_ROUTES_V1 1\nn0 1\n0 1 0 1 1 0\n")
+        m1, m2 = (0,1,0), (1,1,0)
+        for pins in ([[m1], [m2, (0,0,0)]],
+                     [[m1, (0,0,0)], [m2, (0,0,0)]],
+                     [[m2], [m1], [m1]],
+                     [[m1], [m2], [m1], [m2]]):
+            with self.subTest(pins=pins):
+                self.pins = pins
+                result = self.read(anchors)
+                self.assertEqual(result["segments"], 1)
+                self.assertEqual(self.sub["guides"], [
+                    dict(layer=l, bounds=[100,200,0,120]) for l in (0,1)])
+
+    def test_local_via_must_reach_every_terminal(self):
+        self.pins = [[(0,1,0)], [(1,1,0)], [(0,0,0)]]
+        self.routes.write_text("PIN3D_ROUTES_V1 1\nn0 1\n0 1 0 1 1 0\n")
+        with self.assertRaisesRegex(ContractError, "reach every pin"):
+            self.read({})
+        self.routes.write_text("PIN3D_ROUTES_V1 1\nn0 0\n")
+        with self.assertRaisesRegex(ContractError, "Unrouted nonlocal"):
+            self.read({})
+
+    def test_same_layer_point_preserves_selected_cell_and_layer(self):
+        self.proof = self.proof.with_suffix(".points")
+        prefix = "PIN3D_LOCAL_POINTS count="
+        self.log.write_text(prefix + "1\n")
+        self.proof.write_text("n0 1 1 0\n")
+        points = local_anchors(self.proof, self.log, prefix)
+        sub = dict(name="same", die=0, pins=[[i,0] for i in range(3)])
+        aps = [[(0,0,0), (1,1,0)] for _ in sub["pins"]]
+        def read(records):
+            return read_routes(self.routes, [0,1], [[0,100,200],[0,120]],
+                               {"n0":(sub,aps)}, local_points=records)
+        self.assertEqual(read(points)["same_layer_points"], 1)
+        self.assertEqual(sub["local_point"], [1,1,0])
+        self.assertEqual(sub["guides"], [dict(layer=1, bounds=[100,200,0,120])])
+        with self.assertRaisesRegex(ContractError, "Missing same-layer"):
+            read({})
+        with self.assertRaisesRegex(ContractError, "Invalid same-layer"):
+            read({"n0":(0,1,0)})
+        sub["pins"][1][1] = -1
+        with self.assertRaisesRegex(ContractError, "Invalid same-layer"):
+            read(points)
+        self.proof.write_text("")
+        with self.assertRaisesRegex(ContractError, "Incomplete joint"):
+            local_anchors(self.proof, self.log, prefix)
+
     def test_common_access_preserves_selected_cell(self):
         self.log.write_text("PIN3D_LOCAL_ACCESS common_m1=1\n")
         self.proof.write_text("n0 0 1 0\n")

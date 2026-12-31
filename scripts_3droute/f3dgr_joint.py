@@ -211,13 +211,12 @@ def check_final_rc(log, subnets, bonds, reuse=None):
     return parents
 
 
-def local_anchors(path, log):
-    """Pair the adapter's same-cell choices with its per-pass count."""
-    prefix = "PIN3D_LOCAL_ACCESS common_m1="
+def local_anchors(path, log, prefix="PIN3D_LOCAL_ACCESS common_m1="):
+    """Check per-pass point records. Legacy common-M1 anchors are separate."""
     with log.open() as stream:
         counts = [int(line[len(prefix):]) for line in stream if line.startswith(prefix)]
     if not counts and not path.exists():
-        return {}  # Older joint drivers have no common-access pass.
+        return {}  # No records of this type from this driver.
     require(len(counts) == 1 and path.is_file(), "Missing joint local access evidence")
     result = {}
     for line in path.read_text().splitlines():
@@ -284,9 +283,16 @@ def route_joint(run, exe, flute, threads, source, repair_dir=None, *,
     terms = {t["id"]:t for t in plan["terminals"]}
     data = {key:(sub,[p[-1] for p in pin_info(merged,meta,sub,terms,layers,edges,bottom)])
             for key,sub in nets.items()}
-    anchors = local_anchors(engine/"joint.out.local", work/"logs/f3dgr-joint.log")
+    log = work/"logs/f3dgr-joint.log"
+    anchors = local_anchors(engine/"joint.out.local", log)
+    point_file = engine/"joint.out.points"
+    points = local_anchors(point_file, log, "PIN3D_LOCAL_POINTS count=")
+    if reuse:
+        require(points.keys() <= reuse.active_keys, "Inactive local point in joint output")
+        points.update(reuse.frozen_points)
     stats = read_routes(engine/"joint.routes", layers, edges, data,
-                        [merged["layers"][i]["direction"] for i in layers], local_anchors=anchors)
+                        [merged["layers"][i]["direction"] for i in layers],
+                        local_anchors=anchors, local_points=points if point_file.exists() else None)
     if reuse:
         reuse.verify(plan)
     stats["local_access_resolved"] = len(anchors)

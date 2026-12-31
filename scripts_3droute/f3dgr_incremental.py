@@ -20,7 +20,8 @@ from odb_adapter import physical_pin_shapes, read_json
 _FILES = ("merged_design.json", "adapter.json", "engine/route_plan.json",
           "engine/joint.problem", "engine/joint.routes", "engine/hbt_sharing.json",
           "engine/joint.rc")
-_OPTIONAL = ("engine/joint.out.local", "engine/routed_design.json")
+_POINT_FILES = ("engine/joint.out.local", "engine/joint.out.points")
+_OPTIONAL = (*_POINT_FILES, "engine/routed_design.json")
 
 
 def _fingerprints(work):
@@ -30,7 +31,7 @@ def _fingerprints(work):
         if name in _OPTIONAL and not path.exists():
             continue
         require(path.is_file() and not path.is_symlink() and
-                (path.stat().st_size or name == "engine/joint.out.local"),
+                (path.stat().st_size or name in _POINT_FILES),
                 f"Missing or invalid incremental artifact: {name}")
         digest = hashlib.sha256()
         with path.open("rb") as stream:
@@ -132,6 +133,11 @@ class _Grid:
                         and (l != m) + (x != u) + (y != v) == 1,
                         f"Invalid checkpoint route segment on {key}")
                 if l != m:
+                    # A local M1/M2-only access has no edge in the GR grid.
+                    # Preserve the existing landing model for routed nets.
+                    if (max(l, m) == 1 and parent.get("cross_die") is False
+                            and len(parent["subnets"]) == 1 and len(routes[key]) == 1):
+                        continue
                     pads.update((k,x,y) for k in range(max(1,min(l,m)), max(l,m)+1))
                 else:
                     require(l > 0 and self.dirs[l] == int(y != v),

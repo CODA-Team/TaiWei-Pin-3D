@@ -28,6 +28,7 @@ class Reuse:
         self.alias = {}
         self.movable = {}
         self.frozen_routes = {}
+        self.frozen_points = {}
         self.fixed_portals = {}
         self.groups = []
         self.reserved = {tuple(p) for p in delta.reserved}
@@ -61,8 +62,10 @@ class Reuse:
                 keys = [f"{keys[0]}_{i}" for i in range(3)]
                 self._keep_borrow(p, old, keys[0][:-2], terms)
             require(len(keys) == len(old_keys) == len(old["subnets"]), "Retained subnet mismatch")
-            for key, prev in zip(keys, old_keys):
+            for key, prev, sub in zip(keys, old_keys, old["subnets"]):
                 self.frozen_routes[key] = delta.routes[prev]
+                if "local_point" in sub:
+                    self.frozen_points[key] = tuple(sub["local_point"])
         require({pt for pair in self.fixed_portals.values() for pt in pair} == self.reserved,
                 "Retained sharing sites do not match reservations")
         require(len(self.frozen) + len(delta.active) == len(plan["parents"]),
